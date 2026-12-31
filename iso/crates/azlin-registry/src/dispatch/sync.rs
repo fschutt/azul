@@ -282,9 +282,17 @@ impl Order for SyncCmd {
     }
 
     /// Whoever has not paid can still read, delete and bring back. A lock and a hold are for his protection, so they do not wait either.
+    ///
+    /// Example: Emil deletes a film from his encrypted drive, because he has not paid and wants to make room. His laptop writes an entry without
+    /// the film, sets the head to it, and then orders to delete the pack. A message in a conversation makes no room, so it waits until he has paid.
     fn needs(&self) -> AccountNeeds {
         match self {
-            SyncCmd::HeadSet(_) | SyncCmd::LogAppend(_) => AccountNeeds::Writes,
+            SyncCmd::HeadSet(_) => AccountNeeds::Commits,
+            SyncCmd::LogAppend(append) => match append.ask.kind {
+                wire::LogEntryKind::Message => AccountNeeds::Writes,
+                // It puts records that are there already into one pack.
+                wire::LogEntryKind::TidyUp => AccountNeeds::Commits,
+            },
             SyncCmd::Order(order) => match order.way {
                 OrderWay::Delete => AccountNeeds::Deletes,
                 OrderWay::Back | OrderWay::Lock | OrderWay::Hold => AccountNeeds::Open,
@@ -320,7 +328,7 @@ impl SyncCmd {
                 step.unless_on_its_way(reply).map(|reply| (step, reply))
             });
         match done {
-            Ok((step, reply)) => Ok(step.end(reply)),
+            Ok((step, reply)) => Ok(step.end(reply)?),
             Err(Stop::No(why)) => Ok(Applied::nothing(SyncReply::No(*why))),
             Err(Stop::Failed(why)) => Err(why),
         }

@@ -24,16 +24,18 @@ use azlin_wire::head::Header;
 use azlin_wire::ids::HeadNumber;
 use azlin_wire::question::Ask;
 use azlin_wire::refuse::WhatRevoked;
-use azlin_wire::values::{Count, HeadCount, ReadBytes, RecordCount};
+use azlin_wire::values::{Count, HeadBytes, HeadCount, ReadBytes, RecordCount};
 use azlin_wire::verbs as wire;
 use azlin_wire::verbs::{LogEntryKind, LogWanted, RecordsOf};
 
 use super::author::{Author, Lists, There, Writers};
-use super::bed::{in_order, read_again, sent, With};
+use super::bed::{an_entry, in_order, read_again, rising, sent, With};
 use super::records::page;
 use super::refused::{BadRecord, NoSync, NotHis};
 use super::step::Stop;
-use super::{sweep_sync, GivenOrder, HeadBy, LogAppend, OrderWay, SyncCmd, SyncReply, SyncSwept};
+use super::{
+    sweep_sync, GivenOrder, HeadBy, HeadSet, LogAppend, OrderWay, SyncCmd, SyncReply, SyncSwept,
+};
 use crate::check::{may, About, AccountSays, Asker, Known, May, Reach, Whether, Who};
 use crate::dispatch::spaces::bed::{
     account, at, create, device, keys, member, person, revoke, team_of, Bed, Sets, ALICE, BOB,
@@ -44,9 +46,9 @@ use crate::dispatch::team_log::RecentTeams;
 use crate::dispatch::tests::support::CHECKS;
 use crate::dispatch::{apply, Answer, Checks, Command, Entry, Stopped};
 use crate::restore::bed::{after_a_restore, record_for};
-use crate::rows::{DeviceState, Holds, MemberState};
+use crate::rows::{AccountRow, AccountState, DeviceState, Holds, MemberState};
 use crate::store::{Change, PageLimit, RegistryRead};
-use crate::sync_rows::{ObjectAt, ObjectFact, ObjectSeen};
+use crate::sync_rows::{ObjectAt, ObjectFact, ObjectSeen, SyncFact, SyncPart, SyncRowKey};
 use crate::testkit::{signing_key, Fixture, SeededEntropy, FIRST_KEY};
 
 /// The conversation in the space.
@@ -288,7 +290,6 @@ impl House {
     // ---- what a laptop signs ----
 
     fn end_of(&self, log: WhichLog) -> BeforeRecord {
-        use crate::sync_rows::{SyncFact, SyncPart, SyncRowKey};
         let key = SyncRowKey::Of(SPACE, SyncPart::LogEnd(log));
         let row = self.bed.reg.sync_row(&account(), &key);
         match row.expect("a registry that answers").map(|row| row.fact) {
@@ -354,6 +355,65 @@ impl House {
     fn brings_back(&self, n: u8) -> SyncCmd {
         let names = in_order(&[letters()]);
         self.order(n, OrderWay::Back, Order::Back { names })
+    }
+
+    /// The object is there from now on.
+    fn has(&mut self, named: &Named) {
+        let at_it = ObjectAt {
+            account: account(),
+            space: SPACE,
+            name: named.name.clone(),
+        };
+        let fact = ObjectFact {
+            hash: named.hash,
+            length: ByteCount::new(11),
+            created: at(self.bed.now),
+            seen: ObjectSeen::There,
+        };
+        self.bed.reg.put_object(at_it, fact);
+    }
+
+    /// Bob's laptop has written the entry with this number, and puts the head there.
+    fn a_head(&mut self, number: u64, needs: &[Named], freed: &[Named]) -> SyncCmd {
+        let key = SyncRowKey::Of(SPACE, SyncPart::Now);
+        let row = self.bed.reg.sync_row(&account(), &key);
+        let newest = match row.expect("a registry that answers").map(|row| row.fact) {
+            Some(SyncFact::Now(_, sync)) => sync.heads.map(|kept| kept.newest),
+            Some(other) => panic!("another row: {other:?}"),
+            None => None,
+        };
+        let (entry, object) = an_entry(number, number);
+        self.has(&object);
+        let mut all = needs.to_vec();
+        all.push(object);
+        SyncCmd::HeadSet(HeadSet {
+            account: account(),
+            by: HeadBy {
+                account: account(),
+                member: member(BOB),
+                device: device(BOB),
+            },
+            ask: wire::HeadSet {
+                space: SPACE,
+                expected: newest.map_or(wire::Expected::Never, |at| wire::Expected::Head {
+                    number: at.number,
+                    hash: at.hash,
+                }),
+                key_epoch: self.bed.list().key_epoch().expect("a first key"),
+            },
+            new: wire::NewHead {
+                entry: HeadBytes::new(entry.to_head_value()).expect("a short value"),
+                needs: rising(&all),
+                freed: rising(freed),
+            },
+        })
+    }
+
+    /// The row of the account is like this from now on.
+    fn account_is(&mut self, change: impl FnOnce(AccountRow) -> AccountRow) {
+        let row = self.bed.reg.account(&account());
+        let row = row.expect("a registry that answers").expect("an account");
+        self.bed.reg.seed(&[Change::PutAccount(change(row))]);
     }
 
     /// The order goes through the whole dispatcher, and its rows are written.
@@ -746,18 +806,7 @@ fn an_order_to_erase_needs_its_author_until_the_end() {
     for (what, happens, goes) in all {
         let mut house = House::new();
         house.bed.makes_a_manager(DAVE);
-        let at_the_letters = ObjectAt {
-            account: account(),
-            space: SPACE,
-            name: letters().name,
-        };
-        let fact = ObjectFact {
-            hash: letters().hash,
-            length: ByteCount::new(11),
-            created: at(house.bed.now),
-            seen: ObjectSeen::There,
-        };
-        house.bed.reg.put_object(at_the_letters, fact);
+        house.has(&letters());
         house.dave_erases_the_letters();
         let hidden = house.letters();
         assert!(matches!(hidden, Some(ObjectSeen::Hidden { .. })), "{what}");
@@ -843,26 +892,53 @@ fn a_space_made_after_a_restore_goes_on_after_the_next_one() {
     }
 }
 
-/// Nobody has paid for weeks. The files can be read and brought back, and there is no new state.
+/// Nobody has paid for weeks. The files can be read and brought back, and Bob can delete some to make room: his laptop writes an entry without the
+/// letters, sets the head to it, and orders to delete the pack. RED when the head is refused, because then nobody can ever make room. A message is
+/// refused, and once the account is being deleted, a head is too.
 #[test]
 fn whoever_has_not_paid_still_gets_his_files_back() {
     let mut house = House::new();
-    let row = house.bed.reg.account(&account());
-    let row = row.expect("a registry that answers").expect("an account");
-    let row = crate::rows::AccountRow {
-        holds: Holds::empty()
-            .with(ReadOnlyWhy::Unpaid)
-            .expect("a reason that a row can have"),
+    house.has(&letters());
+    let head = house.a_head(1, &[letters()], &[]);
+    let head = house.gives(head);
+    assert!(matches!(head, Ok(SyncReply::Head(_))), "{head:?}");
+    let unpaid = Holds::empty().with(ReadOnlyWhy::Unpaid);
+    let unpaid = unpaid.expect("a reason that a row can have");
+    house.account_is(|row| AccountRow {
+        holds: unpaid,
         ..row
-    };
-    house.bed.reg.seed(&[Change::PutAccount(row)]);
+    });
 
     for (what, may) in house.answers(&house.credential(ALICE)) {
         assert!(matches!(may, May::Yes(_)), "{what}");
     }
     let back = house.gives(house.brings_back(BOB));
     assert!(matches!(back, Ok(SyncReply::Ordered(_))), "{back:?}");
-    let unpaid = Stopped::Account(AccountSays::ReadOnly(ReadOnlyWhy::Unpaid));
+
+    let head = house.a_head(2, &[], &[letters()]);
+    let head = house.gives(head);
+    assert!(matches!(head, Ok(SyncReply::Head(_))), "{head:?}");
+    let deleted = house.gives(house.deletes(BOB));
+    assert!(matches!(deleted, Ok(SyncReply::Ordered(_))), "{deleted:?}");
+    let letters_now = house.letters();
+    let hidden = matches!(letters_now, Some(ObjectSeen::Hidden { .. }));
+    assert!(hidden, "{letters_now:?}");
+
+    let says = |why| Answer::Stopped(Stopped::Account(AccountSays::ReadOnly(why)));
     let message = house.message(BOB);
-    assert_eq!(house.answer(message), Answer::Stopped(unpaid));
+    assert_eq!(house.answer(message.clone()), says(ReadOnlyWhy::Unpaid));
+    // The account lets the word through that a pack has the records now, and only its own checks look at it: this one is a message.
+    let SyncCmd::LogAppend(mut tidy) = message else {
+        panic!("a message is a record for a log");
+    };
+    tidy.ask.kind = LogEntryKind::TidyUp;
+    let tidy = house.answer(SyncCmd::LogAppend(tidy));
+    assert!(matches!(tidy, Answer::Sync(SyncReply::No(_))), "{tidy:?}");
+
+    house.account_is(|row| AccountRow {
+        state: AccountState::Deleting,
+        ..row
+    });
+    let head = house.a_head(3, &[], &[]);
+    assert_eq!(house.answer(head), says(ReadOnlyWhy::Closing));
 }

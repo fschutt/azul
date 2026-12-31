@@ -565,6 +565,41 @@ fn a_change_of_an_object_that_is_something_else_by_now_is_refused() {
     assert_eq!(store.object(&place), Ok(Some(hidden)));
 }
 
+/// An account has 400 bytes, and a pack of 100 is among them. RED when an order still sees 400 after the one before it in the same batch has hidden the
+/// pack: a server that applies the two one by one sees 300, and the two would write different rows.
+#[test]
+fn a_later_order_of_a_batch_sees_what_the_earlier_ones_have_deleted() {
+    let (place, there) = an_object();
+    let mut store = MemRegistry::new();
+    store.put_object(place.clone(), there);
+    store.store_bytes(account(1), ByteCount::new(400));
+    let moves = |was: ObjectFact, to| ObjectChange {
+        at: place.clone(),
+        was,
+        to,
+    };
+    let hide = moves(there, ObjectMove::Hide { since: at(1) });
+    let hidden = hide.after().unwrap();
+
+    let mut overlay = Overlay::new(&store);
+    overlay.push(&[Change::ChangeObject(hide)]);
+    let left = Ok(ByteCount::new(300));
+    assert_eq!(overlay.stored(&account(1)), left);
+    assert_eq!(overlay.stored(&account(2)), Ok(ByteCount::ZERO));
+
+    let mut goes = Overlay::new(&overlay);
+    goes.push(&[Change::ChangeObject(moves(hidden, ObjectMove::Purge))]);
+    assert_eq!(goes.stored(&account(1)), left, "it counted for nobody");
+
+    let show = ObjectMove::Show {
+        entry: LogIndex::new(9),
+        time: at(2),
+    };
+    let mut comes = Overlay::new(&overlay);
+    comes.push(&[Change::ChangeObject(moves(hidden, show))]);
+    assert_eq!(comes.stored(&account(1)), Ok(ByteCount::new(400)));
+}
+
 /// The running hash of a log leaves the signatures out. The sum does not, so a pack with one changed signature has another one.
 #[test]
 fn the_sum_changes_with_every_byte_and_with_the_order() {
