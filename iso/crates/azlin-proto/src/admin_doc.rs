@@ -1544,6 +1544,13 @@ pub struct TimeStatus {
     /// Since when init's SNTP sync fails; None while it works.
     #[serde(default)]
     pub sync_failed_since: Option<i64>,
+    /// By how many seconds the time servers moved the clock of this server since it was switched on, when that was more than an hour. It says so after each
+    /// start: the battery of the clock is empty. After the first one: the clock was never set.
+    #[serde(default)]
+    pub moved_by: Option<i64>,
+    /// By how many seconds the time servers are ahead of the clock, when that is more than the clock may follow. Somebody has to look at the computer and set it.
+    #[serde(default)]
+    pub refused_by: Option<i64>,
 }
 
 // ---------------------------------------------------------------------------------------------

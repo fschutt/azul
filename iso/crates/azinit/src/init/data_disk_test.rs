@@ -184,3 +184,57 @@ fn the_folders_lie_on_the_first_disks_that_take_one() {
     assert!(!on(5).exists());
     assert!(keys_folders(&["/nonexistent/disk".into()], RunAs::WhoStartsIt, 5).is_empty());
 }
+
+/// S0674: init moves the clock by more than two days only on a server that never joined. RED when a disk of a server that did says "not yet", in whatever state
+/// its files are.
+#[test]
+fn a_disk_says_whether_its_server_has_joined_before() {
+    use azlin_proto::keys::Seed;
+
+    use crate::s3d::keyholder::{Before, Pins};
+    let disk = tempfile::tempdir().unwrap();
+    let says = |server| named_on(disk.path(), server).unwrap();
+    assert_eq!(says(5), Named::NotYet, "a new disk");
+    let names = [disk.path().display().to_string()];
+    let ours = keys_folders(&names, RunAs::WhoStartsIt, 5).remove(0);
+    assert_eq!(says(5), Named::NotYet, "init made the folder just now");
+    drop(Pins::open(
+        &[ours.clone()],
+        Seed::generate(),
+        5,
+        Before::New,
+    ));
+    assert!(ours.join(pins::FILE).exists());
+    assert_eq!(says(5), Named::NotYet, "it ran, and no map came");
+
+    let put = |name: &str, bytes: &[u8]| std::fs::write(ours.join(name), bytes).unwrap();
+    put(pins::FILE, b"what cannot be read");
+    assert_eq!(says(5), Named::Yes);
+    put(pins::FILE, &[0; 2_000]);
+    assert_eq!(says(5), Named::Yes, "too long to be read");
+    assert_eq!(
+        says(3),
+        Named::NotYet,
+        "the files are not those of server 3"
+    );
+    // only a copy that others replaced is left
+    std::fs::remove_file(ours.join(pins::FILE)).unwrap();
+    put(pins::OUTDATED, b"");
+    assert_eq!(says(5), Named::Yes);
+    assert!(named_on(Path::new("/nonexistent/disk"), 5).is_err());
+}
+
+#[test]
+fn one_disk_is_enough_for_a_yes_and_one_that_is_silent_against_a_not_yet() {
+    use Joined::{NotKnown, NotYet, Yes};
+    let cases: [(&[Joined], Joined); 5] = [
+        (&[], NotKnown),
+        (&[NotYet, NotYet], NotYet),
+        (&[NotYet, NotKnown], NotKnown),
+        (&[NotKnown, NotYet, Yes], Yes),
+        (&[Yes, NotKnown], Yes),
+    ];
+    for (disks, all) in cases {
+        assert_eq!(together(disks.iter().copied()), all, "{disks:?}");
+    }
+}

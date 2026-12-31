@@ -43,7 +43,7 @@ pub fn unicast_v4(a: Ipv4Addr) -> bool {
 }
 
 /// A netmask of 1..32 leading ones and nothing else.
-fn contiguous_mask(m: Ipv4Addr) -> bool {
+pub fn contiguous_mask(m: Ipv4Addr) -> bool {
     let m = u32::from(m);
     m != 0 && m.leading_ones() + m.trailing_zeros() == 32
 }
@@ -200,6 +200,8 @@ const NTP_ERA: i64 = 1 << 32;
 /// controlled the node's plain-UDP DNS or sat on its path at boot supplied all the agreeing
 /// servers and walked the clock forward up to a year per boot - and leader retention purges what the
 /// clock calls old at its first hourly tick (X-DELTA-NODE-INIT-16).
+///
+/// A server that no map has named yet has no such data, and its clock may be moved by more ([`Step::BeforeTheJoin`]).
 const SANE_WINDOW_SECS: u64 = 2 * 86_400;
 /// How long after [`TIME_FLOOR`] a build date still means something (thirty years): a date further
 /// out is a build machine with a wrong clock, and a floor in the future would call every honest
@@ -241,6 +243,9 @@ pub const MAX_RUNNING_STEP: azlin_proto::units::Secs = azlin_proto::units::Secs:
 /// Which rule judges an SNTP answer against the local clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
+    /// No map of a cluster has named this server yet, so it holds no data that a wrong clock could call old. The clock may be wrong by any time: a new
+    /// computer whose clock was never set, or one that lay in a store room for a year with an empty battery.
+    BeforeTheJoin,
     /// SNTP has not set the clock yet in this boot: a clock below [`local_floor`] (a dead RTC)
     /// takes any plausible time, a clock that looks sane one within two days.
     Boot,
@@ -249,11 +254,12 @@ pub enum Step {
 }
 
 impl Step {
-    /// How far from a sane clock an answer may be under this rule.
-    pub const fn window(self) -> azlin_proto::units::Secs {
+    /// How far from a sane clock an answer may be under this rule. None: any time counts.
+    pub const fn window(self) -> Option<azlin_proto::units::Secs> {
         match self {
-            Step::Boot => azlin_proto::units::Secs::new(SANE_WINDOW_SECS),
-            Step::Running => MAX_RUNNING_STEP,
+            Step::BeforeTheJoin => None,
+            Step::Boot => Some(azlin_proto::units::Secs::new(SANE_WINDOW_SECS)),
+            Step::Running => Some(MAX_RUNNING_STEP),
         }
     }
 }
@@ -275,9 +281,21 @@ impl std::fmt::Display for SntpReject {
     }
 }
 
-/// The server's transmit time (Unix seconds) of an SNTP answer to the request that carried
-/// `sent`, judged against the local clock `local` by the rule `step` names.
-pub fn sntp_reply(buf: &[u8], sent: u64, local: i64, step: Step) -> Result<i64, SntpReject> {
+/// The two times in an answer as they stand there: seconds since 1900 in the upper 32 bits, parts of a second in the lower ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stamps {
+    /// When the server got the request. 0: it does not say.
+    pub received: u64,
+    /// When it sent the answer.
+    pub transmit: u64,
+}
+
+/// The times in the SNTP answer to the request that carried `sent`. Whether the clock may follow them is a second question ([`Stamps::judged`]): the program that
+/// reads the packet has no clock that counts.
+///
+/// # Errors
+/// It is not the answer to this request, or the server says itself that it has no good time.
+pub fn sntp_stamps(buf: &[u8], sent: u64) -> Result<Stamps, SntpReject> {
     let bad = SntpReject::Bad;
     let head = buf.get(0..48).ok_or(bad("short reply"))?;
     let (Some(&flags), Some(&stratum)) = (head.first(), head.get(1)) else {
@@ -307,61 +325,75 @@ pub fn sntp_reply(buf: &[u8], sent: u64, local: i64, step: Step) -> Result<i64, 
     if word(24) != Some(sent) {
         return Err(bad("not the answer to our request (originate timestamp)"));
     }
-    let transmit = word(40).ok_or(bad("short reply"))?;
-    if transmit == 0 {
-        return Err(bad("no transmit time"));
-    }
-    let mut unix = (transmit >> 32) as i64 - NTP_UNIX_OFFSET;
-    if unix < TIME_FLOOR {
-        // before 2026 cannot be: the seconds wrapped (era 1, from 2036-02-07)
-        unix += NTP_ERA;
-    }
-    let off = unix.abs_diff(local);
-    let too_far = match step {
-        Step::Boot => local >= local_floor() && off >= SANE_WINDOW_SECS,
-        Step::Running => off > MAX_RUNNING_STEP.get(),
+    let (Some(received), Some(transmit)) = (word(32), word(40)) else {
+        return Err(bad("short reply"));
     };
-    if too_far {
-        return Err(SntpReject::TooFar { theirs: unix });
+    Ok(Stamps { received, transmit })
+}
+
+impl Stamps {
+    /// When the server took our request and when it sent its answer, in Unix nanoseconds, when the clock, which says `local` (Unix seconds), may follow that by
+    /// the rule `step`. The fraction of the second counts too: without it (ARCH27 K8-7) every node ran up to a second behind. A server that leaves its receive
+    /// time out gives its transmit time for both.
+    ///
+    /// # Errors
+    /// There is no transmit time, or it is too far away.
+    pub fn judged(self, local: i64, step: Step) -> Result<(i128, i128), SntpReject> {
+        if self.transmit == 0 {
+            return Err(SntpReject::Bad("no transmit time"));
+        }
+        let transmit = ntp_unix_nanos(self.transmit);
+        let theirs = whole_secs(transmit);
+        let off = theirs.abs_diff(local);
+        let too_far = match step {
+            Step::BeforeTheJoin => false,
+            Step::Boot => local >= local_floor() && off >= SANE_WINDOW_SECS,
+            Step::Running => off > MAX_RUNNING_STEP.get(),
+        };
+        if too_far {
+            return Err(SntpReject::TooFar { theirs });
+        }
+        let received = match self.received {
+            0 => transmit,
+            said => ntp_unix_nanos(said),
+        };
+        Ok((received.min(transmit), transmit))
     }
-    Ok(unix)
+}
+
+/// The server's transmit time (Unix seconds) of an SNTP answer to the request that carried
+/// `sent`, judged against the local clock `local` by the rule `step` names.
+pub fn sntp_reply(buf: &[u8], sent: u64, local: i64, step: Step) -> Result<i64, SntpReject> {
+    sntp_reply_times(buf, sent, local, step).map(|(_, transmit)| whole_secs(transmit))
+}
+
+/// The seconds of a time in Unix nanoseconds.
+fn whole_secs(nanos: i128) -> i64 {
+    i64::try_from(nanos.div_euclid(NANOS)).unwrap_or(i64::MAX)
 }
 
 /// Nanoseconds in a second.
 pub const NANOS: i128 = 1_000_000_000;
 
 /// An NTP timestamp (seconds since 1900 in the high 32 bits, the fraction of a second in the low
-/// 32) in Unix nanoseconds, its era read as [`sntp_reply`] reads it.
+/// 32) in Unix nanoseconds.
 pub fn ntp_unix_nanos(ts: u64) -> i128 {
     let mut secs = i128::from(ts >> 32) - i128::from(NTP_UNIX_OFFSET);
     if secs < i128::from(TIME_FLOOR) {
+        // before 2026 cannot be: the seconds wrapped (era 1, from 2036-02-07)
         secs += i128::from(NTP_ERA);
     }
     secs * NANOS + ((i128::from(ts & 0xffff_ffff) * NANOS) >> 32)
 }
 
-/// When the server took our request and when it sent its answer, in Unix nanoseconds, of an
-/// answer [`sntp_reply`] accepts. The fraction of the second was dropped (ARCH27 K8-7): every
-/// node ran up to a second behind. A server that leaves its receive time out gives its transmit
-/// time for both.
+/// [`sntp_stamps`] and [`Stamps::judged`] in one: for a test, and for whoever trusts the packet as much as itself.
 pub fn sntp_reply_times(
     buf: &[u8],
     sent: u64,
     local: i64,
     step: Step,
 ) -> Result<(i128, i128), SntpReject> {
-    sntp_reply(buf, sent, local, step)?;
-    let word = |at: usize| {
-        buf.get(at..at + 8)
-            .and_then(|b| <[u8; 8]>::try_from(b).ok())
-            .map(u64::from_be_bytes)
-    };
-    let transmit = ntp_unix_nanos(word(40).ok_or(SntpReject::Bad("short reply"))?);
-    let received = match word(32) {
-        Some(0) | None => transmit,
-        Some(r) => ntp_unix_nanos(r),
-    };
-    Ok((received.min(transmit), transmit))
+    sntp_stamps(buf, sent)?.judged(local, step)
 }
 
 /// The time the answer arrived, in Unix nanoseconds: the server's transmit time plus half of the
@@ -1056,8 +1088,65 @@ mod tests {
             Ok(T2026 + 400 * day)
         );
         // the windows the refusal text states are the rules' own
-        assert_eq!(Step::Boot.window().get(), 2 * day as u64);
-        assert_eq!(Step::Running.window(), MAX_RUNNING_STEP);
+        let two_days = azlin_proto::units::Secs::new(2 * day as u64);
+        assert_eq!(Step::Boot.window(), Some(two_days));
+        assert_eq!(Step::Running.window(), Some(MAX_RUNNING_STEP));
+    }
+
+    /// S0674: a computer whose clock is three days wrong, or three years, gets the right time before it joins. After that the same answer is refused.
+    #[test]
+    fn before_the_join_any_time_counts_and_a_bad_answer_still_does_not() {
+        let sent = 7;
+        let at = |unix: i64| answer(0x24, 1, sent, unix);
+        let day = 86_400;
+        for off in [3 * day, -3 * day, 1_000 * day, -100 * day] {
+            // the clock is wrong by `off`, and the server is right
+            let local = T2026 + off;
+            assert_eq!(
+                sntp_reply(&at(T2026), sent, local, Step::BeforeTheJoin),
+                Ok(T2026),
+                "{off}"
+            );
+            for step in [Step::Boot, Step::Running] {
+                let refused = Err(SntpReject::TooFar { theirs: T2026 });
+                assert_eq!(sntp_reply(&at(T2026), sent, local, step), refused, "{off}");
+            }
+        }
+        assert_eq!(Step::BeforeTheJoin.window(), None);
+        // what is no good answer is none before the join either
+        assert!(sntp_reply(&at(T2026), sent ^ 1, T2026, Step::BeforeTheJoin).is_err());
+        let unsynchronised = answer(0x24, 16, sent, T2026);
+        assert!(sntp_reply(&unsynchronised, sent, T2026, Step::BeforeTheJoin).is_err());
+        let none = Stamps {
+            received: 0,
+            transmit: 0,
+        };
+        assert_eq!(
+            none.judged(T2026, Step::BeforeTheJoin),
+            Err(SntpReject::Bad("no transmit time"))
+        );
+    }
+
+    /// The program that reads the packet may have been taken over, so init judges any two numbers without a panic, and never as a time before 2026.
+    #[test]
+    fn any_two_numbers_are_judged() {
+        let mut rng = Rng(7);
+        let odd = [0, 1, u64::MAX, 1 << 63, u64::from(u32::MAX) << 32];
+        let drawn: Vec<u64> = (0..2_000).map(|_| rng.next_u64()).collect();
+        for pair in odd.into_iter().chain(drawn).collect::<Vec<_>>().windows(2) {
+            let stamps = Stamps {
+                received: pair[0],
+                transmit: pair[1],
+            };
+            for local in [i64::MIN, 0, T2026, i64::MAX] {
+                for step in [Step::BeforeTheJoin, Step::Boot, Step::Running] {
+                    if let Ok((received, transmit)) = stamps.judged(local, step) {
+                        assert!(received <= transmit);
+                        assert!(whole_secs(transmit) >= TIME_FLOOR);
+                    }
+                }
+            }
+        }
     }
 
     /// X-DELTA-NODE-INIT-16: the floor below which a clock is a dead RTC was the constant 2026-01-01,
@@ -1130,7 +1219,7 @@ mod tests {
             let buf = rng.bytes(96);
             let sent = rng.next_u64();
             let local = rng.next_u64() as i64;
-            for step in [Step::Boot, Step::Running] {
+            for step in [Step::BeforeTheJoin, Step::Boot, Step::Running] {
                 let _ = sntp_reply(&buf, sent, local, step);
             }
         }

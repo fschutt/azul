@@ -2633,6 +2633,7 @@ mod tests {
             init_status: Some(NetStatus {
                 time: TimeStatus {
                     sync_failed_since: Some(t - 60),
+                    ..TimeStatus::default()
                 },
                 ..Default::default()
             }),

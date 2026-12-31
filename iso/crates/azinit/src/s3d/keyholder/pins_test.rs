@@ -285,3 +285,22 @@ fn a_server_that_was_taken_out_keeps_its_numbers() {
     without.servers[0].state = ServerState::Removed;
     assert_eq!(credential(pins.seen_map(&without, mark).unwrap()), (5, 4));
 }
+
+/// init reads the file without the seed, before this program runs. RED when a server that had numbers looks like one that never joined: its clock could then be
+/// moved by years, and its store would call old what is new.
+#[test]
+fn the_file_says_without_the_seed_whether_a_map_has_named_this_server() {
+    let disks = Disks::new();
+    let copy = || std::fs::read(disks.home.path().join(FILE)).unwrap();
+    let pins = disks.start(Before::New);
+    assert_eq!(named_by(&copy()), Named::NotYet);
+    let (named, mark) = map(1, 0, 0);
+    pins.seen_map(&named, mark).unwrap();
+    let with_numbers = copy();
+    assert_eq!(named_by(&with_numbers), Named::Yes, "also with zeros");
+    // what does not read may have had numbers
+    let cut = with_numbers.get(..with_numbers.len() - 1).unwrap();
+    for unclear in [&b""[..], b"x", LABEL.as_bytes(), cut, &[0; 87]] {
+        assert_eq!(named_by(unclear), Named::Yes, "{unclear:?}");
+    }
+}

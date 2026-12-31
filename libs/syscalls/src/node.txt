@@ -18,7 +18,7 @@
 # Closed for all, so that a program that was taken over cannot do it: start a program or make a process (execve, fork; `clone` makes threads only), end or trace
 # another one (kill, ptrace), make memory runnable (PROT_EXEC), io_uring, bpf, namespaces, mounts, keys, userfaultfd, memfd_create, and another filter.
 #
-# `door`, `installer` and `disks` open nothing at all: no file, no socket, no connection. What they have was handed to them. `keys` and `orders` open the files of one
+# `door`, `installer`, `disks` and `packets` open nothing at all: no file, no socket, no connection. What they have was handed to them. `keys` and `orders` open the files of one
 # folder (which one is a matter of Landlock), and no socket and no connection either: `keys` has the secret keys of the server, and `orders` writes on the system partition.
 [open]
 # Files. Which files these are is a matter of Landlock.
@@ -216,8 +216,8 @@ socket store 0 kinds 2:1:0,6 10:1:0,6 2:2:0,17 10:2:0,17 16:2:0 16:3:0
 [quiet]
 # A name alone is for every program, else its programs follow.
 # the standard library asks the files of the kernel how many processors this program may use, and goes on without them
-open door,installer,disks
-openat door,installer,disks
+open door,installer,disks,packets
+openat door,installer,disks,packets
 # glibc makes a thread with it, and with `clone` after this answer
 clone3
 # how musl starts a program: the pipe comes first, and `fork` on x86-64 (see `quiet` above)

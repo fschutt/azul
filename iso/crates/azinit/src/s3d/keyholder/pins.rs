@@ -52,10 +52,31 @@ pub fn were_in(folder: &Path) -> bool {
 
 /// The first bytes of the file, and what its tag is for.
 const LABEL: &str = "azlin node key pins v1";
+/// The byte after the label of a file without numbers, and of one with numbers.
+const NOT_NAMED: u8 = 0;
+const NUMBERS: u8 = 1;
 /// The bytes of the tag at the end of the file.
 const TAG: usize = 64;
 /// More bytes than the file ever has.
-const FILE_MAX: u64 = 1024;
+pub const FILE_MAX: u64 = 1024;
+
+/// Whether a map of the cluster has named this server before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Named {
+    Yes,
+    NotYet,
+}
+
+/// What the file `copy` says about that. init asks it before it sets the clock, long before the program with the keys runs. Only the form is looked at, and not
+/// the tag: nobody but this program and root writes in the folder of the file. Every copy that does not clearly say "not named" may have had numbers in it.
+#[must_use]
+pub fn named_by(copy: &[u8]) -> Named {
+    let body = copy.len().checked_sub(TAG).and_then(|at| copy.get(..at));
+    match body.and_then(|body| body.strip_prefix(LABEL.as_bytes())) {
+        Some([NOT_NAMED]) => Named::NotYet,
+        Some(_) | None => Named::Yes,
+    }
+}
 
 /// Whether this server has taken part in the cluster before this start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -318,9 +339,9 @@ impl Pins {
     fn bytes(&self, kept: Kept) -> Result<Vec<u8>, String> {
         let mut bytes = LABEL.as_bytes().to_vec();
         match kept {
-            Kept::NotNamed => bytes.push(0),
+            Kept::NotNamed => bytes.push(NOT_NAMED),
             Kept::Numbers(pins) => {
-                bytes.push(1);
+                bytes.push(NUMBERS);
                 bytes.extend_from_slice(&to_vec(&pins));
             }
         }
@@ -418,8 +439,8 @@ impl Pins {
         }
         let after = body.strip_prefix(LABEL.as_bytes());
         match after.and_then(<[u8]>::split_first) {
-            Some((0, [])) => Ok(Some(Kept::NotNamed)),
-            Some((1, pins)) => {
+            Some((&NOT_NAMED, [])) => Ok(Some(Kept::NotNamed)),
+            Some((&NUMBERS, pins)) => {
                 let pins = from_slice::<KeyPins>(pins).map_err(|why| why.to_string())?;
                 Ok(Some(Kept::Numbers(pins)))
             }
