@@ -8,14 +8,24 @@
 //! false, only the places up to the entry that both histories have still count. Example: entry 88 names place 25, entry 91 names place 26,
 //! and the storage is set back to entry 90. The 26 is forgotten, because every device that was not ahead of the copy takes a 25 next. The
 //! 25 stays.
+//!
+//! The account of the guest can be set back itself. Then some places are gone from its log and the numbers are given out again, so a place is
+//! compared only when it is in the log of today ([`crate::ReadSoFar::fits`]).
+//!
+//! An entry that somebody has set the files back over names no place either. Example: entry 104 of a guest names place 25, and entry 105 sets
+//! the files back to 103. A device that comes later reads 104 only in passing, and one that cannot open it leaves it out. So a device that
+//! stood on 104 forgets the 25 with entry 105, and all of them take the same entries afterwards.
 
 use std::collections::BTreeMap;
 
-use azlin_seams::{AccountId, ChainSeq};
+use azlin_regbase::Place;
+use azlin_seams::AccountId;
 
-use crate::body::{Author, Body, Home};
+use crate::body::{Author, Body, Home, Kind};
 use crate::check::Refusal;
 use crate::names::EntryNumber;
+use crate::places::{is_there, Fits, WhichList};
+use crate::space::Space;
 
 /// The most accounts of guests whose places a device keeps. It takes entries of further ones and does not notice when their place falls.
 pub const MOST_GUESTS: usize = 1_024;
@@ -28,18 +38,18 @@ pub const MOST_PLACES: usize = 4;
 /// A place in the log of a guest's account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct GuestPlace {
-    pub(crate) log: ChainSeq,
+    pub(crate) log: Place,
     /// The first entry that named it.
     pub(crate) named_by: EntryNumber,
 }
 
-/// The places of the guests, for each account the older one first. Both numbers rise.
+/// The places of the guests, for each account the older one first. Each is a later one than the one before it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GuestPlaces(BTreeMap<AccountId, Vec<GuestPlace>>);
 
 impl Author {
     /// The account of a guest and the place that he names in its team log.
-    pub(crate) fn guest_place(&self) -> Option<(AccountId, ChainSeq)> {
+    pub(crate) fn guest_place(&self) -> Option<(AccountId, Place)> {
         match self.home {
             Home::Here => None,
             Home::Elsewhere { account, log } => Some((account, log)),
@@ -49,19 +59,46 @@ impl Author {
 
 impl GuestPlaces {
     /// Notes what an entry names, when a guest made it. The entries come in the order of the log.
-    pub(crate) fn note_entry(&mut self, body: &Body) {
-        if let Some((account, log)) = body.author.guest_place() {
-            let named_by = body.number;
-            self.note(account, GuestPlace { log, named_by });
+    pub(crate) fn note_entry(&mut self, body: &Body, space: &Space<'_>) {
+        let Some((account, log)) = body.author.guest_place() else {
+            return;
+        };
+        if !is_there(space, WhichList::Guest(account), &log) {
+            return;
+        }
+        if let Some(places) = self.0.get_mut(&account) {
+            places.retain(
+                |it| match space.lists.fits(WhichList::Guest(account), &it.log) {
+                    Fits::Same | Fits::NotReadYet | Fits::NotKnown => true,
+                    Fits::OtherHash | Fits::LostWithRestore => false,
+                },
+            );
+        }
+        let named_by = body.number;
+        self.note(account, GuestPlace { log, named_by });
+    }
+
+    /// Forgets what the entries have named that this one sets the files back over.
+    pub(crate) fn set_back_by(&mut self, body: &Body) {
+        match &body.kind {
+            Kind::SetBack { to, .. } => *self = self.up_to(Some(to.number())),
+            Kind::Change { .. }
+            | Kind::Compaction { .. }
+            | Kind::Checkpoint { .. }
+            | Kind::Yes { .. } => {}
         }
     }
 
+    /// Notes a place that comes after all those that are here, or is no later one than the last of them.
     pub(crate) fn note(&mut self, account: AccountId, place: GuestPlace) {
         if self.0.len() >= MOST_GUESTS && !self.0.contains_key(&account) {
             return;
         }
         let places = self.0.entry(account).or_default();
-        if places.last().is_some_and(|last| place.log <= last.log) {
+        if places
+            .last()
+            .is_some_and(|last| place.log.seq <= last.log.seq)
+        {
             return;
         }
         if places.len() >= MOST_PLACES {
@@ -79,13 +116,20 @@ impl GuestPlaces {
     }
 
     /// Whether the place of an entry is no earlier one than those that the entries before it have named.
-    pub(crate) fn check(&self, body: &Body) -> Result<(), Refusal> {
+    pub(crate) fn check(&self, body: &Body, space: &Space<'_>) -> Result<(), Refusal> {
         let Some((account, log)) = body.author.guest_place() else {
             return Ok(());
         };
+        let is_there = |log: &Place| is_there(space, WhichList::Guest(account), log);
+        if !is_there(&log) {
+            return Ok(());
+        }
         let places = self.0.get(&account).into_iter().flatten();
-        match places.rev().find(|it| it.named_by < body.number) {
-            Some(last) if log < last.log => Err(Refusal::GuestFell {
+        let mut before = places
+            .rev()
+            .filter(|it| it.named_by < body.number && is_there(&it.log));
+        match before.next() {
+            Some(last) if log.seq < last.log.seq => Err(Refusal::GuestFell {
                 number: body.number,
                 named: log,
                 before: last.log,
