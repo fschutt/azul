@@ -33,11 +33,19 @@ fn a_new_key_is_kept_with_the_two_places_that_it_names() {
     w.do_by(1, rekey_after(2, 2, entry(100, 1)));
     w.account.took_out(57, vec![m(9)]);
     w.do_by(1, rekey_after(3, 3, entry(100, 1)));
+    let hash_in_the_list = |number: u64| {
+        let entry = w.state.chain().get(seq(number));
+        entry.expect("an entry of the list").hash()
+    };
     let change = |n: u32, space_chain: u64, team_log: u64| KeyChange {
         epoch: epoch(n),
         at: Position {
-            space_chain: seq(space_chain),
-            team_log: seq(team_log),
+            space_chain: Place {
+                seq: seq(space_chain),
+                hash: hash_in_the_list(space_chain),
+                restores: RestoreEpoch::ZERO,
+            },
+            team_log: w.account.log.place(team_log),
         },
         after: entry(100, 1),
     };

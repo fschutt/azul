@@ -255,11 +255,7 @@ struct Named<'a> {
     member: Option<MemberId>,
 }
 
-fn signer_of<'a>(
-    state: &'a TeamState,
-    signer: Signer,
-    op: &'a Op,
-) -> Result<Named<'a>, Refusal> {
+fn signer_of<'a>(state: &'a TeamState, signer: Signer, op: &'a Op) -> Result<Named<'a>, Refusal> {
     match signer {
         Signer::Device(device) => {
             let key = device_key(state, op, device)?;

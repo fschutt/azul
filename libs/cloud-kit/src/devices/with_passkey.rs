@@ -406,7 +406,7 @@ impl ThisDevice {
         })?;
         match needs {
             Needs::People { .. } | Needs::Passkeys => return Ok(Decided::NotSent(needs)),
-            Needs::Time { .. } | Needs::OnlySending => {}
+            Needs::Time { .. } | Needs::OnlySending | Needs::InTheLog { .. } => {}
         }
         self.changes(Sends::New, |inside, team| {
             wants.change(&wants.signs(self, inside, team)?, inside)
@@ -511,7 +511,10 @@ fn asks(
     };
     let waits_until = match order.needs(inside)? {
         Needs::Time { until, .. } => Some(until),
-        Needs::People { .. } | Needs::Passkeys | Needs::OnlySending => None,
+        Needs::People { .. }
+        | Needs::Passkeys
+        | Needs::OnlySending
+        | Needs::InTheLog { .. } => None,
     };
     Ok(Some(Confirming {
         about: About::of(order.order()).ok_or_else(other_entry)?,

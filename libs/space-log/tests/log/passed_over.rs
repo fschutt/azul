@@ -7,7 +7,8 @@ use azlin_space_log::testkit::{at, Log, Person};
 use azlin_space_log::walk::KEPT_IN_A_ROW;
 use azlin_space_log::{
     part, Author, Before, Checked, Contradiction, Entries, EntryName, EntryRef, KeyChange, Members,
-    NotTaken, Ours, Part, PassedOver, Position, Refusal, Remembered, Space, Unknown, Writer,
+    NotTaken, Ours, Part, PassedOver, Position, Refusal, Remembered, Space, Unknown, WhichList,
+    Writer,
 };
 
 use crate::forms::Parts;
@@ -220,7 +221,11 @@ fn an_entry_that_nobody_can_judge_stops_nobody_and_is_named() {
     // It was looked up at a place that the lists do not have.
     let mut case = Case::new(|world| world.anna_writes_with(|body| body.position = at(1_000, 0)));
     case.world.people.read_only_to(at(20, 0));
-    let not_there = Unknown::Members(Why::NoAnswer);
+    let not_there = Unknown::NotReadYet {
+        entry: case.third.point,
+        list: WhichList::Members,
+        place: at(1_000, 0).space_chain,
+    };
     assert_eq!(case.goes_on(case.part()), case.not_shown(not_there));
 }
 

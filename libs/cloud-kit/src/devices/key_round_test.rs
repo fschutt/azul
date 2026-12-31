@@ -108,6 +108,31 @@ fn a_round_goes_on_as_long_as_it_can_do_something() {
     }
 }
 
+/// Anna presses "Remove" on a train. The storage does not answer, so she hears that keys are due, and she hears it until a round went through. On the
+/// next day the train is as slow, and nobody was taken out: she hears nothing.
+#[test]
+fn no_answer_is_news_only_after_a_take_out() {
+    let silent = || round(Ok(KeysNow::Good), &[Ok(SpaceKeyNow::Good), Err(offline())]);
+    let good = || {
+        round(
+            Ok(KeysNow::Good),
+            &[Ok(SpaceKeyNow::Good), Ok(SpaceKeyNow::Good)],
+        )
+    };
+    let says = |round: &KeyRound| round.left(space(1)) != KeysLeft::Nothing;
+
+    assert!(!says(&silent().since(None, WhyNow::Clock)));
+    assert!(!says(&silent().since(Some(good()), WhyNow::Clock)));
+    let after = silent().since(Some(good()), WhyNow::TookOut);
+    assert!(says(&after));
+    let later = silent().since(Some(after), WhyNow::Clock);
+    assert!(says(&later), "she would think that the keys are new");
+    assert!(!says(&good().since(Some(later), WhyNow::Clock)));
+    // Something else is wrong as well, and that is said at any time.
+    let stuck = round(Ok(KeysNow::Good), &[Err(offline()), Err(stays())]);
+    assert!(says(&stuck.since(Some(good()), WhyNow::Clock)));
+}
+
 /// RED when a round that did not go through waits as long as a good one, or when a take-out waits for the clock.
 #[test]
 fn the_next_round_comes_sooner_after_a_fault_and_at_once_after_a_take_out() {

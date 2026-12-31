@@ -436,8 +436,11 @@ fn the_record_that_somebody_without_a_space_gets_is_the_one_he_asked_for() {
     assert_eq!(second.check_record(&with(3, vec![]), None), number);
     let none = asked(Setting::Is(RestoreEpoch::ZERO));
     assert_eq!(Ask::check(&none), number, "0 is no restore");
-    for (found, body) in [(RestoreFound::Here, true), (RestoreFound::NotThere, false)] {
-        assert_eq!(has(Answer::body(&RestoreGetAnswer { found })), body);
+    for (found, body) in [
+        (RestoreFound::Here, BodyLength::UpTo(SignedRestore::MOST)),
+        (RestoreFound::NotThere, BodyLength::None),
+    ] {
+        assert_eq!(Answer::body(&RestoreGetAnswer { found }), body);
     }
 }
 
