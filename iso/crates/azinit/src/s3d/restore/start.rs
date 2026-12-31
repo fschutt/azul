@@ -73,8 +73,38 @@ pub(crate) const EMPTIED: [&str; 20] = [
     "feed_floor",
 ];
 
+/// The snapshot that a storage began with. The restore of the files goes by this one and not by the newest one, see
+/// [`crate::s3d::offsite::SnapshotOf`].
+///
+/// Example: a program with a fault deleted Anna's files on Monday. The operator goes back to Sunday, and the newest snapshot says that they were
+/// deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BeganWith {
+    /// The directory of its group in the copy.
+    pub directory: String,
+    /// The number in its name.
+    pub index: u64,
+}
+
+/// Its row in `sm_meta`.
+const BEGAN_WITH: &str = "began_with";
+
+impl BeganWith {
+    /// The one that this storage began with, `None` when it began empty.
+    ///
+    /// # Errors
+    /// The database does not answer.
+    pub fn of(db: &MetaDb) -> Result<Option<BeganWith>, MetaError> {
+        let row = db.meta_get(BEGAN_WITH)?;
+        row.map(|row| postcard::from_bytes(&row).map_err(encoding))
+            .transpose()
+    }
+}
+
 /// What the operator has sent.
 pub struct Order {
+    pub snapshot: BeganWith,
     /// The BLAKE3 of the snapshot that he has read, in hex.
     pub blake3: String,
     pub record: SignedRestore,
@@ -221,6 +251,8 @@ pub fn prepare(
     let last = highest(&db, &here.place)?;
     let db = first_look(db, says, here.me, here.now, last)?;
     let term = begins_alone(&db, here, record.epoch)?;
+    let began_with = postcard::to_allocvec(&order.snapshot).map_err(encoding)?;
+    db.meta_set(BEGAN_WITH, &began_with)?;
 
     let prepared = folder.join(PREPARED);
     // a copy without the room of the files that were in the snapshot, and without a WAL beside it

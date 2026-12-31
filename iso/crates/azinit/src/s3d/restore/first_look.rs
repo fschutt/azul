@@ -42,10 +42,11 @@ pub struct Orders {
 }
 
 impl Orders {
-    /// Reads both tables. One that the control database does not have holds no order.
+    /// Reads both tables.
     ///
     /// # Errors
-    /// The database does not answer. Nobody knows then who was locked.
+    /// The database does not answer, or it does not have one of the tables. Nobody knows then who was locked. The leader of a storage that runs
+    /// goes on without a table, because what it has brought in earlier is in the registry. Here it is not.
     pub async fn read(tables: &impl Tables) -> Result<Orders, String> {
         Ok(Orders {
             ends: pages(tables, Table::KeyEnds).await?,
@@ -69,12 +70,15 @@ async fn pages(tables: &impl Tables, table: Table) -> Result<Vec<Vec<Row>>, Stri
         let page = match tables.page(table, after).await {
             Ok(page) => page,
             Err(Stopped::NoSuchTable(why)) => {
-                log::warn!(target: "azlin::registry", "the control database has no table {table:?}, so it has no order for the restore: {why}");
-                return Ok(Vec::new());
+                return Err(format!(
+                    "the control database has no table {}: is it the right one? If it is, `azctl schema apply` makes the table. Without it nobody knows which accounts and keys the operator has locked since: {why}",
+                    table.name()
+                ))
             }
             Err(Stopped::Waits(why)) => {
                 return Err(format!(
-                    "the orders of the operator ({table:?}) cannot be read, so nobody knows which accounts and keys he has locked since: {why}"
+                    "the table {} of the control database cannot be read, so nobody knows which accounts and keys the operator has locked since: {why}",
+                    table.name()
                 ))
             }
         };

@@ -2,10 +2,13 @@
 //!
 //! ```text
 //!   1st round, all accounts   the parts of the repositories: which folders and files there are. A few MB for each space
-//!                             -> after some minutes everybody sees his folders again
+//!                             -> everybody sees his folders again, long before the contents are there
 //!   2nd round, by accounts    the packs with the contents, the files that strangers sent, and what came through the old door
 //!                             -> the spaces of an account are whole, and the group writes that down (`FilesAreBack`)
 //! ```
+//!
+//! The first round reads the small file beside each object of the copy, because only that one has the name of the object. So how long it takes hangs
+//! on the number of files and not on their size.
 //!
 //! Until the group has written that a space is whole, no server says of one of its files that it is not there
 //! (`azlin_registry::restore::coming`). When a file could not be written back, its account stays like that: the operator runs the restore once more, or
@@ -228,7 +231,7 @@ impl<'a, T: RestoreTarget> Files<'a, T> {
         Ok(())
     }
 
-    /// The files of a page that come back at all, as the newest snapshot of their group has them.
+    /// The files of a page that come back at all, as the snapshot of their group has them ([`super::SnapshotOf`]).
     async fn read(&mut self, dir: &Directory, page: Vec<NewestKey>) -> Result<Vec<File>, String> {
         let mut files = Vec::with_capacity(page.len());
         for (number, group) in self.groups.iter().enumerate() {

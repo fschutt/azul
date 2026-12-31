@@ -8,7 +8,8 @@
 //! takes at most [`DELETES_AN_HOUR`] files out of the copy within an hour, whether it deletes them or
 //! puts others in their place, and a line in the log says for each hour how many left. A snapshot is never
 //! replaced, and at most [`SNAPSHOT_FILES_A_DAY`] files of snapshots go within a day: without a snapshot,
-//! the files of the copy have no names. It does not reach what else lies at the target, because the
+//! the files of the copy have no names. The program counts in its memory, so a new start of the server begins
+//! both counts anew. The store has no order that starts this program again. It does not reach what else lies at the target, because the
 //! program takes the names of [`layout`] only.
 
 use std::collections::{HashMap, VecDeque};

@@ -176,8 +176,16 @@ fn order(record: &RestoreRecord, snapshot: &Path, by: &MapKey) -> Order {
         rows: Vec::new(),
     };
     Order {
+        snapshot: began_with(),
         blake3: file_blake3(snapshot).unwrap(),
         record: SignedRestore::try_from(notice).unwrap(),
+    }
+}
+
+fn began_with() -> BeganWith {
+    BeganWith {
+        directory: "groups/000001-0a0b0c0d0e0f0a0b/".into(),
+        index: 900,
     }
 }
 
@@ -262,6 +270,8 @@ fn the_first_server_gets_the_accounts_and_a_group_of_its_own() {
     assert_eq!(db.leader_time().unwrap(), i64::try_from(NOW).unwrap());
     let group = db.meta_get("group").unwrap().unwrap();
     assert_ne!(group, b"0a0b0c0d0e0f0a0b");
+    assert_eq!(BeganWith::of(&db).unwrap(), Some(began_with()));
+    assert_eq!(BeganWith::of(&lost.rows).unwrap(), None);
 }
 
 /// Two restores of one copy are two groups: a device or a copy that knows the first one must not take the second for it.

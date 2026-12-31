@@ -170,6 +170,10 @@ pub struct RestoreReport {
     /// object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_round: Option<UnixSecs<crate::units::NodeClock>>,
+    /// When the snapshot was made that the rows of this storage came from. Its word about deleted files counts and not the one of the newest
+    /// snapshot. None: this storage did not begin with a copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows_of: Option<UnixSecs<crate::units::NodeClock>>,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -390,12 +394,12 @@ impl AuditPass {
 }
 
 /// How much older than the copy's last round the snapshot a restore takes its deletions from may be
-/// before the report may not call the restore whole: twice the daily refresh the copier keeps the
-/// copy's snapshot at while the node applies entries (azinit offsite `SNAPSHOT_EVERY`). A restore that
+/// before the report may not call the restore whole: three times the hour in which the copier takes the
+/// next snapshot while the node applies entries (azinit offsite `SNAPSHOT_EVERY`). A restore that
 /// IS called whole still brings back the deletions made since that snapshot: up to this long before the
 /// copy's last round, and every deletion the server made after that round
 /// ([`RestoreReport::passes`] says so and names the round; X-DELTA-NODE5-7, X-DELTA-OFFSITE4-2).
-pub const SNAPSHOT_STALE: Secs = Secs::hours(48);
+pub const SNAPSHOT_STALE: Secs = Secs::hours(3);
 
 impl RestoreReport {
     /// See [`RestoreState::passes`]: the ONE exit of the CLI, the drill, the GUI and the
@@ -414,6 +418,15 @@ impl RestoreReport {
             .collect();
         let failed = self.failed_count();
         if failed == 0 && here == self.total && why.is_empty() {
+            if let Some(at) = self.rows_of {
+                return Ok(format!(
+                    "{} of {} objects written back, {} kept as newer; the storage is the one of {}: what was deleted after that is there again",
+                    self.done,
+                    self.total,
+                    self.kept,
+                    crate::time::rfc3339(at.get())
+                ));
+            }
             // Whole, and what whole means: the deletions the copy's snapshot does not record come back. The
             // bound names its base. The snapshot is at most SNAPSHOT_STALE older than the copy's LAST round,
             // which moves only when a round changed something: a copier that could not reach its target for

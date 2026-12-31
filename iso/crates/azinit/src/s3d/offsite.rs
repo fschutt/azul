@@ -89,6 +89,7 @@ use super::native::names::what_lies_at;
 use super::placed::BodyWritten;
 use super::placed::Trash;
 use super::raft::clock::TimeSays;
+use super::restore::start::BeganWith;
 use super::{Node, NodeError};
 use crate::util::durable::Volatile;
 use crate::util::now;
@@ -827,12 +828,16 @@ async fn copy_version<S: Source + ?Sized>(
     Ok(dav.put_meta(&at, &side).await?)
 }
 
-/// Whether the copy has this sidecar already. One that is damaged or says something else is written anew.
+/// Whether the copy has this sidecar already. One that is damaged or says something else is written anew. When the version was deleted does not
+/// count: a restore reads that in a snapshot, and a copier that begins anew would use up all files that may leave within an hour for it.
 async fn holds_sidecar(dav: &DavClient, at: &str, side: &Sidecar) -> Result<bool, DavError> {
     match dav.get_meta(at, SIDECAR_MAX).await {
         Ok(Some(bytes)) => {
             let held = serde_json::from_slice::<Sidecar>(&bytes);
-            Ok(held.is_ok_and(|held| held == *side))
+            Ok(held.is_ok_and(|held| {
+                let deleted_at = side.deleted_at;
+                Sidecar { deleted_at, ..held } == *side
+            }))
         }
         Ok(None) | Err(DavError::Damaged(_)) => Ok(false),
         Err(e) => Err(e),
@@ -957,6 +962,10 @@ pub trait Source: Send + Sync {
     fn snapshot_index(&self) -> impl std::future::Future<Output = Option<u64>> + Send {
         async { self.snapshot().await.and_then(|s| s.index) }
     }
+    /// When the newest snapshot was cut, also without hashing it. `None`: this node did not see it.
+    fn snapshot_cut_at(&self) -> impl std::future::Future<Output = Option<UnixSecs>> + Send {
+        async { None }
+    }
     /// The log index this node has applied; none where it cannot say (no core running). The copier
     /// asks for a snapshot only when entries were applied after the copy's newest one.
     fn applied_index(&self) -> impl std::future::Future<Output = Option<u64>> + Send {
@@ -1076,6 +1085,10 @@ impl Source for Node {
 
     async fn snapshot_index(&self) -> Option<u64> {
         self.sm.snapshot_index()
+    }
+
+    async fn snapshot_cut_at(&self) -> Option<UnixSecs> {
+        self.sm.snapshot_cut_at()
     }
 
     async fn applied_index(&self) -> Option<u64> {
@@ -1441,7 +1454,12 @@ pub async fn round_within<S: Source + ?Sized>(
     }
     // to look at the node's snapshot takes the hash of the whole file, so one that comes too soon is not looked at
     let is_another = index.is_some() && index != st.snapshot_index;
-    let next = if !cut && is_another && !has_one_of_the_hour(st, UnixSecs::new(now)) {
+    let is_due = !has_one_of_the_hour(st, UnixSecs::new(now))
+        && !src
+            .snapshot_cut_at()
+            .await
+            .is_some_and(|cut_at| has_one_of_the_hour(st, cut_at));
+    let next = if !cut && is_another && is_due {
         src.snapshot().await
     } else {
         None
@@ -1451,14 +1469,20 @@ pub async fn round_within<S: Source + ?Sized>(
         if !cut_at.is_some_and(|cut_at| has_one_of_the_hour(st, cut_at)) {
             // aged from its cut, never from this upload: a snapshot first seen now may have been cut
             // days ago (a new leader, a copier that was away), and stamped with the round it counted as
-            // fresh for 48 hours (X-DELTA-OFFSITE4-3)
+            // a fresh one (X-DELTA-OFFSITE4-3)
             let at = snapshot_time(&s, UnixSecs::new(now));
-            upload_snapshot(dav, &s, now).await?;
-            st.snapshot_index = s.index;
-            st.snapshot_at = Some(at);
-            thin_out(dav, st, || src.trash().may_delete).await?;
-            st.snapshot_ask_failing = None;
-            st.snapshot_idle_asks = 0;
+            match upload_snapshot(dav, &s, now).await? {
+                Uploaded::Now => {
+                    st.snapshot_index = s.index;
+                    st.snapshot_at = Some(at);
+                    thin_out(dav, st, || src.trash().may_delete).await?;
+                    st.snapshot_ask_failing = None;
+                    st.snapshot_idle_asks = 0;
+                }
+                Uploaded::Later => {
+                    log::warn!(target: "azlin::offsite", "no snapshot goes into the copy in this round: half a one lies there, and enough files left the copy within the hour");
+                }
+            }
         }
     }
     // since when the copy holds versions and no snapshot: its own age, whatever the asks answered. It
@@ -1686,14 +1710,29 @@ pub fn snapshot_status(
     )
 }
 
+/// What became of a snapshot that goes into the copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Uploaded {
+    /// It is there.
+    Now,
+    /// Half of it lies there and cannot go now ([`DavError::Later`]). A later round uploads it.
+    Later,
+}
+
 /// Uploads a verified snapshot with its hash. One that is in the copy already stays as it is: a snapshot is never replaced.
-async fn upload_snapshot(dav: &DavClient, s: &VerifiedSnapshot, now: i64) -> Result<(), String> {
+async fn upload_snapshot(
+    dav: &DavClient,
+    s: &VerifiedSnapshot,
+    now: i64,
+) -> Result<Uploaded, String> {
     let Some(index) = s.index else {
-        return Ok(());
+        return Ok(Uploaded::Now);
     };
     let path = snapshot_path(index);
-    if is_there(dav, &path).await? {
-        return Ok(());
+    match in_the_copy(dav, &path).await? {
+        InCopy::Whole => return Ok(Uploaded::Now),
+        InCopy::Half => return Ok(Uploaded::Later),
+        InCopy::Nothing => {}
     }
     let plain_size = tokio::fs::metadata(&s.path)
         .await
@@ -1749,26 +1788,42 @@ async fn upload_snapshot(dav: &DavClient, s: &VerifiedSnapshot, now: i64) -> Res
     };
     for stale in listed.iter().map(|name| format!("meta/{name}")) {
         if is_part(&stale) && stale != part {
-            dav.delete(&stale).await.map_err(dav_err)?;
+            match dav.delete(&stale).await {
+                Ok(()) => {}
+                // the next snapshot takes it away
+                Err(DavError::Later(_)) => break,
+                Err(e) => return Err(dav_err(e)),
+            }
         }
     }
-    Ok(())
+    Ok(Uploaded::Now)
+}
+
+/// What of a snapshot is in the copy.
+enum InCopy {
+    Whole,
+    Nothing,
+    /// One of its two files, and it cannot go now.
+    Half,
 }
 
 /// Whether the snapshot at `path` is in the copy. The server that led before can have copied it. When only one of its two files is there, the
 /// upload broke off between them, and that one goes.
-async fn is_there(dav: &DavClient, path: &str) -> Result<bool, String> {
+async fn in_the_copy(dav: &DavClient, path: &str) -> Result<InCopy, String> {
     let listed = dav.list("meta/").await.map_err(dav_err)?;
     let info = sidecar_path(path);
     let has = |path: &str| listed.iter().any(|name| format!("meta/{name}") == path);
     let alone = match (has(path), has(&info)) {
-        (false, false) => return Ok(false),
-        (true, true) => return Ok(true),
+        (false, false) => return Ok(InCopy::Nothing),
+        (true, true) => return Ok(InCopy::Whole),
         (true, false) => path,
         (false, true) => info.as_str(),
     };
-    dav.delete(alone).await.map_err(dav_err)?;
-    Ok(false)
+    match dav.delete(alone).await {
+        Ok(()) => Ok(InCopy::Nothing),
+        Err(DavError::Later(_)) => Ok(InCopy::Half),
+        Err(e) => Err(dav_err(e)),
+    }
 }
 
 /// Takes the snapshots out of the copy that nobody goes back to ([`old_ones`]). None goes while `may` says that nothing is deleted, and it is
@@ -3111,10 +3166,23 @@ where
     }
 }
 
+/// Which snapshot of a group says what was deleted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum SnapshotOf {
+    /// The newest one that checks.
+    #[default]
+    Newest,
+    /// This one and no other: the rows of the storage are those of this snapshot. Example: the operator went back to Sunday, because a program
+    /// with a fault deleted Anna's files on Monday. The files that she had on Sunday come back, whatever a later snapshot says about them.
+    TheRows(u64),
+}
+
 /// What a restore found of one group's snapshots ([`pick_snapshot`]).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct SnapshotPick {
-    /// The index of the newest snapshot that checks, downloaded to `local`.
+    /// Which one was looked for.
+    pub of: SnapshotOf,
+    /// The index of the snapshot that checks, downloaded to `local`.
     pub index: Option<u64>,
     /// How many snapshots the copy lists.
     pub listed: usize,
@@ -3130,17 +3198,30 @@ pub(crate) struct SnapshotPick {
 /// said. A snapshot that could not be fetched (the provider's error after its retries, a body that
 /// broke off, a full disk here, a key that is not the file's) is not passed over: it stops the
 /// restore, which an older snapshot would answer with a wrong set of deletions and a report of a
-/// whole restore (REVIEW28 B4-2).
+/// whole restore (REVIEW28 B4-2). Of [`SnapshotOf::TheRows`] only that one is looked at, and when it
+/// does not check, the restore stops.
 pub(crate) async fn pick_snapshot(
     dav: &DavClient,
+    of: SnapshotOf,
     local: &std::path::Path,
 ) -> Result<SnapshotPick, String> {
     let mut snaps = snapshots_in(dav.list("meta/").await.map_err(dav_err)?);
     snaps.sort();
     let mut pick = SnapshotPick {
+        of,
         listed: snaps.len(),
         ..SnapshotPick::default()
     };
+    match of {
+        SnapshotOf::Newest => {}
+        SnapshotOf::TheRows(index) => {
+            let began = "the storage began with this snapshot, and no other one fits its rows";
+            let taken_at = fetch_snapshot(dav, index, local).await;
+            pick.taken_at = taken_at.map_err(|why| format!("{why} ({began})"))?;
+            pick.index = Some(index);
+            return Ok(pick);
+        }
+    }
     while let Some(name) = snaps.pop() {
         let at = format!("meta/{name}");
         match good_snapshot(dav, &at, local)
@@ -3176,7 +3257,7 @@ async fn newest_good_snapshot(
     dav: &DavClient,
     local: &std::path::Path,
 ) -> Result<Option<u64>, String> {
-    Ok(pick_snapshot(dav, local).await?.index)
+    Ok(pick_snapshot(dav, SnapshotOf::Newest, local).await?.index)
 }
 
 /// Fetches the snapshot with this index into `to`, opened.
@@ -3560,7 +3641,8 @@ const RESTORE_PARALLEL: usize = 8;
 /// Writes every live object of the copy into this server through the normal write path (a new
 /// server after the old one was lost): each key's newest version over the copy's groups (the
 /// newer generation first, then the version within it; [`newest_live_across`]), tombstones taken
-/// from each group's newest snapshot that checks. `[offsite] restore_from` starts it at a named
+/// from each group's newest snapshot that checks, and for the group that the rows came from from the
+/// snapshot that they came from ([`SnapshotOf`]). `[offsite] restore_from` starts it at a named
 /// group. The parts of the repositories come first and the contents after them ([`files`]), one
 /// bucket directory at a time, [`RESTORE_PARALLEL`] objects at once (R44). A deleted file of a space
 /// comes back deleted. Progress goes into `/admin/offsite` (writing at the start of each bucket
@@ -3590,7 +3672,10 @@ pub async fn restore(node: Arc<Node>) -> Result<RestoreReport, String> {
         let config = node.control.get();
         config.config(key).is_some_and(|v| v == "true")
     };
+    let began_with = node.sm.read(BeganWith::of).await;
+    let began_with = began_with.map_err(|why| why.to_string())?;
     let options = RestoreOptions {
+        began_with: began_with.as_ref(),
         accept_unverified_deletions: is_set(ACCEPT_UNVERIFIED_KEY),
         accept_lost_files: is_set(ACCEPT_LOST_KEY),
     };
@@ -3599,7 +3684,9 @@ pub async fn restore(node: Arc<Node>) -> Result<RestoreReport, String> {
 
 /// What the operator allows a restore (REVIEW28 B4-2).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct RestoreOptions {
+pub(crate) struct RestoreOptions<'a> {
+    /// The snapshot that the rows of this storage came from.
+    pub began_with: Option<&'a BeganWith>,
     /// Restore a group whose deletions no snapshot of the copy can tell: every deletion since
     /// each object was copied comes back (and the report says so).
     pub accept_unverified_deletions: bool,
@@ -3607,7 +3694,13 @@ pub(crate) struct RestoreOptions {
     pub accept_lost_files: bool,
 }
 
-impl RestoreOptions {
+impl RestoreOptions<'_> {
+    /// The snapshot of the group in `directory` that says what was deleted.
+    fn snapshot_of(self, directory: &str) -> SnapshotOf {
+        let began = self.began_with.filter(|began| began.directory == directory);
+        began.map_or(SnapshotOf::Newest, |began| SnapshotOf::TheRows(began.index))
+    }
+
     /// The option as the verdict takes it.
     fn accept(self) -> Accept {
         if self.accept_unverified_deletions {
@@ -3635,9 +3728,9 @@ pub const ACCEPT_LOST_KEY: &str = "offsite_accept_lost_files";
 pub const ACCEPT_UNVERIFIED_KEY: &str = "offsite_accept_unverified_deletions";
 
 /// How much older than the copy's last round the snapshot a restore takes its deletions from may
-/// be before the report says so: twice [`SNAPSHOT_EVERY`], the cadence the copier keeps the
-/// copy's snapshot at while the node applies entries (REVIEW28 X-DELTA-NODE-DATA-4: the limit was
-/// six hours, from the belief that the node cuts one hourly; it cuts one per 50,000 log entries).
+/// be before the report says so: three times [`SNAPSHOT_EVERY`], in which the copier takes the next
+/// one while the node applies entries (REVIEW28 X-DELTA-NODE-DATA-4). When no snapshot comes for so
+/// long, the operator hears of it.
 pub const SNAPSHOT_STALE: Secs = azlin_proto::admin_doc::SNAPSHOT_STALE;
 const _: () = assert!(
     SNAPSHOT_STALE.get() >= 2 * SNAPSHOT_EVERY.get(),
@@ -3683,6 +3776,7 @@ pub(crate) enum Verdict {
 /// | holds no object      | any but failed                                | any                                 | Whole   |
 /// | holds objects        | no snapshot checks (none listed, none named, torn, damaged) | accept No             | Unknown |
 /// | holds objects        | no snapshot checks                            | accept DeletionsMayComeBack         | NotWhole |
+/// | holds objects        | the snapshot that the rows came from ([`SnapshotOf::TheRows`]) | any              | Whole: what was deleted after it comes back, as the operator ordered |
 /// | holds objects        | a snapshot checks; the copy's state does not read, or the snapshot has no time, or the copy names a newer one than the one that checks | any | NotWhole |
 /// | holds objects        | a snapshot checks, taken AFTER the copy's last round | any                           | NotWhole |
 /// | holds objects        | a snapshot checks, taken within [`SNAPSHOT_STALE`] of the copy's last round | any   | Whole: the deletions made since it, up to that long, come back and the report says so |
@@ -3744,6 +3838,10 @@ pub(crate) fn restore_verdict(
             }
         }
         Some(index) => {
+            match pick.of {
+                SnapshotOf::Newest => {}
+                SnapshotOf::TheRows(_) => return Verdict::Whole,
+            }
             // the age of the deletions the snapshot records is the snapshot's time against the copy's
             // last round: where either is not known, or the copy names a newer snapshot than the
             // one that checks, the restore is not called whole (X-DELTA-NODE5-7)
@@ -3811,7 +3909,7 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
     target: &T,
     root: &DavClient,
     restore_from: Option<&str>,
-    options: RestoreOptions,
+    options: RestoreOptions<'_>,
     local_dir: &std::path::Path,
     progress: &(dyn Fn(RestoreState) + Send + Sync),
 ) -> Result<RestoreReport, String> {
@@ -3830,6 +3928,7 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
     // the earliest last round of the groups that hold objects: what the report's "whole" line measures its
     // bound from (X-DELTA-OFFSITE4-2)
     let mut last_round: Option<i64> = None;
+    let mut rows_of: Option<UnixSecs> = None;
     let mut is_a_copy = false;
     for (i, g) in groups.iter().enumerate() {
         let dav = root.at(&g.dir);
@@ -3842,7 +3941,7 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
         };
         // what the look at the group's snapshots came to: a fetch that failed is a failed read,
         // never a damaged snapshot passed over for an older one (REVIEW28 B4-2)
-        let look = Read::total(pick_snapshot(&dav, &local).await);
+        let look = Read::total(pick_snapshot(&dav, options.snapshot_of(&g.dir), &local).await);
         let listed = dav.list("objects/").await.map_err(dav_err)?;
         // what the copy says of its own last round and snapshot: a snapshot the copy names and
         // does not list, or one far behind its last round, is not a snapshot to trust
@@ -3867,6 +3966,10 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
             // the verdict said Unknown for it above
             Read::Failed(why) => return Err(format!("group {group}: {why}")),
         };
+        match pick.of {
+            SnapshotOf::Newest => {}
+            SnapshotOf::TheRows(_) => rows_of = pick.taken_at,
+        }
         passed_over.extend(pick.passed_over.iter().map(|w| format!("{group}: {w}")));
         if let Verdict::NotWhole(note) = verdict {
             unverified.push(note);
@@ -3980,6 +4083,7 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
         passed_over,
         shortfalls,
         last_round: last_round.map(UnixSecs::new),
+        rows_of: rows_of.map(UnixSecs::on),
         // `failed_total` stays 0: `failed` lists every failure here
         ..Default::default()
     };

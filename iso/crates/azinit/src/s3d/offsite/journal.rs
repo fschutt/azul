@@ -1,6 +1,6 @@
 //! The list beside the copies: which accounts were erased, who was taken out of an account, and which printed codes open nothing any more.
 //!
-//! A snapshot is up to a day old when the servers burn. Whoever threw out a stolen phone in the hours before would have it back with the
+//! A snapshot is up to an hour old when the servers burn. Whoever threw out a stolen phone in the minutes before would have it back with the
 //! snapshot. So each such line leaves this server on its own:
 //!
 //! ```text

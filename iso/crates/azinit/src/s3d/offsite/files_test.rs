@@ -5,7 +5,10 @@ use azlin_registry::sync_rows::Gone;
 use azlin_wire::ids::Named;
 
 use super::super::tests::{client, dav_server, payload, snapshot_of, Mem, Shared};
-use super::super::{object_path, restore_with, round, CopyState, DavClient, RestoreOptions};
+use super::super::{
+    object_path, restore_with, round, sidecar_path, snapshot_path, BeganWith, CopyState, DavClient,
+    RestoreOptions,
+};
 use super::*;
 use crate::s3d::meta::db::moves::{give_up, hide};
 use crate::s3d::restore::bed::{
@@ -55,20 +58,7 @@ async fn copied(files: &[&Its]) -> Before {
     let copy = client(&url).with_limits_div(1_000);
     let storage = Mem::new();
     for its in files {
-        let place = place(its.account, &its.file);
-        let said = storage.apply(RaftRequest::Put {
-            bucket: place.bucket().as_str().into(),
-            key: place.key().into(),
-            meta: object(&its.file, its.bytes.len()),
-            if_match: None,
-            if_none_match_any: true,
-            quota: QuotaCheck::Enforce(StoredBytes(u64::MAX)),
-        });
-        let RaftResponse::Written { version, .. } = said else {
-            panic!("{said:?}");
-        };
-        let mut bytes = storage.bytes.lock().unwrap();
-        bytes.insert(version, its.bytes.clone());
+        takes(&storage, its);
     }
     let mut state = CopyState::default();
     round(&storage, &copy, &mut state, 200).await.unwrap();
@@ -80,9 +70,27 @@ async fn copied(files: &[&Its]) -> Before {
     }
 }
 
+/// The storage takes a file.
+fn takes(storage: &Mem, its: &Its) {
+    let place = place(its.account, &its.file);
+    let said = storage.apply(RaftRequest::Put {
+        bucket: place.bucket().as_str().into(),
+        key: place.key().into(),
+        meta: object(&its.file, its.bytes.len()),
+        if_match: None,
+        if_none_match_any: true,
+        quota: QuotaCheck::Enforce(StoredBytes(u64::MAX)),
+    });
+    let RaftResponse::Written { version, .. } = said else {
+        panic!("{said:?}");
+    };
+    let mut bytes = storage.bytes.lock().unwrap();
+    bytes.insert(version, its.bytes.clone());
+}
+
 impl Before {
-    /// The newest snapshot, which the restore reads.
-    async fn snapshot(&self) {
+    /// The newest snapshot, which the restore reads. The answer is its number.
+    async fn snapshot(&self) -> u64 {
         snapshot_of(
             &self.storage,
             &self.copy,
@@ -90,7 +98,21 @@ impl Before {
             "snap.db",
             300,
         )
-        .await;
+        .await
+    }
+
+    /// The rows of the new storage came from the snapshot with this number.
+    async fn restore_of(&self, new: &Mem, index: u64) -> Result<RestoreReport, String> {
+        let began_with = BeganWith {
+            directory: String::new(),
+            index,
+        };
+        let options = RestoreOptions {
+            began_with: Some(&began_with),
+            ..RestoreOptions::default()
+        };
+        let folder = self.folder.path();
+        restore_with(new, &self.copy, None, options, folder, &|_| {}).await
     }
 
     async fn restore(&self, new: &Mem, accept_lost_files: bool) -> Result<RestoreReport, String> {
@@ -161,6 +183,57 @@ async fn a_deleted_file_can_be_brought_back_after_a_restore_and_an_erased_one_do
     assert_eq!(seen(&new, &erased), None);
     assert_eq!(seen(&new, &erased_later), None);
     assert_eq!(says_of(&new, ALICE), ComesBack::Whole);
+}
+
+/// A program with a fault deleted one picture on Monday and erased another one, and the operator goes back to the snapshot of Sunday. RED when the
+/// newest snapshot says what was deleted: Alice would see both names, and nobody could open the pictures.
+#[tokio::test]
+async fn what_was_deleted_after_the_snapshot_of_the_rows_is_there_again() {
+    let [deleted, erased, later] = ["deleted", "erased", "later"].map(|seed| a_pack(ALICE, seed));
+    let before = copied(&[&deleted, &erased]).await;
+    let sunday = before.snapshot().await;
+    {
+        let db = before.storage.db.lock().unwrap();
+        for its in [&deleted, &erased] {
+            let place = place(ALICE, &its.file);
+            hide(&db.conn, place.bucket().as_str(), place.key(), MONDAY).unwrap();
+        }
+        let place = place(ALICE, &erased.file);
+        give_up(&db.conn, place.bucket().as_str(), place.key()).unwrap();
+    }
+    takes(&before.storage, &later);
+    let monday = before.snapshot().await;
+    assert!(sunday < monday);
+
+    let of_sunday = rows_of(&[ALICE], &[]);
+    let report = before.restore_of(&of_sunday, sunday).await.unwrap();
+    assert_eq!(seen(&of_sunday, &deleted), Some(None));
+    assert_eq!(seen(&of_sunday, &erased), Some(None));
+    let line = report.passes().unwrap();
+    assert!(line.contains("1970-01-01T00:05:00Z"), "{line}");
+
+    let since = at(u64::try_from(MONDAY).unwrap());
+    let until = at(u64::try_from(MONDAY).unwrap() + 30 * 86_400);
+    let said = [
+        (&deleted, Gone::Hidden { since, until }),
+        (&erased, Gone::Erased { at: since }),
+    ];
+    let of_monday = rows_of(&[ALICE], &said);
+    before.restore_of(&of_monday, monday).await.unwrap();
+    assert_eq!(seen(&of_monday, &deleted), Some(Some(MONDAY)));
+    assert_eq!(seen(&of_monday, &erased), None);
+
+    // Half of that snapshot went since. No other one fits the rows of Sunday.
+    let half = format!("/copy/{}", sidecar_path(&snapshot_path(sunday)));
+    let lost = before.provider.lock().unwrap().files.remove(&half);
+    assert!(lost.is_some());
+    let new = rows_of(&[ALICE], &[]);
+    let why = before.restore_of(&new, sunday).await.unwrap_err();
+    assert!(
+        why.contains("the storage began with this snapshot"),
+        "{why}"
+    );
+    assert_eq!(seen(&new, &deleted), None);
 }
 
 /// Bob has a hundred times more than Alice. RED when he waits for all her contents before he sees his own folders.
