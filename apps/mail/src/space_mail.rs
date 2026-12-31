@@ -18,7 +18,7 @@ use azcloud_kit::{
 };
 use azmail_core::{
     mail_in::{Stays, TakenIn},
-    space_account::{leave, Came, LeaderTime, Left, Mailbox, NotIn, NotOpened, Program},
+    space_account::{leave, leaves_if_out, Came, LeaderTime, Left, Mailbox, NotIn, NotOpened, Program, Stand},
 };
 use azul_storage::{keyring::KeyringStore, restore::RestoreNotice, Drive, DriveError};
 
@@ -186,24 +186,26 @@ fn counts_from(until: Option<LeaderTime>) -> Counts {
 enum Next {
     /// The device was let in and waits.
     Waits(Option<LeaderTime>),
-    /// It goes out of the account, and gets a new code.
-    Leaves(devices::IfClosed),
+    /// It gets a new code when a signed entry shows that it is out.
+    LeavesIfOut,
+    /// The person takes it out of an account that is closed. It gets a new code.
+    LeavesTheClosed,
     /// The person is asked first.
     AsksHer,
     /// The account stays, and the person hears why its mailbox does not open.
     Stays,
 }
 
-/// `leave` signs the end of this device as soon as one server still takes it, so it is only for a device that is out or whose owner wants it.
+/// `leave` signs the end of this device as soon as one server still takes it, so it is only for a person who wants it.
 ///
 /// Example: one server says that AzMail is too old for the account. The next one still takes AzMail, so `leave` would sign it out of an account in
 /// which it only needs an update.
 const fn next(why: &Fault, if_closed: IfClosed) -> Next {
     match (why, if_closed) {
         (Fault::Waits { until }, _) => Next::Waits(*until),
-        (Fault::SignedOut(_), _) => Next::Leaves(devices::IfClosed::Ask),
+        (Fault::SignedOut(_), _) => Next::LeavesIfOut,
         (Fault::NoCredential(Refused::Closed(_)), IfClosed::Ask) => Next::AsksHer,
-        (Fault::NoCredential(Refused::Closed(_)), IfClosed::Remove) => Next::Leaves(devices::IfClosed::RemoveAnyway),
+        (Fault::NoCredential(Refused::Closed(_)), IfClosed::Remove) => Next::LeavesTheClosed,
         (
             Fault::NoCredential(
                 Refused::SignInAgain(_) | Refused::NotYet { .. } | Refused::Update { .. } | Refused::SignInAtTheCompany | Refused::AppEnded,
@@ -241,7 +243,11 @@ pub(crate) fn begin(mailboxes: &Mailboxes, place: &Place, if_closed: IfClosed) -
             Next::Waits(until) => return Ok(Begun::In(counts_from(until))),
             Next::AsksHer => return Err(NotBegun::Closed),
             Next::Stays => return Err(why.into()),
-            Next::Leaves(if_closed) => match leave(&place.state()?, &place.keyring, PROGRAM, if_closed)? {
+            Next::LeavesIfOut => match leaves_if_out(&place.state()?, &place.keyring, PROGRAM)? {
+                Stand::Out => {}
+                Stand::StillIn => return Ok(Begun::In(Counts::Now)),
+            },
+            Next::LeavesTheClosed => match leave(&place.state()?, &place.keyring, PROGRAM, devices::IfClosed::RemoveAnyway)? {
                 Left::Nothing => {}
                 Left::StillSends { uploads } => return Err(NotBegun::StillSends(uploads)),
                 Left::AccountClosed => return Err(NotBegun::Closed),
