@@ -3,7 +3,7 @@
 //! ```text
 //! let incoming = device.incoming(space, &asked.row)?;
 //! for file in incoming.files()? {
-//!     let Called::By(name) = incoming.called(&file)? else { continue };        // "IMG 1.jpg"
+//!     let SentAs::By(name) = incoming.called(&file)? else { continue };        // "IMG 1.jpg"
 //!     incoming.keep(&file, drive.files().as_ref(), "Party/", &name, &Quiet)?;   // or: incoming.delete(&file)?
 //! }
 //! ```
@@ -11,7 +11,7 @@
 //! **A stranger has sent it.** So nothing is opened, unpacked or shown here, and a file comes into the drive only when a person says so.
 //!
 //! - Its name can do harm, for example `..\..\start.bat`, or a name with a sign that turns the text around. Such a name goes nowhere. The person
-//!   reads what the sender wrote, with marks for what cannot be seen, and the file gets another name ([`Called::Instead`]).
+//!   reads what the sender wrote, with marks for what cannot be seen, and the file gets another name ([`SentAs::Instead`]).
 //! - The file is written only where no other one is. A second `offer.pdf` becomes `offer (2).pdf`.
 //! - When a folder of this computer gets it from the drive, it has the mark "from the internet" there, like every file that this computer has
 //!   not written itself.
@@ -112,7 +112,7 @@ pub struct SentFile {
 
 /// The name of a file that somebody has sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Called {
+pub enum SentAs {
     /// The sender has called it so.
     By(SharedName),
     /// The sender's name does harm, or some computer cannot have it.
@@ -285,9 +285,9 @@ impl Incoming {
     /// # Errors
     ///
     /// The storage did not answer.
-    pub fn called(&self, file: &SentFile) -> Result<Called, Fault> {
+    pub fn called(&self, file: &SentFile) -> Result<SentAs, Fault> {
         Ok(match self.beginning(file)? {
-            Err(why) => Called::Closed(why),
+            Err(why) => SentAs::Closed(why),
             Ok((_, opened)) => match &opened.head {
                 Head::First {
                     what: What::File { name },
@@ -297,7 +297,7 @@ impl Incoming {
                     what: What::Mail(_),
                     ..
                 }
-                | Head::Next { .. } => Called::Closed(Unopened::NoFile),
+                | Head::Next { .. } => SentAs::Closed(Unopened::NoFile),
             },
         })
     }
@@ -437,7 +437,7 @@ fn file_of(id: DropId, mut pieces: Vec<Listed>, doubt: Option<WhyByHand>) -> Sen
 }
 
 /// The name for a file. What a computer of any kind can have, and what no program takes for something of its own, stays as it is.
-fn named(sent: &SentName) -> Called {
+fn named(sent: &SentName) -> SentAs {
     let read = SharedName::read(sent.as_sent());
     let (shown, text) = match &read {
         NameRead::Good(name) => (name.shown(), name.as_str().to_string()),
@@ -449,12 +449,12 @@ fn named(sent: &SentName) -> Called {
     };
     let name = plain(iter::once(text.as_str())).into_iter().next();
     match (read, name.map(|name| SharedName::new(&name))) {
-        (NameRead::Good(good), Some(Ok(name))) if good == name => Called::By(name),
+        (NameRead::Good(good), Some(Ok(name))) if good == name => SentAs::By(name),
         (NameRead::Good(_) | NameRead::Bad(_), Some(Ok(name))) => {
-            Called::Instead { sent: shown, name }
+            SentAs::Instead { sent: shown, name }
         }
         (NameRead::Good(_) | NameRead::Bad(_), Some(Err(_)) | None) => {
-            Called::Closed(Unopened::NoFile)
+            SentAs::Closed(Unopened::NoFile)
         }
     }
 }

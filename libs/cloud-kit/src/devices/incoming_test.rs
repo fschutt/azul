@@ -239,8 +239,8 @@ impl World {
 
     fn keeps(&self, file: &SentFile) -> Result<Kept, NotKept> {
         let name = match self.anna.called(file).unwrap() {
-            Called::By(name) | Called::Instead { name, .. } => name,
-            Called::Closed(_) => SharedName::new("unknown").unwrap(),
+            SentAs::By(name) | SentAs::Instead { name, .. } => name,
+            SentAs::Closed(_) => SharedName::new("unknown").unwrap(),
         };
         self.anna.keep(file, &self.drive(), "", &name, &Quiet)
     }
@@ -268,7 +268,7 @@ fn a_visitor_sends_a_file_and_the_owner_keeps_it() {
     let sent = world.only();
     assert_eq!((sent.doubt, sent.at), (None, at(0)));
     let name = SharedName::new("IMG 1.jpg").unwrap();
-    assert_eq!(world.anna.called(&sent), Ok(Called::By(name)));
+    assert_eq!(world.anna.called(&sent), Ok(SentAs::By(name)));
     assert!(
         world.drive().get("IMG 1.jpg").is_err(),
         "nothing comes into the drive by itself"
@@ -355,7 +355,7 @@ fn a_name_that_does_harm_goes_nowhere() {
             more: None,
         };
         world.somebody_sends(n as u8 + 1, None, &head, b"x");
-        let Called::Instead { sent, name } = world.anna.called(&world.only()).unwrap() else {
+        let SentAs::Instead { sent, name } = world.anna.called(&world.only()).unwrap() else {
             panic!("{shown} is taken as it is")
         };
         assert_eq!(sent, shown);
@@ -414,8 +414,8 @@ fn what_does_not_open_says_why_and_stays() {
     let world = World::new();
     world.ben_sends("a.txt", b"hello");
     let sent = world.only();
-    fn closed(why: Unopened) -> (Result<Called, Fault>, Result<Kept, NotKept>) {
-        (Ok(Called::Closed(why)), Err(NotKept::Unopened(why)))
+    fn closed(why: Unopened) -> (Result<SentAs, Fault>, Result<Kept, NotKept>) {
+        (Ok(SentAs::Closed(why)), Err(NotKept::Unopened(why)))
     }
     let says = |anna: &Incoming| {
         let name = SharedName::new("a.txt").unwrap();
@@ -449,7 +449,7 @@ fn what_does_not_open_says_why_and_stays() {
     let id = world.somebody_sends(1, None, &Head::First { what, more: None }, b"a mail");
     assert_eq!(
         world.anna.called(&world.only()),
-        Ok(Called::Closed(Unopened::NoFile))
+        Ok(SentAs::Closed(Unopened::NoFile))
     );
     // A piece whose beginning never came.
     world.request.lock().unwrap().files.clear();
@@ -457,7 +457,7 @@ fn what_does_not_open_says_why_and_stays() {
     world.somebody_sends(2, Some(id), &sending.piece(Rest::Last).unwrap().0, b"end");
     assert_eq!(
         world.anna.called(&world.only()),
-        Ok(Called::Closed(Unopened::NoBeginning))
+        Ok(SentAs::Closed(Unopened::NoBeginning))
     );
 }
 
