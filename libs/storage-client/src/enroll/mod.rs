@@ -50,6 +50,7 @@ mod own_keys;
 mod paper;
 mod passkeys;
 mod person;
+mod rename;
 mod renew;
 mod rules;
 mod stop;
@@ -90,6 +91,7 @@ pub use opens::{person_key, NoPersonKey};
 pub use own_keys::{NoKeys, OwnDevice};
 pub use paper::{paper_text, NoPaper, Paper};
 pub use passkeys::{NewPasskey, NoPasskey, Passkey, Passkeys, PasskeysWait};
+pub use rename::{rename_device, rename_member, MailBeside};
 pub use renew::{missing_wraps, new_ways, ways_with, NewWays, Renewed};
 pub use rules::{
     delegate, end_delegation, open_escrow, set_admin_quorum, set_audit_key, set_escrow, set_rules,
