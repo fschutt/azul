@@ -1368,19 +1368,25 @@ azdrive cloud leaving --clean
 Let your own mail server store a copy of each mail.
 
 ```text
-azdrive cloud mail-server <file|-> --out FILE
+azdrive cloud mail-server [<file|-> --out FILE | REQUEST --end --yes]
 ```
 
 Lets a mail server of your own put a copy of each mail into the drive, in an account on storage servers. On the server, azdrive deliver key prints one line with its public key; that line is no secret, and it comes in as a file or on standard input. The server can put mails into its mailbox in the drive, and it can read nothing there. --out gets one line for AzWorkspace, which writes the settings on the server. This line is a secret: whoever has it can sign in as this server. So it goes into a file that only you can read. The command a second time for the same server gives it a new key: the mailbox stays, and the key before does not count any more.
 
+Without more words it lists the mail servers. REQUEST --end --yes takes one out: it stores no mail any more, and the mails that are there stay. REQUEST is the first eight digits in the list; AzWorkspace shows the same ones.
+
 Flags:
 
 - `--out FILE`: the file for the line that AzWorkspace takes
+- `--end`: take the mail server out
+- `--yes`: confirm it
 
 Examples:
 
 ```bash
 azdrive cloud mail-server ./sender.txt --out ./for-azworkspace.txt
+azdrive cloud mail-server
+azdrive cloud mail-server 49c1a0b2 --end --yes
 ```
 
 ### `azdrive cloud people`
@@ -1388,14 +1394,14 @@ azdrive cloud mail-server ./sender.txt --out ./for-azworkspace.txt
 The people of your account on storage servers: list, invite, let in, remove.
 
 ```text
-azdrive cloud people [invite --name NAME [--mail ADDRESS] [--as member|guest] --out FILE | let-in --code-file FILE [--words WORDS] [--out FILE] | withdraw PERSON --yes | role PERSON ROLE --yes | suspend PERSON --yes | remove PERSON --yes | come --invitation FILE --recovery-out FILE [--out FILE] --yes | come --code-file FILE | come --end --yes]
+azdrive cloud people [invite --name NAME [--mail ADDRESS] [--as member|guest] --out FILE | let-in --code-file FILE [--words WORDS] [--out FILE] | withdraw PERSON --yes | role PERSON ROLE --yes | suspend PERSON --yes | resume PERSON --yes | remove PERSON --yes | come --invitation FILE --recovery-out FILE [--out FILE] --yes | come --code-file FILE | come --end --yes]
 ```
 
 Without more words it lists the people as the signed list of the account has them. PERSON is a name in it, or the first eight digits of a number. The role is owner, admin, member or guest.
 
 Somebody comes in with three texts. invite writes a line into a file. The line is a secret, so send it to that person alone. The other person runs people come --invitation on a computer that is in no account: it shows six words, writes the answer for you and the paper that brings this person back when the computer is lost. let-in shows the six words of the answer. When the other person reads the same ones to you, give them with --words, and send the text that you get. people come --code-file ends it. The answer and the last text are no secret. When somebody changes the account in between, run let-in again with the same answer.
 
-suspend locks every device of a person out, and nobody can undo that: whoever is suspended can only be removed. An order that waits says from when on it counts.
+suspend locks every device of a person out, and resume lets the person go on with the devices, groups and rights of before. An owner or an administrator of the whole account does that. An order that waits says from when on it counts, and the list shows it until then.
 
 Flags:
 

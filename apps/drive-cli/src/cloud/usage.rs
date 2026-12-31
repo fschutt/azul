@@ -77,7 +77,7 @@ commands:
                                  person runs people come --invitation F --recovery-out P --yes,
                                  you run people let-in --code-file F [--words W], and people come
                                  --code-file F ends it. Also people withdraw | role | suspend |
-                                 remove PERSON
+                                 resume | remove PERSON
   git-remote <remote> <url>      git's remote helper over the drive index (git-remote-azlin
                                  runs it for `git clone azlin::drive://<drive id>`)
                                  (encryption .. git-remote: builds with the feature `encryption`)

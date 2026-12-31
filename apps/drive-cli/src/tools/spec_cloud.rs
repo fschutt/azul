@@ -340,7 +340,7 @@ REQUEST is the first eight digits in the list; AzWorkspace shows the same ones."
         name: "cloud people",
         summary: "the people of your account on storage servers: list, invite, let in, remove",
         usage: "cloud people [invite --name NAME [--mail ADDRESS] [--as member|guest] --out FILE | let-in --code-file FILE [--words WORDS] [--out FILE] | \
-withdraw PERSON --yes | role PERSON ROLE --yes | suspend PERSON --yes | remove PERSON --yes | come --invitation FILE --recovery-out FILE [--out FILE] \
+withdraw PERSON --yes | role PERSON ROLE --yes | suspend PERSON --yes | resume PERSON --yes | remove PERSON --yes | come --invitation FILE --recovery-out FILE [--out FILE] \
 --yes | come --code-file FILE | come --end --yes]",
         details: "Without more words it lists the people as the signed list of the account has them. PERSON is a name in it, or the first eight \
 digits of a number. The role is owner, admin, member or guest.\n\nSomebody comes in with three texts. invite writes a line into a file. The line is \
@@ -348,7 +348,8 @@ a secret, so send it to that person alone. The other person runs people come --i
 writes the answer for you and the paper that brings this person back when the computer is lost. let-in shows the six words of the answer. When the \
 other person reads the same ones to you, give them with --words, and send the text that you get. people come --code-file ends it. The answer and the \
 last text are no secret. When somebody changes the account in between, run let-in again with the same answer.\n\nsuspend locks every device of a \
-person out, and nobody can undo that: whoever is suspended can only be removed. An order that waits says from when on it counts.",
+person out, and resume lets the person go on with the devices, groups and rights of before. An owner or an administrator of the whole account does \
+that. An order that waits says from when on it counts, and the list shows it until then.",
         flags: &[
             valued("name", "NAME", "what the people of the account read; no server can read it, and it cannot be changed later"),
             valued("mail", "ADDRESS", "the address to which the invitation goes, for the list"),
