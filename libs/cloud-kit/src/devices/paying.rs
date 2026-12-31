@@ -105,6 +105,19 @@ impl OnSale {
         self.ladder.tiers.iter().find(|plan| plan.id == name)
     }
 
+    /// The currency in which the operator has made his prices. The site can take another one, by the country of the person.
+    #[must_use]
+    pub fn currency(&self) -> Option<Currency> {
+        Currency::parse(&self.ladder.currency).ok()
+    }
+
+    /// A list that nobody has signed, for the test of a page.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub const fn unsigned(ladder: PriceLadder) -> OnSale {
+        OnSale { ladder }
+    }
+
     /// The price of `months` months, for the button that orders them. `None`: the plan is not sold like that.
     #[must_use]
     pub fn price(&self, plan: &str, months: Months, currency: &Currency) -> Option<Quote> {
@@ -307,6 +320,9 @@ pub struct Stand {
     pub credited_days: Option<u32>,
     /// `None`: there was nothing to bring, so an account that is paid can be opened.
     pub storage: Option<StorageHas>,
+    /// Somebody has paid for months that the account has not got yet. As long as a new account is not paid and this is set, nobody orders again: its
+    /// first month is on the way.
+    pub months_to_come: bool,
     /// When the next month is to be fetched, in seconds since 1970. An app that shows an unpaid order asks every few seconds anyway.
     pub look_again: Option<u64>,
     /// What did not work. The next call tries it again.
@@ -795,6 +811,7 @@ impl Paying {
             if let Some(paper) = self.gives_months(server, now, &mut stand)? {
                 stand.storage = Some(brings(server, storage, &paper));
             }
+            stand.months_to_come = holds_months(&self.state()?);
             Ok(())
         })?;
         Ok(stand)
