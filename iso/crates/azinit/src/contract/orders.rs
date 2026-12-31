@@ -39,6 +39,9 @@ use serde::{Deserialize, Serialize};
 
 pub mod desk;
 pub mod passed_on;
+pub mod pieces;
+
+use self::pieces::{PiecesDone, PiecesOrder};
 
 // ---- for which desk, and by whom ------------------------------------------------------------------------------------------------
 
@@ -191,6 +194,22 @@ pub enum StoreOrder {
     /// The metadata group stops at an entry that no server can carry out, and passes it over from now on.
     SkipEntry(MetaSkipRequest),
     RetryEntry(LogEntryName),
+    /// Something about the pieces on its disks.
+    Pieces(PiecesOrder),
+    /// What came of an order that was answered with [`StoreDone::GoesOn`]. The answer is the one that the order itself would have had.
+    HowItEnded(Ticket),
+}
+
+/// The name of an order that goes on after its first answer. The server makes it up, and forgets it when it starts again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Ticket(u64);
+
+impl Ticket {
+    #[must_use]
+    pub const fn new(number: u64) -> Ticket {
+        Ticket(number)
+    }
 }
 
 /// Which disk is written full. `confirm` is its serial number or its short name, typed once more by a person, because all that is on it goes.
@@ -252,6 +271,10 @@ pub enum StoreDone {
     Restores,
     Skips(MetaSkipAnswer),
     Tries(MetaRetryAnswer),
+    Pieces(PiecesDone),
+    /// It takes longer than an answer may wait. [`StoreOrder::HowItEnded`] with this ticket asks for the end, as often as it takes.
+    /// *Example:* a server compares the pieces of two hundred chunks, which takes some minutes.
+    GoesOn(Ticket),
 }
 
 /// What the server knows about the entitlement of an account. That it could not read its rows is none of these ([`StoreNo::NotNow`]).
@@ -382,6 +405,8 @@ impl OrderSet for StoreOrder {
             StoreOrder::OffsiteRestore => "offsite-restore",
             StoreOrder::SkipEntry(_) => "skip-entry",
             StoreOrder::RetryEntry(_) => "retry-entry",
+            StoreOrder::Pieces(order) => order.word(),
+            StoreOrder::HowItEnded(_) => "how-it-ended",
         }
     }
 
@@ -400,7 +425,9 @@ impl OrderSet for StoreOrder {
             | StoreOrder::Disks
             | StoreOrder::DiskLives
             | StoreOrder::Offsite
-            | StoreOrder::OffsiteLocate(_) => Does::Looks,
+            | StoreOrder::OffsiteLocate(_)
+            | StoreOrder::HowItEnded(_) => Does::Looks,
+            StoreOrder::Pieces(order) if order.looks() => Does::Looks,
             StoreOrder::TakePapers { .. }
             | StoreOrder::AllowDowngrade(_)
             | StoreOrder::Drain
@@ -418,7 +445,8 @@ impl OrderSet for StoreOrder {
             | StoreOrder::OffsiteRepair(_)
             | StoreOrder::OffsiteRestore
             | StoreOrder::SkipEntry(_)
-            | StoreOrder::RetryEntry(_) => Does::Changes,
+            | StoreOrder::RetryEntry(_)
+            | StoreOrder::Pieces(_) => Does::Changes,
         }
     }
 
@@ -452,7 +480,9 @@ impl OrderSet for StoreOrder {
             | StoreOrder::OffsiteLocate(_)
             | StoreOrder::OffsiteRestore
             | StoreOrder::SkipEntry(_)
-            | StoreOrder::RetryEntry(_) => Attached::Nothing,
+            | StoreOrder::RetryEntry(_)
+            | StoreOrder::Pieces(_)
+            | StoreOrder::HowItEnded(_) => Attached::Nothing,
         }
     }
 }
