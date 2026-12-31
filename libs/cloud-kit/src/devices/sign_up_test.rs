@@ -3,6 +3,7 @@
 use azlin_client::first::AzlinText;
 use azlin_client::new_keys::names::Name;
 use azul_storage::footprint::Allow;
+use azul_testroom::Room;
 
 use super::*;
 use crate::state::StateDir;
@@ -28,8 +29,8 @@ fn anna() -> EntryNames {
 /// printed already. RED when her second choice changes nothing, or when it draws another account.
 #[test]
 fn another_kind_keeps_the_account_and_the_paper() {
-    let name = format!("azlin-sign-up-{}", std::process::id());
-    let state = StateDir::open(&std::env::temp_dir().join(name)).unwrap();
+    let room = Room::new("sign-up");
+    let state = StateDir::open(&room).unwrap();
     let state = state.allowing_plain_secrets(Allow::PlainSecrets);
     let folder = AccountFolder::of(&state);
     let begins = |kind| SignUp::begin(&folder, &storage(), kind, &anna()).unwrap();
@@ -46,5 +47,4 @@ fn another_kind_keeps_the_account_and_the_paper() {
     let (_, kept) = folder.begin(&storage(), || Err(Fault::HasAccount)).unwrap();
     assert_eq!(*kept.to_secret_bytes().unwrap(), *rules(&family));
     assert_eq!(*rules(&begins(AccountKind::Family)), *rules(&family));
-    std::fs::remove_dir_all(state.path()).unwrap();
 }

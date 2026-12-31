@@ -107,6 +107,10 @@ pub enum IssueRefusal {
     MandateStopped,
     /// Every month of the checkout is issued (409).
     AlreadyIssued,
+    /// A plan that is paid every month has ended, because no app fetched its month for 25 days (409). What was paid for the months that
+    /// waited goes back, and nothing is charged again. *Example:* the laptop was in a drawer for two months. The payment is in order, so
+    /// an app must not say that the bank refused it: it says why the plan ended and offers to pay again.
+    NobodyFetched,
     /// The next instalment is not due yet: asked again from `schedule.next_issue_at` (409).
     NotDue { schedule: IssueSchedule },
     /// The messages were blinded for a key the server no longer signs with (the year turned):
@@ -140,6 +144,7 @@ impl IssueRefusal {
             IssueRefusal::NotPaid => "not_paid",
             IssueRefusal::MandateStopped => "mandate_stopped",
             IssueRefusal::AlreadyIssued => "already_issued",
+            IssueRefusal::NobodyFetched => "nobody_fetched",
             IssueRefusal::NotDue { .. } => "not_due",
             IssueRefusal::KeyChanged { .. } => "key_changed",
             IssueRefusal::IssuerKeyMissing => "issuer_key_missing",
@@ -161,6 +166,7 @@ impl IssueRefusal {
             IssueRefusal::NotPaid
             | IssueRefusal::MandateStopped
             | IssueRefusal::AlreadyIssued
+            | IssueRefusal::NobodyFetched
             | IssueRefusal::NotDue { .. }
             | IssueRefusal::KeyChanged { .. } => 409,
             IssueRefusal::IssuerKeyMissing | IssueRefusal::TryAgain | IssueRefusal::Unavailable => 503,
@@ -196,6 +202,7 @@ impl IssueRefusal {
                 | IssueRefusal::NotPaid
                 | IssueRefusal::MandateStopped
                 | IssueRefusal::AlreadyIssued
+                | IssueRefusal::NobodyFetched
         )
     }
 

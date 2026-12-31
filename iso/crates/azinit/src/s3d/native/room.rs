@@ -6,9 +6,9 @@
 //!
 //! ```text
 //!                                        files      entries of the log, heads
-//!  an account that writes                the plan   the plan, and a little more
-//!  one that is unpaid, or held           nothing    what it held when that began, and a little more
-//!   by the operator
+//!  an account that takes files           the plan   the plan, and a little more
+//!  one that is unpaid, held by the       nothing    what it held when that began, and a little more
+//!   operator, or over a smaller plan
 //! ```
 //!
 //! The little more ([`more_than`]) is 64 MiB, or 1/4096 of the bytes when that is more. The index of the packs has
@@ -18,13 +18,14 @@
 //! The node asks here before a body comes, so that nobody sends 60 MiB for nothing. The leader of the metadata
 //! group asks here again ([`of_entry`]), with its own rows, before it logs an entry. Only that decides.
 
-use azlin_proto::control::{ControlSnapshot, INDEX_ALLOWANCE, INDEX_OBJECT_MAX};
+use azlin_proto::control::{INDEX_ALLOWANCE, INDEX_OBJECT_MAX};
 use azlin_proto::raft::{QuotaCheck, RaftRequest, StoredBytes};
 use azlin_proto::units::ByteSize;
 
-use super::account::Writes;
+use super::account::{Account, Writes};
+use super::answer::Refused;
 use super::mark::{Holds, Mark};
-use super::names::{self, Bucket};
+use super::names;
 
 /// The bytes of an account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,51 +110,36 @@ impl Room {
     }
 }
 
-/// What the leader sees of an entry that could be one of the log or a head.
+/// What the leader sees of an entry that adds bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Seen {
-    /// Its key says that it is one.
-    Named,
+    /// An object, and its key and its mark say what it is.
+    Named(Writes),
     /// Room for a body that has no name yet. The node says up to which line, and it could say anything. What it
     /// wins with that is a reservation: when the body gets its name, its key decides.
     Unnamed { proposed: u64 },
 }
 
-/// The line of an entry of the metadata group, for an account of this protocol that writes an entry of its log or
-/// a head. `None`: it is something else, and has the ordinary line.
+/// The most bytes that the account may have stored after this entry of the metadata group. The leader asks it before it logs the
+/// entry, with the rows of that state, and writes the line into the entry in place of the one that the node has proposed.
 ///
-/// `beside` is [`Used::beside`], and `held` is what a read-only account had when it became that, as long as its
-/// state lets it write entries.
-#[must_use]
-pub fn of_entry(
-    entry: &RaftRequest,
-    rows: &ControlSnapshot,
-    beside: u64,
-    held: Option<ByteSize>,
-) -> Option<StoredBytes> {
-    let (bucket, seen) = look(entry)?;
-    let row = rows.bucket(bucket)?;
-    let plan = row.quota_bytes;
-    let room = match (row.read_only, held) {
-        (false, _) => Room::PlanAndMore { plan },
-        (true, Some(held)) => Room::HeldAndMore { held, plan },
-        // it takes no entries now, or nobody has written down yet where the little more begins
-        (true, None) => return None,
+/// # Errors
+/// The account takes no such write now.
+pub fn of_entry(entry: &RaftRequest, account: &Account) -> Result<StoredBytes, Refused> {
+    let beside = account.used().beside;
+    let line = |writes| Ok::<u64, Refused>(account.room(writes)?.line(beside));
+    let line = match look(entry) {
+        Seen::Named(writes) => line(writes)?,
+        Seen::Unnamed { proposed } => match account.room(Writes::Files) {
+            // it asks for no more than the plan, so it is a file
+            Ok(files) if proposed <= files.line(0) => files.line(beside),
+            Ok(_) | Err(_) => proposed.min(line(Writes::Index)?),
+        },
     };
-    let line = room.line(beside);
-    match (seen, room) {
-        (Seen::Named, _) => Some(StoredBytes(line)),
-        // it asks for no more than the plan, so it is a file
-        (Seen::Unnamed { proposed }, Room::Plan { plan } | Room::PlanAndMore { plan })
-            if proposed <= plan.get() =>
-        {
-            None
-        }
-        (Seen::Unnamed { proposed }, _) => Some(StoredBytes(proposed.min(line))),
-    }
+    Ok(StoredBytes(line))
 }
 
-fn look(entry: &RaftRequest) -> Option<(&str, Seen)> {
+fn look(entry: &RaftRequest) -> Seen {
     match entry {
         RaftRequest::Asked { inner, .. } | RaftRequest::PutIfAbsent { inner } => look(inner),
         RaftRequest::Commit {
@@ -161,26 +147,19 @@ fn look(entry: &RaftRequest) -> Option<(&str, Seen)> {
         }
         | RaftRequest::Put {
             bucket, key, meta, ..
-        } => match written(bucket, key, &meta.etag)? {
-            Writes::Index if meta.size.get() <= INDEX_OBJECT_MAX => {
-                Some((bucket.as_str(), Seen::Named))
-            }
-            Writes::Index | Writes::Files => None,
-        },
+        } => Seen::Named(match written(bucket, key, &meta.etag) {
+            Some(Writes::Index) if meta.size.get() <= INDEX_OBJECT_MAX => Writes::Index,
+            Some(Writes::Index | Writes::Files) | None => Writes::Files,
+        }),
         RaftRequest::SessionOpen {
-            bucket,
             reserved,
             quota: QuotaCheck::Enforce(StoredBytes(proposed)),
             ..
-        } if *reserved <= INDEX_OBJECT_MAX && Bucket::parse(bucket).is_some() => Some((
-            bucket.as_str(),
-            Seen::Unnamed {
-                proposed: *proposed,
-            },
-        )),
-        // What a guest writes (`Charged`) stays under the limit that he was given. Everything else has no key of
-        // this protocol.
-        _ => None,
+        } if *reserved <= INDEX_OBJECT_MAX => Seen::Unnamed {
+            proposed: *proposed,
+        },
+        // what is not known by its name has the room of a file
+        _ => Seen::Named(Writes::Files),
     }
 }
 

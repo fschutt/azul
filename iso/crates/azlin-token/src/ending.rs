@@ -1,5 +1,6 @@
 //! Ending an order by hand: a customer wrote, a person decided that money goes back, and what the order gave ends with it.
-//! No route comes here and no app: AzCtl calls [`end`] for `payments refund` and `payments cash refund`.
+//! No route comes here and no app: AzCtl calls [`end`] for `payments refund` and `payments cash refund`. Only a monthly plan whose months
+//! no app fetches any more is ended by the tick ([`crate::unfetched`]).
 //!
 //! **A month that was handed out** is a token, and nobody can see which drive it went to (D37). So the customer names the
 //! drive, and the rule needs no trust in what he says: money comes back only for time that is given back.
@@ -66,7 +67,8 @@ fn day_start(t: Now) -> Now {
 pub struct Order {
     pub id: String,
     pub tier: String,
-    /// The months it was paid for.
+    /// The months it gives. A plan that is paid every month gets one more with each payment, and begins with a free one where that is
+    /// offered.
     pub months: i64,
     pub status: String,
     pub currency: String,
@@ -77,7 +79,7 @@ pub struct Order {
     pub issued: i64,
     /// Its price, in its currency's smallest unit; of a monthly plan, one month's.
     price: i64,
-    /// A plan that is paid every month: `months` is what one payment pays for.
+    /// A plan that is paid every month.
     recurring: bool,
     /// How many payments arrived for it, corrections of the books left out.
     payments: i64,
@@ -89,14 +91,14 @@ pub struct Order {
 }
 
 impl Order {
-    /// The months that were paid for so far. Example: a plan of one month at a time that was paid six times has six, and `months` says 1.
+    /// The months that were paid for so far. Example: a plan that is paid every month was paid six times. It has given seven months, the free
+    /// one and six that were paid.
     pub(crate) fn paid_months(&self) -> i64 {
-        let times = if self.recurring {
+        if self.recurring {
             self.payments.max(1)
         } else {
-            1
-        };
-        self.months.max(1).saturating_mul(times)
+            self.months.max(1)
+        }
     }
 }
 
@@ -362,6 +364,29 @@ pub fn settle(order: &Order, place: Option<&Place>, fill: &Fill, now: Now) -> Se
     }
 }
 
+/// The end of `order` when no app comes for its months. The ones that were fetched stay paid. A free month is no reason to keep money: the
+/// person did not use what he paid for after it.
+fn settle_unfetched(order: &Order) -> Settled {
+    let paid = order.paid_months();
+    let waiting = order.months.saturating_sub(order.issued);
+    // Of the months of a plan the newest are paid last, so these are the last payments.
+    let back = waiting.clamp(0, order.payments.max(0));
+    let value_cents = order.paid - order.price.max(0).saturating_mul(back).min(order.paid);
+    let hours = |months: i64| {
+        months
+            .max(0)
+            .saturating_mul(INSTALMENT_SECS / HOUR.to_i64())
+    };
+    Settled::of_account(
+        hours(paid - back),
+        hours(paid),
+        0,
+        None,
+        value_cents,
+        due(order, value_cents),
+    )
+}
+
 /// What `used` of the `paid` hours of `order` cost, in its currency, rounded up.
 pub(crate) fn cost(order: &Order, used: i64, paid: i64) -> i64 {
     // a second payment of the same order is no price: all of it goes back
@@ -457,6 +482,8 @@ impl From<paid::NotRead> for Refused {
 pub enum On<'a> {
     /// Nobody can say: they count as used.
     Nobody,
+    /// No app comes for the months any more ([`crate::unfetched`]). What was paid for the ones that wait goes back whole.
+    NoApp,
     /// On a drive of the old servers.
     Drive(&'a str),
     /// On an account of a storage. The customer's app has the numbers of these months.
@@ -466,6 +493,7 @@ pub enum On<'a> {
 /// What [`On`] names, read from the databases.
 enum Found {
     Nobody,
+    NoApp,
     Drive(DriveRow, Place),
     Months(ending_months::Months),
 }
@@ -478,6 +506,7 @@ async fn found<H: HttpPost>(
 ) -> Result<Found, Refused> {
     match on {
         On::Nobody => Ok(Found::Nobody),
+        On::NoApp => Ok(Found::NoApp),
         On::Drive(id) => {
             let (row, place) = place(books, macs, id).await?;
             Ok(Found::Drive(row, place))
@@ -544,6 +573,7 @@ pub async fn plan<H: HttpPost>(
     }
     match found(books, macs, &order, on).await? {
         Found::Nobody => Ok(settle(&order, None, fill, now)),
+        Found::NoApp => Ok(settle_unfetched(&order)),
         Found::Drive(_, place) => Ok(settle(&order, Some(&place), fill, now)),
         Found::Months(months) => ending_months::settle(&order, &months, now),
     }
@@ -588,6 +618,15 @@ pub async fn end<H: HttpPost>(
         "update checkouts set status = 'reversed', claim_key = null where id = ? and status = 'approved'",
         args![checkout],
     ));
+    if on == On::NoApp {
+        let at = azlin_proto::time::day_start(now.get());
+        tx.push(azlin_proto::private::stmts::payment_without_money(
+            at,
+            checkout,
+            ENDED,
+            NOBODY_FETCHED,
+        ));
+    }
     books.biz.commit(&tx).await.map_err(|e| match e {
         TxError::Failed(e) => Refused::Db(e),
         TxError::Refused(_) => Refused::Moved,
@@ -613,6 +652,11 @@ async fn take<H: HttpPost>(
         let (settled, tx) = match found(books, macs, &order, on).await? {
             Found::Nobody => {
                 let settled = settle(&order, None, fill, now);
+                let tx = taking(&order, None, &settled, macs.held, now)?;
+                (settled, tx)
+            }
+            Found::NoApp => {
+                let settled = settle_unfetched(&order);
                 let tx = taking(&order, None, &settled, macs.held, now)?;
                 (settled, tx)
             }
@@ -703,6 +747,21 @@ async fn noted<H: HttpPost>(
         .map_err(|e| HranaError::Protocol(format!("the note of an ended order: {e}")))?;
     done.due_cents = due(order, done.value_cents);
     Ok(Some(done))
+}
+
+/// The kind of an event that ends a plan, and its reason when no app came for the months.
+const ENDED: &str = "recurring_cancelled";
+const NOBODY_FETCHED: &str = "no app fetched its months";
+
+/// Whether the order `id` ended because no app came for its months. An app says that to the person: his payment was in order.
+pub(crate) async fn nobody_fetched<H: HttpPost>(
+    biz: &Client<H>,
+    id: &str,
+) -> Result<bool, HranaError> {
+    let sql =
+        "select 1 as n from payment_events where checkout_id = ? and kind = ? and reason = ? limit 1";
+    let rows = biz.query(sql, args![id, ENDED, NOBODY_FETCHED]).await?;
+    Ok(!rows.is_empty())
 }
 
 /// Whether the order `id` was ended by hand.
@@ -859,4 +918,4 @@ pub(crate) async fn was_ended<H: HttpPost>(svc: &Service<H>, id: &str) -> Result
 
 #[cfg(test)]
 #[path = "tests/ending_tests.rs"]
-mod tests;
+pub(crate) mod tests;
