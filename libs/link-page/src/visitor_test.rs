@@ -110,7 +110,7 @@ fn what_the_page_sees_has_no_server_and_no_secret() {
         files,
         json!({
             "show": "files", "id": "abcdefghijkl", "title": "Offer", "message": "Hello Ben",
-            "download": true, "watermark": false, "app": true, "broken": false,
+            "download": true, "watermark": false, "app": true, "takes": true, "broken": false,
             "files": [{ "name": "Offer/plan.txt", "size": 8 }, { "name": "Offer/price.txt", "size": 6 }],
         })
     );
