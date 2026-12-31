@@ -58,7 +58,8 @@ pub struct NetExtras {
     /// node.toml as it looked when last read: a change of `[vswitch]` or `[firewall]` at runtime
     /// (an order of the operator, [`super::orders`]) is applied without a reboot.
     node_seen: Option<Stamp>,
-    /// node.toml's sections as last applied.
+    /// node.toml's sections as last applied. Only a change of these two applies the plan again. *Example:* a new
+    /// address for the log counts for the firewall at the next start of the server.
     applied: (
         Option<azlin_proto::node_toml::Vswitch>,
         azlin_proto::node_toml::Firewall,

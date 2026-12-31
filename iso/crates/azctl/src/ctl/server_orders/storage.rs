@@ -22,7 +22,7 @@ use azlin_proto::placement::locate::ChunkWhere;
 use serde_json::Value;
 use tokio::sync::Mutex;
 
-use super::{done, not_known, odd, AtDesk, Orders};
+use super::{done, not_known, odd, words, AtDesk, Orders};
 use crate::ctl::ops::Ops;
 use crate::ctl::signed::Signed;
 use crate::ctl::{map, out};
@@ -373,9 +373,23 @@ where
             // the question got lost or has to wait, and the order goes on all the same
             Ok(Ended::NotKnown(_)) => "no answer came".to_string(),
             Ok(Ended::Refused(Refusal::Busy)) => "it is busy".to_string(),
+            // another computer gives it orders at the same time and was faster twice
+            Ok(Ended::Refused(Refusal::Used { .. })) => "it listens to somebody else".to_string(),
             Err(why) => why.to_string(),
             // the server started again, and with it went what the order was doing
             Ok(Ended::Done(StoreDone::NoSuchTicket)) => return Err(not_known(desk.name())),
+            // the server refuses the question, and that says nothing about the order. *Example:* the disk with the numbers of its orders fails while
+            // the order runs
+            Ok(Ended::Refused(why)) => {
+                return Err(out::err(
+                    out::UNREACHABLE,
+                    format!(
+                        "{}: the order began, and nobody knows how it ended, because the server does not answer the question any more: {}. Look at the server before you give the order again",
+                        desk.name(),
+                        words(&why)
+                    ),
+                ));
+            }
             Ok(ended) => return done(desk.name(), ended),
         };
         if Instant::now() >= until {

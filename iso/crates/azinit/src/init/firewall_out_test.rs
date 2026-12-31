@@ -135,10 +135,10 @@ fn a_quic_server_sends_to_the_ports_of_clients_and_to_no_service() {
     }
 }
 
-/// init may ask for names and for the time. The store holds sockets that init made, and may not do it
+/// init may ask for names and for the time. `azinit door` holds sockets that init made, and may not do it
 /// with those.
 #[test]
-fn the_door_does_not_lend_the_store_what_init_may_send() {
+fn the_sockets_of_the_door_do_not_send_what_init_may_send() {
     let plan = with_a_door();
     for to_port in [53, 67, 123] {
         let by_init = packet(ROOT, IPPROTO_UDP, STRANGER, to_port);
@@ -189,8 +189,11 @@ fn the_ports_of_the_services_come_from_node_toml() {
     let tcp = |uid| reached(&plan, uid, IPPROTO_TCP, STRANGER);
     assert_eq!(tcp(LOGSHIP_UID), [53, 8443]);
     let store = tcp(S3D_UID);
-    assert!(store.contains(&8444) && store.contains(&8853), "{store:?}");
-    assert!(!store.contains(&8443), "{store:?}");
+    assert!(store.contains(&8853), "{store:?}");
+    // what the programs beside it ask, the store may not
+    for port in [8443, 8444, 8081] {
+        assert!(!store.contains(&port), "{port} in {store:?}");
+    }
     // the password of the target is with one program, the token of the control database with another
     assert_eq!(tcp(COPY_UID), [53, 443, 853, 5353, 8444, 8853]);
     // a build for servers has the address of its database built in, and takes none from node.toml
@@ -236,12 +239,32 @@ fn an_address_that_does_not_read_shuts_the_program_in_and_is_named() {
     let mut node = node(on());
     node.offsite.url = Some("https://dav.example.net:port/".into());
     let plan = plan_for(&node, true);
-    for uid in [S3D_UID, COPY_UID] {
-        assert!(reached(&plan, uid, IPPROTO_TCP, PEER).is_empty(), "{uid}");
+    assert!(reached(&plan, COPY_UID, IPPROTO_TCP, PEER).is_empty());
+    for uid in [S3D_UID, ROWS_UID] {
+        assert!(!reached(&plan, uid, IPPROTO_TCP, PEER).is_empty(), "{uid}");
     }
-    assert!(!reached(&plan, ROWS_UID, IPPROTO_TCP, PEER).is_empty());
     let said = plan.warnings.iter().filter(|w| w.contains("[offsite] url"));
-    assert_eq!(said.count(), 2, "{:?}", plan.warnings);
+    assert_eq!(said.count(), 1, "{:?}", plan.warnings);
+}
+
+/// A log database that answers at the port of the servers among themselves: the rule for that port lets only peers through. The operator
+/// reads why nothing comes there.
+#[test]
+fn a_service_at_the_port_of_the_servers_is_named() {
+    let mut node = node(on());
+    let port = node.ports.cluster;
+    node.logs = logs_at(&format!("libsql://logs.example.net:{port}"));
+    let plan = plan_for(&node, true);
+    let there = |to| reached(&plan, LOGSHIP_UID, IPPROTO_TCP, to).contains(&port);
+    assert!(there(PEER) && !there(STRANGER));
+    let named = |plan: &Plan| {
+        let said = plan.warnings.iter();
+        said.filter(|w| w.contains("the port of the servers among themselves"))
+            .count()
+    };
+    assert_eq!(named(&plan), 1, "{:?}", plan.warnings);
+    node.logs = logs_at("libsql://logs.example.net:8443");
+    assert_eq!(named(&plan_for(&node, true)), 0);
 }
 
 /// Sends one datagram from `from_port` (0: any) to `to_port` of a computer that is not there, and says whether the

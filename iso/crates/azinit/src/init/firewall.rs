@@ -45,6 +45,7 @@ use azlin_proto::netops::{AdminFrom, Build, Refusal};
 use azlin_proto::node_toml::NodeToml;
 use azlin_syscalls::reach::Connects;
 
+use super::between_programs::lines_of;
 use super::locks::Locked;
 use super::supervisor::{COPY_UID, LOGSHIP_UID, ROWS_UID, S3D_UID};
 use crate::contract::started::{LogDatabase, LogSettings, StoreSettings};
@@ -244,6 +245,8 @@ pub fn plan_for(node: &NodeToml, release: bool) -> Plan {
 }
 
 const ROOT: u32 = 0;
+/// How the warnings call the store.
+const S3D: &str = "s3d";
 const DNS: u16 = 53;
 const DHCP_SERVER: u16 = 67;
 const NTP: u16 = 123;
@@ -255,16 +258,27 @@ const NTP: u16 = 123;
 /// disks. The door has none either, though it answers strangers all day: init made its sockets, so
 /// for the kernel they are root's, and their rule names the port they send from.
 fn senders(node: &NodeToml, warnings: &mut Vec<String>) -> Vec<Sender> {
+    let to_the_peers = node.ports.cluster;
     let mut connects = |who: &str, reach: Result<azlin_syscalls::reach::Reach, String>| match reach
     {
-        Ok(reach) => reach.tcp.connects,
+        Ok(reach) => {
+            // the store connects there itself, to the other servers
+            if who != S3D && names(&reach.tcp.connects, to_the_peers) {
+                warnings.push(format!(
+                    "{who} asks a service at port {to_the_peers}, the port of the servers among themselves: only an address in [firewall] peers is reached there"
+                ));
+            }
+            reach.tcp.connects
+        }
         // the program does not start with this address either, and says so itself
         Err(why) => {
             warnings.push(format!("{who} may not connect to anything: {why}"));
             Connects::To(Vec::new())
         }
     };
-    let store = connects("s3d", StoreSettings::of(node, &[]).reach());
+    // as init starts it: what the programs beside it do, it does not ask for itself
+    let store = StoreSettings::of(node, &[]).with(&lines_of(node));
+    let store = connects(S3D, store.reach());
     let logs = connects("the log shipper", log_settings(node).reach());
     let rows = connects(
         "the program that asks the control database",
@@ -313,6 +327,13 @@ fn senders(node: &NodeToml, warnings: &mut Vec<String>) -> Vec<Sender> {
         udp: resolvers,
     }));
     senders
+}
+
+fn names(connects: &Connects, port: u16) -> bool {
+    match connects {
+        Connects::To(ports) => ports.contains(&port),
+        Connects::ToAnyPort => false,
+    }
 }
 
 /// What the log shipper of this node is started with (`logship::settings_of` reads the same from the
@@ -662,8 +683,8 @@ fn rules_out(p: &Plan) -> Vec<Vec<Expr>> {
     let iroh = p.udp_any.iter().filter(|port| Some(**port) != p.door);
     out.extend(iroh.map(|port| rule_quic(S3D_UID, *port)));
     if let Some(port) = p.door {
-        // init opens the sockets of the door and hands them to s3d. For the kernel they stay init's,
-        // so without the second rule s3d could use them wherever init may send.
+        // init opens these sockets and hands them to `azinit door`. For the kernel they stay init's, so
+        // without the second rule the door could use them wherever init may send.
         out.push(rule_quic(ROOT, port));
         out.push(
             [
@@ -681,6 +702,9 @@ fn rules_out(p: &Plan) -> Vec<Vec<Expr>> {
 /// `meta skuid <uid> udp sport <port> udp dport >= 1024 accept`: what a QUIC server sends when it is
 /// not an answer in the eyes of the kernel, because the client was silent for a while or the server
 /// looks for a way through the client's router.
+///
+/// iroh opens a second socket for IPv6, on a port that the system picks. No rule names that one, so
+/// nobody reaches iroh over IPv6: IPv4 and the relay are left.
 fn rule_quic(uid: u32, port: u16) -> Vec<Expr> {
     [
         from_user(uid).to_vec(),

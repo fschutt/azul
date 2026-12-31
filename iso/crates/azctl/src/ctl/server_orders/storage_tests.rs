@@ -95,10 +95,11 @@ impl Way for Storage {
 
 #[tokio::test]
 async fn azctl_asks_until_a_long_order_has_ended() {
-    // twice the way breaks while the server works, and that says nothing about the order
+    // twice the way breaks while the server works, once it has no time, and that says nothing about the order
     let storage = Storage::new([
         GOES_ON,
         GOES_ON,
+        Next::Says(Ended::Refused(Refusal::Busy)),
         Next::NoWayIn,
         Next::AnswerLost,
         Next::Says(Ended::Done(StoreDone::SnapshotMade)),
@@ -119,6 +120,20 @@ async fn the_no_of_a_long_order_is_a_no() {
     let why = Storage::new([GOES_ON, no]).snapshot().await.unwrap_err();
     assert_eq!(out::kind_of(&why), out::REFUSED);
     assert!(why.to_string().contains("the leader changed"), "{why}");
+}
+
+/// The question has a number and a signature of its own, so the server can refuse it while the order goes on.
+#[tokio::test]
+async fn a_refused_question_says_nothing_about_the_order() {
+    for refusal in [Refusal::DiskFailed, Refusal::NotSigned] {
+        let refused = Next::Says(Ended::Refused(refusal));
+        let why = Storage::new([GOES_ON, refused]).snapshot().await;
+        let why = why.unwrap_err();
+        assert_eq!(out::kind_of(&why), out::UNREACHABLE);
+        let said = why.to_string();
+        assert!(said.contains("nobody knows how it ended"), "{said}");
+        assert!(!said.contains("Nothing was changed"), "{said}");
+    }
 }
 
 /// The server started again in the middle. "Nothing was changed" would be wrong, because a part of it may be done.
