@@ -403,6 +403,30 @@ fn that_somebody_waits_for_a_key_lies_apart_and_once() {
     assert_eq!(read(&group, account, 0).items, [of_sales]);
 }
 
+/// "Sales" has a new key. RED when the row is for every device of the account: then a guest hears of a group in which he is not, and the number of its
+/// keys.
+#[test]
+fn another_key_of_a_group_is_for_the_people_of_the_group() {
+    let group = Memory::new();
+    let sales = UserGroupId::from_bytes([4; 16]);
+    let epoch = Epoch::new(2).unwrap();
+    let subject = EventSubject::GroupKey {
+        group: sales,
+        epoch,
+    };
+    let index = group.says(ANNA, EventKind::KeyEpoch, subject, ALL);
+    let is_new = Item {
+        index,
+        whom: Whom::Circle(Circle::Group(sales)),
+        sees: Sees::Watchers,
+        news: News::KeyEpoch {
+            of: KeyOwner::Group { group: sales },
+            epoch,
+        },
+    };
+    assert_eq!(read(&group, Scope::Account(ANNA), 0).items, [is_new]);
+}
+
 /// A key has come for Bob, for "Sales" and for whoever reads in S1. He is a guest there perhaps, so his word lies in his own account.
 #[test]
 fn a_key_that_has_come_is_told_to_whoever_opens_it() {

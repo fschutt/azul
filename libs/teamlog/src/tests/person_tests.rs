@@ -425,8 +425,13 @@ fn an_order_without_a_finger_takes_away_at_once_and_gives_after_a_day_or_not_at_
         );
     }
     // The owner's computer cannot give these three: the first one opens an account, the second one comes from a new
-    // device, and the third one from the payments service.
-    let not_his = BTreeSet::from([OpName::Genesis, OpName::MemberJoin, OpName::Entitlement]);
+    // device, and the third one from the payments service. The last one waits as long as the order that it carries.
+    let not_his = BTreeSet::from([
+        OpName::Genesis,
+        OpName::MemberJoin,
+        OpName::Entitlement,
+        OpName::OrderCarry,
+    ]);
     let all: BTreeSet<OpName> = OpName::ALL.into_iter().collect();
     assert_eq!(&all - &not_his, seen);
 }

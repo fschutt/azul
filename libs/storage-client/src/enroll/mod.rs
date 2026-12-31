@@ -90,7 +90,7 @@ pub use passkeys::{NewPasskey, NoPasskey, Passkey, Passkeys, PasskeysWait};
 pub use renew::{missing_wraps, new_ways, ways_with, NewWays, Renewed};
 pub use rules::{
     delegate, end_delegation, open_escrow, set_admin_quorum, set_audit_key, set_escrow, set_rules,
-    AdminOrder, Needs, NotOrdered, Sooner, Until,
+    AdminOrder, Needs, NotOrdered, Sooner, ToSend, Until,
 };
 pub use stop::{refuse, stop, NoStop};
 pub use take_out::{lock_without_new_key, NoLock, SignOut, TakeOut, Whom};

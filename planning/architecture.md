@@ -4390,7 +4390,8 @@ of band (through another channel; exists: `azlin-contact:`).
 - **`head_changed`** carries the space and its version.
 - **`log_appended`** carries, for the team log, the op and the subject; for a space chain, the space.
 - **`revoked`** carries a device or a member.
-- **`key_epoch`** carries the space or group and the epoch[^epoch].
+- **`key_epoch`** carries the space or group and the epoch[^epoch]. Only whoever may read in the space, or is in the
+  group, hears it: a guest does not learn which groups an account has.
 - **`policy_changed`** carries the policy epoch.
 - **`inbox_item`** carries the request and a count.
 - **`objects_written`** carries the object keys before the commit (other devices prefetch them).
@@ -4434,8 +4435,8 @@ and a duplicate is recognized by its index.
     space not on this device). Only notices are delivered: `inbox_item`, and `log_appended` entries addressed to the
     member.
   - **none**: everything else. Nothing is delivered.
-- **Security events** (`revoked`, `key_epoch`, `policy_changed`) reach every device of the member,
-  whatever it asked for.
+- **Security events** (`revoked`, `policy_changed`, and `key_epoch` of his spaces and groups) reach every device of the
+  member, whatever it asked for.
 - **The home node checks each subscribed space against the registry**, so events never tell a device more than
   `head_get` would.
 - **Resume from a cursor.** A device's spaces can live in several metadata groups, and an account move changes the

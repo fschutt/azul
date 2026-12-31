@@ -217,6 +217,7 @@ pub(super) fn missing(needs: Needs) -> String {
             }
         }
         Needs::OnlySending => String::from("the order was made and not sent"),
+        Needs::InTheLog { .. } => String::from("this is done already"),
     }
 }
 

@@ -69,10 +69,15 @@ impl AskAgain {
     #[must_use]
     pub const fn why(why: &NoEntry) -> Option<AskAgain> {
         match why {
-            // A restore of the servers also moves the end of the log.
-            NoEntry::Refused(Refusal::Chain(_) | Refusal::EpochNotAnnounced { .. }) => {
-                Some(AskAgain::SomebodyElse)
-            }
+            // A restore of the servers also moves the end of the log. What somebody else wrote and is about something else ends
+            // no order: its device carries it ([`AdminOrder::to_send`]).
+            NoEntry::Refused(
+                Refusal::Chain(_)
+                | Refusal::EpochNotAnnounced { .. }
+                | Refusal::ChangedSince { .. }
+                | Refusal::OrderTooOld
+                | Refusal::NotOfThisLog,
+            ) => Some(AskAgain::SomebodyElse),
             NoEntry::LogOld => Some(AskAgain::TooLate),
             NoEntry::Refused(_)
             | NoEntry::Empty
@@ -141,6 +146,7 @@ impl AdminOrder {
             // The passkey of somebody who signs first is asked when the others have signed. By then the order is back with him.
             Needs::People { .. }
             | Needs::OnlySending
+            | Needs::InTheLog { .. }
             | Needs::Time {
                 sooner: Sooner::No, ..
             } => return Ok(ToAsk::Nobody),
