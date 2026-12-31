@@ -59,7 +59,7 @@ pub use entitlement::{
     apply_entitlement, EntitlementError, EntitlementFacts, EntitlementPut, EntitlementVerifier,
     PolicyDefaults,
 };
-pub use held::{files, note, Files};
+pub use held::{files, moved, note, Files, FilesMoved};
 pub use invitation::{sweep_invitations, InvitationSweep};
 pub use invited::{apply_invitation, InvitationOutcome, InvitationPut};
 pub use keyrev::{

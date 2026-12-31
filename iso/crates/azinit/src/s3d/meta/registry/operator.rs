@@ -37,7 +37,7 @@ use crate::s3d::{Node, NodeError};
 use crate::util::http::ControlClient;
 
 /// The most pages of a table in one look, 500 rows each.
-const PAGES_MOST: usize = 20;
+pub(in crate::s3d) const PAGES_MOST: usize = 20;
 
 /// The most notices that are remembered as said.
 const SAID_MOST: usize = 1_000;

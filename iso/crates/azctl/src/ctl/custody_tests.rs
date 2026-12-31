@@ -630,6 +630,7 @@ fn x_delta_ops_cmd_25_the_moderation_key_is_not_made_over_one_that_did_not_read(
         cfg: super::super::config::CtlConfig::default(),
         http: super::super::testing::http_client(),
         down_secs: azlin_proto::units::Secs::new(30),
+        orders: Default::default(),
     };
     let name = secret_name("trial", "moderation-key");
     let first = ops.moderation_key().expect("made");
@@ -1532,6 +1533,7 @@ fn x_ar1_7_a_rollback_takes_the_lease_from_a_running_rollout() {
             cfg: super::super::config::CtlConfig::default(),
             http: super::super::testing::http_client(),
             down_secs: azlin_proto::units::Secs::new(30),
+            orders: Default::default(),
         };
         let a = super::super::release::rollback(&ops, "v1", None, None, false, true)
             .await
@@ -1996,6 +1998,7 @@ fn x_delta_ops_cmd_32_the_rollback_plan_names_each_node_it_rolls_back() {
             cfg: super::super::config::CtlConfig::default(),
             http: super::super::testing::http_client(),
             down_secs: azlin_proto::units::Secs::new(30),
+            orders: Default::default(),
         };
         let plan = super::super::release::rollback(&ops, "v1", None, None, true, true)
             .await

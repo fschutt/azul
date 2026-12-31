@@ -257,6 +257,7 @@ fn a_server_of_the_bucket_s_own_cluster_is_not_told_to_purge_it() {
             cfg: super::super::config::CtlConfig::default(),
             http: http(),
             down_secs: Secs::new(30),
+            orders: Default::default(),
         };
         let e = fleet::bucket_finish_action(&ops, "d-x", true)
             .await

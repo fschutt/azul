@@ -11,5 +11,5 @@
 -        Held::NoMap => listed(None, kind),
 +        Held::NoMap | Held::OnlyMemory { .. } => listed(None, kind),
          Held::Map(current) => listed(Some(&current.map.time_servers), kind),
-         Held::OnlyMemory { why, .. } => Listed::Nobody(NoServers(format!(
-             "the copy of the map of the cluster does not count: {why}"
+         Held::OnlyMemory { why, .. } => Listed::Nobody(NoServers::MapLost(why.clone())),
+     }

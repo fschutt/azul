@@ -3,7 +3,7 @@
 use azlin_seams::{Epoch, Hash48};
 use azlin_wire::{ids::RecordNumber, values::*, verbs::*};
 
-use super::{list, log, papers, passkey, signatures, space, time, Rows, NOW};
+use super::{chain, list, log, papers, passkey, signatures, space, time, Rows, NOW};
 
 /// A message of somebody.
 fn record() -> Record {

@@ -23,7 +23,7 @@ use crate::effects::{
 use crate::members::{AppSpec, Invite, KeyStands, MemberState};
 use crate::ops::{
     AppName, EntitlementState, EntitlementVersion, EscrowReason, GroupKind, GroupRole, GroupState,
-    InviteSecret, Names, NextGroupKey, Op, OpName, PolicyScope, Wipe,
+    InviteSecret, NameOf, Names, NextGroupKey, Op, OpName, PolicyScope, Wipe,
 };
 use crate::roles::Role;
 use crate::state::{Life, MAX_DELEGATIONS, MAX_PENDING_ESCROW_OPENS};
@@ -253,6 +253,15 @@ fn script() -> Vec<Step> {
                 key: key(64),
             },
         ),
+        Step {
+            sealed: Some(vec![3]),
+            ..step(
+                by(2, 2),
+                Op::Rename {
+                    who: NameOf::Device { device: device(2) },
+                },
+            )
+        },
         step(by(1, 1), Op::MemberSuspend { member: member(2) }),
         step(by(1, 1), Op::MemberResume { member: member(2) }),
         step(by(1, 1), Op::MemberRemove { member: member(2) }),
@@ -393,6 +402,7 @@ fn apply_emits_log_appended_to_every_admin_and_the_subjects_devices() {
             Subject::Device(device(64)),
             Audience::Both,
         ),
+        (OpName::Rename, Subject::Device(device(2)), Audience::Both),
         (OpName::MemberSuspend, m2.clone(), Audience::Both),
         (OpName::MemberResume, m2.clone(), Audience::Both),
         (OpName::MemberRemove, m2, Audience::Both),

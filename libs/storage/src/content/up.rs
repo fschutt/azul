@@ -148,7 +148,13 @@ impl ContentStore {
                             *answer = Some(Err(why));
                         }
                     }
-                    Err(Stops::Everything(why)) => return Err(why),
+                    Err(Stops::Everything(why)) => {
+                        // What is on its way arrives all the same, and the next try finds it.
+                        let arrived = sending.all();
+                        // drop: the first error is the answer
+                        let _ = upload.take_up(arrived);
+                        return Err(why);
+                    }
                 }
             }
             upload.end(&mut sending)
@@ -187,7 +193,10 @@ struct Sending<'scope, 'env> {
     space: SpaceId,
     way: Option<Way>,
     on_the_way: usize,
+    /// How many bytes are on the way.
     bytes: u64,
+    /// What has arrived and was not asked for yet.
+    came: Vec<Result<Stored, DriveError>>,
 }
 
 struct Way {
@@ -204,16 +213,19 @@ impl<'scope, 'env> Sending<'scope, 'env> {
             way: None,
             on_the_way: 0,
             bytes: 0,
+            came: Vec::new(),
         }
     }
 
     /// Waits while enough packs are on the way.
     fn give(&mut self, pack: SealedPack) -> Result<(), DriveError> {
         self.has_room(&pack)?;
+        let len = pack.bytes().len() as u64;
         let (scope, shelf, space) = (self.scope, self.shelf, self.space);
         let way = self.way.get_or_insert_with(|| Way::start(scope, shelf, space));
         way.out.send(pack).map_err(|_| inner("the upload", "its threads have stopped"))?;
         self.on_the_way += 1;
+        self.bytes = self.bytes.saturating_add(len);
         Ok(())
     }
 
@@ -229,35 +241,52 @@ impl<'scope, 'env> Sending<'scope, 'env> {
 
     /// Whether the plan of the account has room for the pack. A storage that is full refuses it, too, but only after all of its bytes have gone there.
     fn has_room(&mut self, pack: &SealedPack) -> Result<(), DriveError> {
-        let more = self.bytes.saturating_add(pack.bytes().len() as u64);
-        match self.shelf.takes()?.room(Write::NewFile, more) {
-            Room::Enough => {
-                self.bytes = more;
-                Ok(())
+        let len = pack.bytes().len() as u64;
+        loop {
+            match self.shelf.takes()?.room(Write::NewFile, self.bytes.saturating_add(len)) {
+                Room::Enough => return Ok(()),
+                Room::Full if self.on_the_way == 0 => return Err(is_full()),
+                // Some of the packs on the way may be stored already, and then they were counted twice.
+                Room::Full => self.wait_for_one(),
             }
-            Room::Full => Err(is_full()),
         }
+    }
+
+    fn wait_for_one(&mut self) {
+        match self.way.as_ref().and_then(|way| way.back.recv().ok()) {
+            Some(pack) => self.has_come(pack),
+            None => self.on_the_way = 0,
+        }
+    }
+
+    fn has_come(&mut self, pack: Result<Stored, DriveError>) {
+        self.on_the_way = self.on_the_way.saturating_sub(1);
+        if let Ok((pack, _)) = &pack {
+            self.bytes = self.bytes.saturating_sub(u64::from(pack.len.get()));
+        }
+        self.came.push(pack);
     }
 
     /// The packs that have arrived since the last question.
     fn arrived(&mut self) -> Vec<Result<Stored, DriveError>> {
-        let Some(way) = &self.way else { return Vec::new() };
-        let arrived: Vec<_> = way.back.try_iter().collect();
-        self.on_the_way = self.on_the_way.saturating_sub(arrived.len());
-        arrived
+        while let Some(pack) = self.way.as_ref().and_then(|way| way.back.try_recv().ok()) {
+            self.has_come(pack);
+        }
+        std::mem::take(&mut self.came)
     }
 
     /// Waits for all that are on the way.
     fn all(&mut self) -> Vec<Result<Stored, DriveError>> {
-        let Some(way) = self.way.take() else { return Vec::new() };
-        // The threads end when no pack can come any more, and that ends the list.
-        drop(way.out);
-        let mut arrived: Vec<_> = way.back.iter().collect();
-        if arrived.len() < self.on_the_way {
-            arrived.push(Err(inner("the upload", "a pack has no answer")));
+        if let Some(Way { out, back }) = self.way.take() {
+            // The threads end when no pack can come any more, and that ends the list.
+            drop(out);
+            back.iter().for_each(|pack| self.has_come(pack));
         }
-        self.on_the_way = 0;
-        arrived
+        if self.on_the_way > 0 {
+            self.on_the_way = 0;
+            self.came.push(Err(inner("the upload", "a pack has no answer")));
+        }
+        std::mem::take(&mut self.came)
     }
 }
 
@@ -794,9 +823,14 @@ impl<'a> Upload<'a> {
                     self.work.not_needed(&id);
                     continue;
                 };
-                // A pack that was taken out stays in the storage for two weeks, so the old place can still be read.
+                // In a bucket a pack stays for two weeks after it was taken out, so the old place can still be read. An Azlin storage deletes it at once.
                 let place = self.placed.get(&id).copied().ok_or_else(|| inner("a chunk", "it has no place"))?;
-                let sealed = store.sealed(space, &place)?;
+                let sealed = store.sealed(space, &place).map_err(|why| match why {
+                    DriveError::NotFound { .. } => DriveError::Transport(String::from(
+                        "another device has just cleared away a part that this file shares with a deleted one: send the file again",
+                    )),
+                    other => other,
+                })?;
                 let plain = Seen::new(space).open(&keys, *wanted, &place, &sealed).map_err(|why| inner("a chunk", why))?;
                 self.seal(id, &plain, &squeeze, &mut sending)?;
             }

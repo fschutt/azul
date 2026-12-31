@@ -13,8 +13,9 @@
 //!    ([`NotConfirmed`](azlin_client::enroll::NotConfirmed)). An order that can wait ([`Confirming::waits_until`]) goes out without a passkey
 //!    when she wants that: [`ThisDevice::without_passkey`].
 //!
-//! While she looks for her key somebody else can change the account. Her answer is good for nothing then, because it belongs to one entry at one
-//! place. The window says that ([`Answered::AskAgain`]), and she is asked again only when she presses the button again
+//! While she looks for her key somebody else can write into the log. As a rule her answer stays good: the order goes in inside another entry, and she
+//! hears nothing of it. It is good for nothing when he has changed what the order is about, for example when Bob is out by now, and an order for a
+//! space is never carried. The window says that ([`Answered::AskAgain`]), and she is asked again only when she presses the button again
 //! ([`ThisDevice::again`]). Nothing here asks twice by itself: a person who sees the same dialog three times confirms the fourth one too.
 //!
 //! `azdrive` and our apps on Linux cannot ask for a passkey. They have the first and the last of these steps, and they say what happens then:
@@ -26,7 +27,7 @@ use azlin_client::{
     enroll::{
         delete_account, remove_member, resume_member, set_role, suspend_member, AdminOrder,
         AskAgain, GivenRole, Inside, Needs, NewPasskey, NoEntry, Passkey, PasskeyAnswer,
-        PasskeyQuestion, Passkeys, ToAsk, Vouched, WithKey,
+        PasskeyQuestion, Passkeys, ToAsk, ToSend, Vouched, WithKey,
     },
     signed_in::{
         orders::NoOrder, RightChange, RightStands, RightToConfirm, SharedAs, SharedWith, TeamLog,
@@ -34,7 +35,7 @@ use azlin_client::{
     NotDone,
 };
 use azlin_regbase::PasskeyId;
-use azlin_seams::{DeviceId, GroupId, MemberId, OsEntropy, SpaceId, Stamp};
+use azlin_seams::{DeviceId, GroupId, Hash48, MemberId, OsEntropy, SpaceId, Stamp};
 use azlin_spaces::{GrantRole, SpaceOp};
 use azlin_teamlog::{Op, PasskeyRefusal, Refusal, Role, TeamState, Waiting};
 use azlin_wire::verbs::{GrantSet, TeamChange};
@@ -179,19 +180,26 @@ impl AccountOrder {
         })
     }
 
-    /// The change for the servers. A new computer that counts at once gets the key of the person with it.
-    fn change(&self, order: &AdminOrder, inside: &WithKey<'_>) -> Result<TeamChange, Fault> {
-        match self {
-            AccountOrder::LetIn(_) => order.change_with_her_key(inside, &mut OsEntropy),
+    /// The change for the servers. A new computer that counts at once gets the key of the person with it. `None`: the order is in the log already.
+    fn change(
+        &self,
+        order: &AdminOrder,
+        inside: &WithKey<'_>,
+    ) -> Result<Option<TeamChange>, Fault> {
+        let to_send = match self {
+            AccountOrder::LetIn(_) => order.to_send_with_her_key(inside, &mut OsEntropy),
             AccountOrder::RemovePerson(_)
             | AccountOrder::SuspendPerson(_)
             | AccountOrder::ResumePerson(_)
             | AccountOrder::Role { .. }
             | AccountOrder::AddPasskey(_)
             | AccountOrder::TakePasskeyOut(_)
-            | AccountOrder::DeleteAccount => order.change(inside),
-        }
-        .map_err(not_ordered)
+            | AccountOrder::DeleteAccount => order.to_send(inside, &mut OsEntropy),
+        };
+        Ok(match to_send.map_err(not_ordered)? {
+            ToSend::Change(change) => Some(change),
+            ToSend::InTheLog { .. } => None,
+        })
     }
 }
 
@@ -307,8 +315,8 @@ impl ThisDevice {
 
     /// The person has said yes, and the system gave this answer. The order goes to the servers with it.
     ///
-    /// When the answer of the servers gets lost, the same entry is sent once more, and first the list is read: it can be in it. The person
-    /// hears nothing of that and puts her finger on the sensor once.
+    /// When the answer of the servers gets lost, or when somebody else was faster, the same order is sent once more, and first the list is read: it
+    /// can be in it. The person hears nothing of that and puts her finger on the sensor once.
     ///
     /// # Errors
     ///
@@ -321,24 +329,16 @@ impl ThisDevice {
         match &confirming.signed {
             Signed::Account { wants, order } => {
                 let sent = self.changes_by(Sends::New, |team| {
-                    // It is in already, and only the answer of the servers was lost. Without this look she would hear that somebody else has
-                    // changed the account, and be asked a second time.
-                    if team.has(&order.hash()) {
-                        return Ok(None);
-                    }
                     self.behind(team, |inside| {
                         let order = order.answered(inside, answer.clone());
-                        wants.change(&order.map_err(not_ordered)?, inside).map(Some)
+                        wants.change(&order.map_err(not_ordered)?, inside)
                     })
                 });
                 match sent {
-                    // An older order for the same thing can still wait, without a passkey. So it is this very entry that is looked for.
                     Ok(()) => {
-                        let log = self.team()?.at(self.now()?);
-                        let hash = order.hash();
-                        Ok(Answered::Done(became(&log, |waiting| {
-                            waiting.place.hash == hash
-                        })))
+                        let team = self.team()?;
+                        let stands = became_of(&team, &order.hash(), self.now()?);
+                        Ok(Answered::Done(stands.ok_or(Fault::NotConfirmed)?))
                     }
                     Err(why) => Ok(answered_wrong(why)?),
                 }
@@ -408,8 +408,10 @@ impl ThisDevice {
             Needs::People { .. } | Needs::Passkeys => return Ok(Decided::NotSent(needs)),
             Needs::Time { .. } | Needs::OnlySending | Needs::InTheLog { .. } => {}
         }
-        self.changes(Sends::New, |inside, team| {
-            wants.change(&wants.signs(self, inside, team)?, inside)
+        self.changes_by(Sends::New, |team| {
+            self.behind(team, |inside| {
+                wants.change(&wants.signs(self, inside, team)?, inside)
+            })
         })?;
         let log = self.team()?.at(self.now()?);
         Ok(became(&log, |waiting| waiting.order == *order.order()))
@@ -491,6 +493,15 @@ impl ThisDevice {
     }
 }
 
+/// What became of the order with this hash. `None`: it is not in the log.
+///
+/// An older order for the same thing can still wait, without a passkey. So the very entry is looked for in which this one stands.
+fn became_of(team: &TeamLog, order: &Hash48, now: Stamp) -> Option<Decided> {
+    let entry = team.entry_with(order)?;
+    let its_own = |waiting: &Waiting| waiting.place.hash == entry;
+    Some(became(&team.at(now), its_own))
+}
+
 /// What the log says about an order that is in it. `is` finds it among those that wait.
 fn became(log: &TeamState, is: impl Fn(&Waiting) -> bool) -> Decided {
     let waiting = log.waiting().find(|waiting| is(waiting));
@@ -511,10 +522,9 @@ fn asks(
     };
     let waits_until = match order.needs(inside)? {
         Needs::Time { until, .. } => Some(until),
-        Needs::People { .. }
-        | Needs::Passkeys
-        | Needs::OnlySending
-        | Needs::InTheLog { .. } => None,
+        Needs::People { .. } | Needs::Passkeys | Needs::OnlySending | Needs::InTheLog { .. } => {
+            None
+        }
     };
     Ok(Some(Confirming {
         about: About::of(order.order()).ok_or_else(other_entry)?,

@@ -16,6 +16,7 @@ fn ops_of(ctl: Ctl) -> Ops {
         cfg: crate::ctl::config::CtlConfig::default(),
         http: crate::ctl::testing::http_client(),
         down_secs: azlin_proto::units::Secs::new(30),
+        orders: Default::default(),
     }
 }
 

@@ -594,6 +594,7 @@ pub(super) fn stop(c: &Ctx<'_>, entry: &Place) -> Result<Vec<MemberId>, Refusal>
         | Op::GroupMember { .. }
         | Op::GroupKind { .. }
         | Op::GroupRename { .. }
+        | Op::Rename { .. }
         | Op::GroupState { .. }
         | Op::GroupRole { .. }
         | Op::GroupRekey { .. }

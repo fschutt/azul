@@ -4,15 +4,18 @@
 use std::{collections::BTreeSet, time::Instant};
 
 use azlin_keys::strong::{KeyBundle, StrongKeys};
+use azlin_regbase::SealPublic;
 use azlin_seams::{AccountKind, MemberId, Stamp};
 use azlin_teamlog::{PasskeyRefusal, Refusal, Role, A_DAY};
 use azlin_webauthn::{PasskeyAnswer, PasskeyQuestion, WebauthnError};
+use azlin_wire::verbs::TeamChange;
 
 use super::{AskAgain, ToAsk};
 use crate::enroll::{
     company_test::{at, drawn, Company, Passkey, ANNAS, A_STRANGERS, BOBS, DAY, LATER},
-    delete_account, person_key, set_role, suspend_member, AdminOrder, DeviceNote, GivenRole,
-    Inside, Needs, NewDevice, NoEntry, NoPersonKey, NotOrdered, SeenCode, Sooner, Vouched, WithKey,
+    delete_account, person_key, set_audit_key, set_role, suspend_member, AdminOrder, DeviceNote,
+    GivenRole, Inside, Needs, NewDevice, NoEntry, NoPersonKey, NotOrdered, SeenCode, Sooner,
+    ToSend, Vouched, WithKey,
 };
 
 /// Eleven minutes: one more than an answer may take without another look into the log.
@@ -52,6 +55,25 @@ fn why(refused: NotOrdered) -> NoEntry {
         NotOrdered::Entry(why) => why,
         other => panic!("{other:?}"),
     }
+}
+
+/// What goes to the servers, when nobody else has brought the order in.
+fn change(to_send: Result<ToSend, NotOrdered>) -> TeamChange {
+    match to_send.unwrap() {
+        ToSend::Change(change) => change,
+        ToSend::InTheLog { entry } => panic!("it stands there already: {entry:?}"),
+    }
+}
+
+/// Bob names the key to which the log of events is sealed. No order in these tests is about that.
+fn bob_names_an_audit_key(company: &mut Company, now: Stamp) {
+    let key = company.laptop.public().columns();
+    let key = SealPublic::new(key.suite(), key.kem_pub().to_vec()).unwrap();
+    let names = company.servers.read_on(company.bobs(), now, |inside| {
+        let order = set_audit_key(inside, key, &mut drawn(75)).unwrap();
+        order.change(inside).unwrap()
+    });
+    company.servers.take(&names, now);
 }
 
 #[test]
@@ -107,9 +129,43 @@ fn the_passkey_of_somebody_who_did_not_sign_is_refused() {
     });
 }
 
+/// While Anna looks for her key, Bob does something that has nothing to do with Carol. Anna's finger stays good, and nobody asks her again.
+/// When the answer of the servers gets lost and her phone sends the order once more, it hears that it is done.
+#[test]
+fn when_somebody_did_something_else_the_answer_stays_good() {
+    let mut company = Company::of(AccountKind::Team);
+    let now = at(LATER);
+    let order = carol_is_admin(&company, now);
+    bob_names_an_audit_key(&mut company, now);
+
+    let later = at(LATER + 60);
+    let sends = |company: &Company| {
+        company.on_the_phone(later, |inside| {
+            let confirmed = order.answered(inside, finger(ANNAS, &order)).unwrap();
+            confirmed.to_send(inside, &mut drawn(76))
+        })
+    };
+    let carried = change(sends(&company));
+    company.servers.take(&carried, later);
+    let log = company.servers.log(later);
+    let role = log
+        .at(later)
+        .member(&carol(&company))
+        .map(|carol| carol.role);
+    assert_eq!(role, Some(Role::Admin));
+
+    // The entry in the log is another one than the one that she signed, and it is found by hers.
+    let end = log.place().map(|end| end.hash);
+    assert_ne!(end, Some(order.hash()));
+    assert_eq!(log.entry_with(&order.hash()), end);
+    assert!(log.has(&order.hash()));
+    let again = sends(&company).unwrap();
+    assert!(matches!(again, ToSend::InTheLog { entry } if Some(entry.hash) == end));
+}
+
 /// While Anna looks for her key, Bob suspends Carol. She must not become an admin by the finger that Anna put on the older order.
 #[test]
-fn when_somebody_was_faster_the_answer_is_worth_nothing_and_the_reason_says_so() {
+fn when_somebody_changed_carol_the_answer_is_worth_nothing_and_the_reason_says_so() {
     let mut company = Company::of(AccountKind::Team);
     let now = at(LATER);
     let order = carol_is_admin(&company, now);
@@ -124,6 +180,21 @@ fn when_somebody_was_faster_the_answer_is_worth_nothing_and_the_reason_says_so()
         order.answered(inside, finger(ANNAS, &order)).unwrap_err()
     });
     assert_eq!(AskAgain::why(&why(refused)), Some(AskAgain::SomebodyElse));
+}
+
+/// Two days later nobody knows whether Anna still wants it, and she hears that and not that somebody else was there.
+#[test]
+fn an_answer_for_an_order_of_the_day_before_yesterday_is_too_late() {
+    let company = Company::of(AccountKind::Team);
+    let order = carol_is_admin(&company, at(LATER));
+    let refused = company.on_the_phone(at(LATER + 2 * DAY), |inside| {
+        order.answered(inside, finger(ANNAS, &order)).unwrap_err()
+    });
+    assert_eq!(why(refused), Refusal::OrderTooOld.into());
+    let too_old = NoEntry::from(Refusal::OrderTooOld);
+    assert_eq!(AskAgain::why(&too_old), Some(AskAgain::TooOld));
+    let after_a_restore = NoEntry::from(Refusal::NotOfThisLog);
+    assert_eq!(AskAgain::why(&after_a_restore), Some(AskAgain::CameBack));
 }
 
 /// The end of the log is eleven minutes old when Anna has found her key. Somebody could be out since then, so nothing is sent. The device
@@ -201,18 +272,47 @@ fn a_new_device_that_a_finger_lets_in_has_her_key_at_once() {
         let order = vouched.order(&inside, &note(&inside), &mut drawn(65));
         let order = order.unwrap();
         assert_eq!(order.needs(&inside), Ok(Needs::Passkeys));
-        assert!(order.change_with_her_key(&inside, &mut drawn(66)).is_err());
+        let without = order.to_send_with_her_key(&inside, &mut drawn(66));
+        assert!(without.is_err());
         asked(order.to_ask(&inside).unwrap());
         let confirmed = order.answered(&inside, finger(ANNAS, &order)).unwrap();
-        confirmed
-            .change_with_her_key(&inside, &mut drawn(66))
-            .unwrap()
+        change(confirmed.to_send_with_her_key(&inside, &mut drawn(66)))
     };
     company.servers.take(&change, now);
     let team = company.servers.log(now).at(now);
     let opened = person_key(&team, new.own(), &company.servers.wraps, now).unwrap();
     let public = |key: &KeyBundle| StrongKeys::from_bundle(key).unwrap().public().unwrap();
     assert_eq!(public(&opened), public(company.anna.person()));
+}
+
+/// Bob was faster with something else, and the tablet comes in all the same, with the key of Anna. Her finger was asked once.
+#[test]
+fn a_new_device_has_her_key_also_when_its_order_is_carried() {
+    let mut company = Company::of(AccountKind::Team);
+    let now = at(LATER);
+    let (new, vouched) = tablet(77);
+    let none = BTreeSet::new();
+    let order = company.on_the_phone(now, |inside| {
+        let order = vouched.order(inside, &note(inside), &mut drawn(78));
+        order.unwrap()
+    });
+    bob_names_an_audit_key(&mut company, now);
+
+    let log = company.servers.log(now);
+    let carried = {
+        let phone = company.anna.first_device();
+        let inside = WithKey::of(&log, phone, company.anna.person(), &none, now).unwrap();
+        let confirmed = order.answered(&inside, finger(ANNAS, &order)).unwrap();
+        change(confirmed.to_send_with_her_key(&inside, &mut drawn(79)))
+    };
+    company.servers.take(&carried, now);
+    let team = company.servers.log(now).at(now);
+    assert!(person_key(&team, new.own(), &company.servers.wraps, now).is_ok());
+
+    // The order was signed on the phone. The servers take no key for it that the laptop has sealed, so the laptop makes none.
+    let laptop = WithKey::of(&log, &company.laptop, company.anna.person(), &none, now).unwrap();
+    let refused = order.to_send_with_her_key(&laptop, &mut drawn(80));
+    assert!(matches!(refused, Err(NotOrdered::NotAnOrder)));
 }
 
 /// The key of Anna goes to a device of her own and beside no other order. Bob cannot have her phone seal it for an order of his either.
@@ -224,7 +324,7 @@ fn her_key_goes_beside_no_other_order() {
     let phone = company.anna.first_device();
     let inside = WithKey::of(&log, phone, company.anna.person(), &none, now).unwrap();
     let order = carol_is_admin(&company, now);
-    let refused = order.change_with_her_key(&inside, &mut drawn(71));
+    let refused = order.to_send_with_her_key(&inside, &mut drawn(71));
     assert!(matches!(refused, Err(NotOrdered::NotAnOrder)));
 
     let (_, vouched) = tablet(72);
@@ -233,7 +333,7 @@ fn her_key_goes_beside_no_other_order() {
         order.for_another().unwrap()
     });
     let bobs = AdminOrder::read(&inside, &bobs).unwrap();
-    let refused = bobs.change_with_her_key(&inside, &mut drawn(74));
+    let refused = bobs.to_send_with_her_key(&inside, &mut drawn(74));
     assert!(matches!(refused, Err(NotOrdered::NotAnOrder)));
 }
 
@@ -265,7 +365,7 @@ fn a_new_device_that_waits_gets_no_key() {
             })
         ));
         assert_eq!(order.to_ask(&inside), Ok(ToAsk::Nobody));
-        order.change_with_her_key(&inside, &mut drawn(70)).unwrap()
+        change(order.to_send_with_her_key(&inside, &mut drawn(70)))
     };
     company.servers.take(&change, now);
     // A day later the tablet counts, and it has to ask for the key: nobody sealed one to it before.
