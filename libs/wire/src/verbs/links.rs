@@ -614,6 +614,17 @@ impl Ask for LinkList {
             LinksOf::Space { .. } | LinksOf::One { .. } => Right::Read,
         }
     }
+
+    fn check(&self) -> Result<(), Bad> {
+        match (self.of, self.after) {
+            // One link has no second part, and an empty answer would say that it is not there.
+            (LinksOf::One { .. }, AfterLink::Link { .. }) => {
+                Err(Bad::NotAllowed { field: "after" })
+            }
+            (LinksOf::One { .. }, AfterLink::Start)
+            | (LinksOf::Everything | LinksOf::Space { .. }, _) => Ok(()),
+        }
+    }
 }
 
 impl Answer for LinkListAnswer {

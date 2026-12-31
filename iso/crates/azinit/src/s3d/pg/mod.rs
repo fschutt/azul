@@ -34,6 +34,7 @@ pub mod check;
 pub mod compact;
 pub mod heal;
 pub mod members;
+pub mod orders;
 pub mod overlay;
 pub mod plan;
 mod returns;

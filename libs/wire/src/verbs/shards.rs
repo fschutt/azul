@@ -200,8 +200,12 @@ impl Ask for ObjectLocate {
     const VERB: Verb = Verb::ObjectLocate;
     type Answer = ObjectLocateAnswer;
 
+    /// As for `object_get`, but never for somebody who came over a link.
     fn right(&self) -> Right {
-        Right::Read
+        match self.object {
+            ObjectName::Drop { .. } => Right::Change,
+            ObjectName::Pack { .. } | ObjectName::Repository { .. } => Right::Read,
+        }
     }
 }
 
