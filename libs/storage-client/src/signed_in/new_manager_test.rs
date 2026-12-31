@@ -106,6 +106,18 @@ impl Plans {
         self.read_on(by, now, |lists| order.sign_beside(lists, &mut drawn(63)))
     }
 
+    /// Somebody touches a key at this device.
+    fn confirms(
+        &self,
+        by: &OwnDevice,
+        order: &NewManager,
+        passkey: Passkey,
+        now: Stamp,
+    ) -> Result<NewManager, NotNamed> {
+        let answer = passkey.says_yes_to(&order.hash());
+        self.read_on(by, now, |lists| order.confirmed_by(lists, answer))
+    }
+
     fn is_managed_by_bob(&self, now: Stamp) -> bool {
         let bob = Grantee::Member(self.bob());
         self.read_on(self.company.phone(), now, |lists| {
@@ -160,38 +172,66 @@ fn two_administrators_of_a_company_name_a_manager() {
     assert!(plans.is_managed_by_bob(at(NOW + DAY)));
 }
 
-/// The passkey is that of Anna, who has signed first. She can use it before Bob signs or afterwards.
+/// A program on Bob's laptop can sign beside Anna, and it has no finger. So her passkey alone is not enough.
 #[test]
-fn with_a_passkey_of_whoever_signs_first_it_counts_at_once() {
+fn with_the_passkeys_of_both_it_counts_at_once() {
     let mut plans = Plans::of_nobody(AccountKind::Business);
     let now = at(NOW);
     let (phone, bobs) = (plans.company.phone(), plans.company.bobs());
     let order = plans.anna_names_bob(now).unwrap();
-    let hers = plans.read_on(phone, now, |lists| order.passkeys(lists));
-    assert_eq!(hers, [ANNAS.says_yes_to(&order.hash()).passkey]);
-    let confirmed = |order: &NewManager, passkey: Passkey| {
-        plans.read_on(phone, now, |lists| {
-            order.confirmed_by(lists, passkey.says_yes_to(&order.hash()))
-        })
-    };
+    for (by, passkey) in [(phone, ANNAS), (bobs, BOBS)] {
+        let theirs = plans.read_on(by, now, |lists| order.passkeys(lists));
+        assert_eq!(theirs, [passkey.id()]);
+    }
 
+    // Bob has not signed yet, so his passkey says nothing about it.
     for other in [BOBS, A_STRANGERS] {
-        let refused = confirmed(&order, other).unwrap_err();
+        let refused = plans.confirms(bobs, &order, other, now).unwrap_err();
         assert_eq!(refused, NotNamed::Order(NoOrder::AnotherPasskey));
     }
-    let first = confirmed(&order, ANNAS).unwrap();
-    assert_eq!(plans.needs(&first, now), Ok(ONE_OF_TWO));
-    let first = plans.signs_beside(bobs, &first, now).unwrap();
-    assert_eq!(plans.needs(&first, now), Ok(Needs::OnlySending));
+    let hers = plans.confirms(phone, &order, ANNAS, now).unwrap();
+    assert_eq!(plans.needs(&hers, now), Ok(ONE_OF_TWO));
+    let signed = plans.signs_beside(bobs, &hers, now).unwrap();
+    assert_eq!(plans.needs(&signed, now), Ok(in_a_day(NOW)));
+    let waits = plans.read_on(phone, now, |lists| signed.order(lists).unwrap());
+    let passkeys = waits.change().entry.passkeys.as_slice();
+    assert!(passkeys.is_empty(), "the servers would refuse one of two");
 
-    // Bob signs his copy while Anna looks for her key.
-    let his = plans.signs_beside(bobs, &order, now).unwrap();
-    let hers = confirmed(&order, ANNAS).unwrap();
-    let both = plans.read_on(phone, now, |lists| hers.together_with(lists, &his).unwrap());
+    let both = plans.confirms(bobs, &signed, BOBS, now).unwrap();
     assert_eq!(plans.needs(&both, now), Ok(Needs::OnlySending));
+    let again = plans.confirms(phone, &both, ANNAS, now).unwrap();
+    assert_eq!(again.squares().unwrap(), both.squares().unwrap());
     let sent = plans.read_on(phone, now, |lists| both.order(lists).unwrap());
     plans.takes(&sent.change().entry, now);
     assert!(plans.is_managed_by_bob(at(NOW + 60)));
+}
+
+/// Bob signs and confirms his copy while Anna looks for her key.
+#[test]
+fn two_copies_together_have_the_passkeys_of_both() {
+    let plans = Plans::of_nobody(AccountKind::Business);
+    let now = at(NOW);
+    let (phone, bobs) = (plans.company.phone(), plans.company.bobs());
+    let order = plans.anna_names_bob(now).unwrap();
+    let his = plans.signs_beside(bobs, &order, now).unwrap();
+    let his = plans.confirms(bobs, &his, BOBS, now).unwrap();
+    assert_eq!(plans.needs(&his, now), Ok(in_a_day(NOW)));
+    let hers = plans.confirms(phone, &order, ANNAS, now).unwrap();
+    let his = plans.pastes(phone, &text(&his), now).unwrap();
+    let both = plans.read_on(phone, now, |lists| hers.together_with(lists, &his).unwrap());
+    assert_eq!(plans.needs(&both, now), Ok(Needs::OnlySending));
+}
+
+/// In a team one administrator is enough, and so is her passkey.
+#[test]
+fn an_order_of_one_administrator_needs_only_her_passkey() {
+    let plans = Plans::of_nobody(AccountKind::Team);
+    let now = at(NOW);
+    let order = plans.anna_names_bob(now).unwrap();
+    assert_eq!(plans.needs(&order, now), Ok(in_a_day(NOW)));
+    let phone = plans.company.phone();
+    let hers = plans.confirms(phone, &order, ANNAS, now).unwrap();
+    assert_eq!(plans.needs(&hers, now), Ok(Needs::OnlySending));
 }
 
 /// One person has two computers, and a member of the company is no administrator.
