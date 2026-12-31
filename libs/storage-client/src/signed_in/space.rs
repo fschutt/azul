@@ -88,15 +88,14 @@ impl MemberList {
     /// The number of a restore whose record is missing.
     pub(super) fn by(&self, restores: Arc<Restores>) -> Result<MemberList, RestoreEpoch> {
         let space = self.space();
-        let mut others = self.others.clone();
-        others.go_by(Arc::clone(&restores));
+        let history = History::by(ChainId::space(space), Arc::clone(&restores))?;
         Ok(MemberList {
             state: SpaceState::new(space, self.account()),
             times: Vec::new(),
             signed: None,
             seen: self.seen,
-            others,
-            history: History::by(ChainId::space(space), restores)?,
+            others: self.others.by(restores, history.newest()),
+            history,
         })
     }
 
@@ -461,7 +460,7 @@ impl MemberList {
     ///
     /// See [`BadList`].
     pub fn check_end(&self, head: &Place, known: Option<&Place>) -> Result<(), BadList> {
-        check_end(self, self.place(), head, known)
+        check_end(self, (self.place(), &self.history), head, known)
     }
 
     /// Whether the entries up to the newest one of this head have the times that it names. See [`TeamLog::check_times`].
