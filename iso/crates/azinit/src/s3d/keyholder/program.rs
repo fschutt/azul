@@ -96,13 +96,8 @@ impl KeysSettings {
         let (seed, places) = (self.seed.clone(), self.folders.clone());
         let clock = OwnClock::of_this_server();
         let keeper = Keeper::new(seed, me, &home, places, Arc::new(maps), clock);
-        // With a file there the answer of the store changes nothing, so the numbers are open before the first question. A file that cannot be
-        // looked at is one too
-        let has_numbers = |folder: &PathBuf| match folder.join(pins::FILE).try_exists() {
-            Ok(there) => there,
-            Err(_) => true,
-        };
-        if self.folders.iter().any(has_numbers) {
+        // with a file there the answer of the store changes nothing, so the numbers are open before the first question
+        if self.folders.iter().any(|folder| pins::were_in(folder)) {
             keeper.begin(Before::Known);
         }
         Ok(keeper)
