@@ -170,9 +170,7 @@ impl Work for StoreWork {
             return match self.later.look(ticket) {
                 Stands::Goes => Carried::Done(StoreDone::GoesOn(ticket)),
                 Stands::Ended(does, end) => carried(does, end),
-                Stands::NotHere => Carried::No(StoreNo::NotThere {
-                    why: "this server does not know the order any more. It has perhaps started again since, so look how it is".into(),
-                }),
+                Stands::NotHere => Carried::Done(StoreDone::NoSuchTicket),
             };
         }
         let does = order.does();

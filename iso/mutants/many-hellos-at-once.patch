@@ -1,0 +1,15 @@
+# row: S0982
+# why: one connection says hello a hundred times at once
+# killers: azinit:s3d::native::session::tests::a_connection_says_hello_once_at_a_time
+# replay: iso/scripts/mutants.sh --patch iso/mutants/many-hellos-at-once.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/native/session.rs
++++ b/iso/crates/azinit/src/s3d/native/session.rs
+@@ -126,7 +126,7 @@
+         // To check a credential takes a processor a few milliseconds, and everybody waits in one line for that. So a connection has one place in it:
+         // a client that said `hello` a hundred times at once would keep the others out.
+         let one = guest.says_hello.try_lock();
+-        let _one = one.map_err(|_| Refused::SecondCaller)?;
++        let _one = one.ok();
+         let smallest = self.rules.smallest;
+         if ask.client < smallest {
+             return Err(Refused::TooOld { smallest });

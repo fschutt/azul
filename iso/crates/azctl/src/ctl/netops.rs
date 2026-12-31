@@ -189,7 +189,7 @@ pub fn stale_rows(status: &NodeAdminStatus) -> Vec<StaleRow> {
         .collect()
 }
 
-/// `azctl dns stale [--node <id>]`: every node's `/admin/status` (the admin port and token).
+/// `azctl dns stale [--node <id>]`: what every node says of the names that it still serves with an old answer.
 pub async fn stale(ops: &Ops, only: Option<&str>) -> anyhow::Result<StaleDoc> {
     let all = ops.ctl.nodes(None).await?;
     let nodes: Vec<&Signed<Node>> = match only {
@@ -212,7 +212,7 @@ pub async fn stale(ops: &Ops, only: Option<&str>) -> anyhow::Result<StaleDoc> {
                 node: n.name.clone(),
                 node_id: n.id,
                 reachable: false,
-                error: Some(e),
+                error: Some(format!("{e:#}")),
                 own_zones: Vec::new(),
                 names: Vec::new(),
             },
@@ -482,7 +482,7 @@ pub async fn vswitch_status(ops: &Ops, block: Option<&str>) -> anyhow::Result<Vs
     let nodes = block_nodes(ops, block).await?;
     let mut out = Vec::new();
     for n in &nodes {
-        let status = ops.node_status(n).await;
+        let status = ops.node_status(n).await.map_err(|e| format!("{e:#}"));
         let status = status.as_ref().map_err(String::as_str);
         out.push(vswitch_row(n, rows.get(&n.id).cloned(), status));
     }

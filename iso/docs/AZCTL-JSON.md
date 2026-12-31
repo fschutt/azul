@@ -154,14 +154,14 @@ Every mutating command (plan and run) answers with:
 - `fill`: raw use over the sellable capacity (`total * k / (k + m) * 0.8`), as `capacity`.
 - node `state`: `up` | `down` (no heartbeat for the down time) | `not_ready`.
 - node `live` (only with a block argument): `{"uptime_secs","objects","stored_bytes","garbage_bytes",
-  "tombstones","requests","errors","control_fresh":bool,"s3_connections":int|null}` from the node's
-  `/admin/status`, or null when the node did not answer.
+  "tombstones","requests","errors","control_fresh":bool,"s3_connections":int|null}` from the node
+  itself, or null when the node did not answer.
 - `open_pages`: `[{"kind","message","sent_at"}]`.
 
 ### `connections`
 
 Who is connected, from what exists: the drives, members and devices in Turso, each node's open S3
-connections (its `/admin/status`), and the load balancer's count (the dev balancer's `/status`;
+connections (as it says itself), and the load balancer's count (the dev balancer's `/status`;
 Cloudflare's DNS-only balancer keeps none).
 
 ```json
@@ -352,9 +352,8 @@ null). `locate disk` lists the live shards a disk holds, a page at a time:
  "entries":[{"pg":2,"chunk":"<32 hex>","pos":4,"len":1048576,"epoch":4}],"errors":[]}
 ```
 
-The nodes answer `POST /admin/pg/object` (the object's chunks), `POST /admin/pg/locate` (one
-chunk's shards), `POST /admin/pg/disk` (a disk's shards) and `POST /admin/offsite/locate` (the
-copy); azctl joins them with the map's placement (`azlin_proto::placement::locate`).
+The nodes are asked with signed orders (`azinit::contract::orders`): for the object's chunks, for one
+chunk's shards, for a disk's shards and for the copy; azctl joins the answers with the map's placement (`azlin_proto::placement::locate`).
 
 ### `repair <block>`
 
@@ -455,17 +454,20 @@ that moved).
 
 ```json
 {"contract":1,"command":"disk compact","env":"dev","at":1759900000,
- "action":"compaction start of disk 3",
- "nodes":[{"node":"ams1-s1","answer":{"disk":3,"started":true,
-   "progress":{"permille":0,"started_at":1759900000,"status":"running"}},"error":null}]}
+ "action":"compaction abort of disk 3",
+ "nodes":[{"node":"ams1-s1","answer":{"stops-compacting":
+   {"permille":120,"started_at":1759900000,"status":"aborting"}},"error":null}]}
 ```
+
+`answer`: `"repairs"`, `{"pauses":{"until":1759986400}}`, `"copies-again"`, `"scrubs"`, or
+`{"stops-compacting":...}` as above (`null` in it: the disk was not being compacted).
 
 `error` holds the node's refusal or why it gave no answer. Exit code 1 when a node refused or did
 not answer.
 
 `disk compact <disk> [--dry-run]` (without `--abort`) answers with the action document: the plan
 asks the disk's node whether it may start (`details`: disk, node), the run (`--yes` outside dev)
-starts it (`result`: the node's `{"disk", "started", "progress"}`). A refusal (a group below 6 of
+starts it (`result`: `"may-compact"`, or `{"compacts":{"permille","started_at","status"}}`). A refusal (a group below 6 of
 6, another disk of its groups away, another compaction running) is the error kind `refused` with
 the node's reason.
 
@@ -776,7 +778,7 @@ The age and presence of everything azctl can rotate or must renew - never a valu
   generation, as a node trusting on first use sees it, does not reach the key).
 - `node_admin_tokens[].pending`: an unfinished admin-token rotation left a second token for the node
   in the keychain (the next `secrets rotate node-admin` finds out which one the node takes).
-- `node_trust`: each node's `/admin/status` `master_trust`: `mode` `legacy` (no generation known: a
+- `node_trust`: what each node says of its `master_trust`: `mode` `legacy` (no generation known: a
   database from before) | `tofu` (trusts what it saw first) | `pinned` (its pinned file) |
   `anchored` (node.toml `master_keys`) | `unanchored` (a release build with neither: it trusts
   nothing until anchored, AZLINSEC17); `trusted` the generations it accepts now; `refused`
@@ -1156,9 +1158,9 @@ left, the rate, the time to go, and the state. The library answers the same stru
 ```
 
 - `state`: `idle` | `rebalancing` | `evacuating`, the busiest node's. A node's state, moves and
-  bytes left come from its `GET /admin/disks`: the block store's running rebalance (its pieces and
+  bytes left come from what it says of its disks: the block store's running rebalance (its pieces and
   bytes so far, since it reports them while it runs) or its evacuations; in the v1 store from its
-  PG engine (`GET /admin/pg/status`: `bytes_left`, `rate`, `bytes_moved`, `repaired` as
+  PG engine (`bytes_left`, `rate`, `bytes_moved`, `repaired` as
   `moved_pieces`), and a disk the published map drains is `evacuating`.
 - `remaining_bytes`: the v1 store's PG engines' own; the block store's an estimate - for a
   rebalance the bytes above the mean fill plus its 5 % slack over the writable disks (the node's
@@ -1751,8 +1753,8 @@ Each answers with the action document; `details` and `result` per command:
 | `rollout halt [--reason ..]` | `{"reason"}` | `{"halted":true}` |
 | `rollout resume` | `{}` | `{"halted":false}` |
 | `rollback <version> [--block b]` | `{"version","nodes":[{"block","node","from"}]}` | `{"set":[{"block","node"}]}` |
-| `disk evacuate <node> <disk>` | `{"node","disk","pieces_move_to":[disk labels]}` | `{"reply"}` |
-| `disk rebalance <node>` | `{"node"}` | `{"reply"}` |
+| `disk evacuate <node> <disk>` | `{"node","disk","pieces_move_to":[disk labels]}` | `{"node","disk"}` |
+| `disk rebalance <node>` | `{"node"}` | `{"node"}` |
 | `disk burnin <node> <disk> --confirm <serial> [--format]` | `{"node","label","slot","tag","serial","lifecycle","map_state"}` (destructive; without `--confirm` naming the disk's serial or tag the run is a `needs_confirmation` error, a wrong one `refused`) | `{"run_id","label","tag","slot"}` |
 | `disk burnin-abort <node> <disk>` | `{"node","label","tag"}` | `{"aborting"}` |
 | `secrets rotate token-master` | `{"name","blocks":[..],"epochs":[..],"generation":{"from","to"},"overlap_secs","access_keys":n,"token_server":"restart (dev)" or "push (secrets push token-server)"}`; finishing an interrupted rotation (its generation is active in Turso, the keychain lags): `"resumed":true`, `"token_server":"unchanged"` | `{"blocks":[{"block","epochs":[..]}],"generation","activated_at","old_generation_until","access_keys_resigned","token_server":"restarted" or "pushed" or "none (dev up --no-token)"}`; resumed: `{"generation","resumed":true}` |

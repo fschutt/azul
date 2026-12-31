@@ -49,6 +49,8 @@ pub(crate) mod known;
 pub(crate) mod lists;
 pub mod own;
 pub mod places;
+#[cfg(test)]
+pub(crate) mod shared_test;
 mod squeeze;
 mod up;
 mod whole;

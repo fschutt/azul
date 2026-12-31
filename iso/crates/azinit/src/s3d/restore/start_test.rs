@@ -13,6 +13,7 @@ use azlin_registry::testkit::{first_entry, Fixture};
 use azlin_registry::{Change, RegistryStore};
 use azlin_seams::{AccountRole, Hash48};
 
+use super::super::first_look::tests::{map_of_the_lost, map_of_today, says, SIGNED};
 use super::*;
 
 /// The day after the fire.
@@ -24,7 +25,7 @@ const EARLIER: i64 = 1_795_000_000;
 /// A storage that burnt down. Anna had a laptop and a phone.
 pub(in crate::s3d) struct Lost {
     dir: tempfile::TempDir,
-    rows: MetaDb,
+    pub(in crate::s3d::restore) rows: MetaDb,
     pub anna: AccountId,
     pub laptop: DeviceId,
     pub phone: DeviceId,
@@ -34,6 +35,8 @@ impl Lost {
     pub fn new() -> Lost {
         let dir = tempfile::tempdir().unwrap();
         let rows = MetaDb::open(&dir.path().join("lost.db")).unwrap();
+        let before = LeaderTime::from_secs(NOW - 10 * 86_400);
+        let rows = first_look(rows, &says(&map_of_the_lost()), 1, before, 0).unwrap();
         let base = Fixture::new();
         let (anna, person) = (base.account, base.owner);
         let device = |id| Change::PutDevice(base.device_row(anna, person, id, DeviceState::Active));
@@ -43,7 +46,6 @@ impl Lost {
         let owner = base.member_row(anna, person, AccountRole::Owner, MemberState::Active);
         SqlRegistry::new(&rows.conn)
             .commit(&[
-                Change::PutIssuer(issuer()),
                 Change::PutAccount(base.account_row(anna, AccountKind::Personal)),
                 Change::PutMember(owner),
                 device(laptop),
@@ -92,7 +94,7 @@ impl Lost {
         SqlRegistry::new(&self.rows.conn).commit(&changes).unwrap();
     }
 
-    fn folder(&self) -> PathBuf {
+    pub(in crate::s3d::restore) fn folder(&self) -> PathBuf {
         self.dir.path().join("restore")
     }
 
@@ -137,13 +139,24 @@ impl Lost {
 
     /// The same for a server whose empty group is at `place`, up to the note.
     pub fn is_prepared(&self, folder: &Path, place: Place) -> (Made, Ready) {
+        let here = Here { place, ..here() };
+        let prepared = self.prepares(folder, &says(&map_of_today()), &here);
+        assert!(!folder.join(READY).exists(), "it does not count yet");
+        prepared.unwrap()
+    }
+
+    /// The operator has said this since the copy was made.
+    pub(in crate::s3d::restore) fn prepares(
+        &self,
+        folder: &Path,
+        says: &Says,
+        here: &Here,
+    ) -> Result<(Made, Ready), NotPrepared> {
         std::fs::create_dir_all(folder).unwrap();
         let snapshot = self.snapshot();
         let order = self.order(&snapshot);
-        let here = Here { place, ..here() };
-        let prepared = prepare(folder, &snapshot, &self.beside(), &order, &here, &keys());
-        assert!(!folder.join(READY).exists(), "it does not count yet");
-        prepared.unwrap()
+        let beside = self.beside();
+        prepare(folder, &snapshot, &beside, &order, says, here, &keys())
     }
 }
 
@@ -169,7 +182,7 @@ fn order(record: &RestoreRecord, snapshot: &Path, by: &MapKey) -> Order {
 }
 
 fn keys() -> MapKeys {
-    let trust = key_trust(Some(&issuer()), &[vouched(&map_key(0), 0)], &[]);
+    let trust = key_trust(Some(&issuer()), &[vouched(&map_key(0), SIGNED)], &[]);
     MapKeys::new(trust, LeaderTime::from_secs(NOW))
 }
 
@@ -268,22 +281,11 @@ fn every_restore_makes_a_group_with_another_name() {
 #[test]
 fn the_term_is_above_every_one_that_this_server_has_heard() {
     let lost = Lost::new();
-    let snapshot = lost.snapshot();
-    let order = lost.order(&snapshot);
     let place = Place {
         term: NOW + 5,
         index: 5_000,
     };
-    let here = Here { place, ..here() };
-    let prepared = prepare(
-        &lost.folder(),
-        &snapshot,
-        &lost.beside(),
-        &order,
-        &here,
-        &keys(),
-    );
-    let (_, ready) = prepared.unwrap();
+    let (_, ready) = lost.is_prepared(&lost.folder(), place);
     assert_eq!(ready.term, NOW + 6);
 }
 
@@ -291,8 +293,8 @@ fn the_term_is_above_every_one_that_this_server_has_heard() {
 #[test]
 fn what_does_not_fit_together_does_not_come_back() {
     type Spoil = fn(&Lost, &mut Order, &mut Here);
-    type Says = fn(&NotPrepared) -> bool;
-    let cases: [(&str, Spoil, Says); 8] = [
+    type IsWhy = fn(&NotPrepared) -> bool;
+    let cases: [(&str, Spoil, IsWhy); 8] = [
         (
             "the server follows another root key",
             |_, _, here| here.issuer = Some(issuer_for(&root_of(9), "eu1")),
@@ -355,15 +357,16 @@ fn what_does_not_fit_together_does_not_come_back() {
             |why| matches!(why, NotPrepared::Damaged(_)),
         ),
     ];
-    for (what, spoil, says) in cases {
+    for (what, spoil, is_why) in cases {
         let lost = Lost::new();
         let snapshot = lost.snapshot();
         let (mut order, mut here) = (lost.order(&snapshot), here());
         spoil(&lost, &mut order, &mut here);
         let folder = lost.folder();
-        let made = prepare(&folder, &snapshot, &lost.beside(), &order, &here, &keys());
+        let (beside, today) = (lost.beside(), says(&map_of_today()));
+        let made = prepare(&folder, &snapshot, &beside, &order, &today, &here, &keys());
         let why = made.expect_err(what);
-        assert!(says(&why), "{what}: {why}");
+        assert!(is_why(&why), "{what}: {why}");
         assert!(!folder.join(READY).exists(), "{what}");
     }
 }
@@ -385,7 +388,16 @@ fn a_list_with_unknown_names_is_no_fault() {
     beside.add_out(line(Who::Device(DeviceId::from_bytes([99; 16]))));
     beside.add_out(line(Who::Member(MemberId::from_bytes([99; 16]))));
     let folder = lost.folder();
-    let prepared = prepare(&folder, &snapshot, &beside, &order, &here(), &keys());
+    let today = says(&map_of_today());
+    let prepared = prepare(
+        &folder,
+        &snapshot,
+        &beside,
+        &order,
+        &today,
+        &here(),
+        &keys(),
+    );
     let (made, _) = prepared.unwrap();
     assert_eq!(made.stay_out, 3);
 }

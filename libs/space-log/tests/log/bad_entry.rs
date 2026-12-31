@@ -5,10 +5,10 @@ use azlin_regbase::Place as PlaceInAList;
 use azlin_seams::{RestoreEpoch, UnixTime};
 use azlin_space_log::testkit::{at, place, Person};
 use azlin_space_log::{
-    last_good, to_name, Author, Body, Contradiction, EndOfList, EntryRef, FilesBefore, FilesRoot,
-    FirstHad, GoesOn, InBetween, LastGood, LeftOut, LookedBack, MayWrite, Next, NotTaken, Origins,
-    Ours, Position, Refusal, Remembered, Row, RowList, ShownHead, Taken, Unknown, UpTo, WhichList,
-    WhoDecides,
+    last_good, to_name, Author, Before, Body, Contradiction, EndOfList, EntryName, EntryRef,
+    FilesBefore, FilesRoot, FirstHad, GoesOn, InBetween, Kind, LastGood, LeftOut, LookedBack,
+    MayWrite, Next, NotTaken, Origins, Ours, Position, Refusal, Remembered, Replaced, Row, RowList,
+    ShownHead, Taken, Unknown, UpTo, WhichList, WhoDecides,
 };
 
 use crate::world::{number, refused, restored_to, World, SPACE};
@@ -150,12 +150,13 @@ fn good_entries_below_a_bad_one_are_not_passed_over() {
     let last = world.last_good(Some(&ours), &world.head_of(&bad)).unwrap();
     assert_eq!(last.entry.entry(), &good);
     assert_eq!(last.over.len(), 1);
-    // Only the bad entry says that the good one was before it. So a computer that has read further goes first.
-    assert_eq!(last.in_between, InBetween::Perhaps);
-    assert_eq!(last.who(), WhoDecides::ProgramLater);
+    // The head of the bad one says that the good one was directly before it.
+    assert_eq!(last.in_between, InBetween::Nothing);
+    assert_eq!(last.who(), WhoDecides::Program);
 }
 
-/// This computer stands on entry 1. Anna has written entry 2, and after it there is one that nobody can read.
+/// This computer stands on entry 1. Anna has written entry 2, and after it there is one that nobody can read. The storage still has its older
+/// heads, or it has them no more.
 #[test]
 fn a_computer_that_does_not_see_all_waits_for_the_others() {
     let mut world = World::new();
@@ -164,6 +165,10 @@ fn a_computer_that_does_not_see_all_waits_for_the_others() {
     let ours = world.noted(&second);
     let third = world.rubbish();
     let head = world.head_of(&third);
+    let last = world.last_good(Some(&behind), &head).unwrap();
+    assert_eq!(last.entry.entry(), &second);
+    assert_eq!(last.who(), WhoDecides::Program);
+    world.log.forget_the_older_heads();
     let last = world.last_good(Some(&behind), &head).unwrap();
     assert_eq!(last.entry.entry(), &first);
     assert_eq!(last.who(), WhoDecides::ProgramLater);
@@ -218,7 +223,8 @@ fn a_head_that_points_to_an_old_entry_is_gone_over() {
     let head = world.head(3, 0, &first);
     let last = world.last_good(Some(&ours), &head).unwrap();
     assert_eq!(last.entry.entry(), &second);
-    assert_eq!(last.who(), WhoDecides::Program);
+    // The value of the head says that there was none before it.
+    assert_eq!(last.who(), WhoDecides::ProgramLater);
     let fourth = world.anna_goes_over(&head, &second);
     assert_eq!(fourth.number(), number(4));
     assert_eq!(world.goes_on_to(&ours, &fourth), GoesOn::Yes);
@@ -411,6 +417,141 @@ fn a_set_back_that_does_not_do_what_it_says_is_refused() {
     assert_eq!(last.unwrap().entry.entry(), &third);
 }
 
+/// The storage puts Bob's entry 3 behind Anna's entry 2, and Bob names another one before it. No device takes his entry, whether it has read
+/// Anna's or not, and the list goes on from hers. The same with a fourth entry on top of his.
+#[test]
+fn a_head_and_its_entry_name_the_same_one_before() {
+    for on_top in [0, 1] {
+        let mut world = World::new();
+        let first = world.anna_writes(1);
+        let away = world.noted(&first);
+        let beside = world.bob_writes_with(|_| {});
+        world.log.go_back_to(&first);
+        let second = world.anna_writes(1);
+        let ours = world.noted(&second);
+        let mut body = world.log.change(&world.bob);
+        body.before = Before::After(beside);
+        let third = world.log.add_behind_the_head(&world.bob, &body).unwrap();
+        let two = Refusal::Contradiction(Contradiction::Replaced {
+            head: Replaced::Head(second.value_hash()),
+            entry: Replaced::Head(beside.value_hash()),
+        });
+        assert_eq!(world.look(&third), Err(two.into()));
+        for _ in 0..on_top {
+            world.bob_writes_with(|_| {});
+        }
+        let newest = *world.log.newest().unwrap();
+        let head = world.head_of(&newest);
+        for from in [&away, &ours] {
+            if on_top > 0 {
+                assert_eq!(world.goes_on_to(from, &newest), GoesOn::Refused(two));
+            }
+            let last = world.last_good(Some(from), &head).unwrap();
+            assert_eq!(last.entry.entry(), &second, "{on_top}");
+            assert!(last.over.iter().all(|it| it.why == two.into()));
+            assert_eq!(last.over.len(), 1 + on_top);
+            assert_eq!(last.who(), WhoDecides::Program);
+        }
+        world.anna_goes_over(&head, &second);
+        let last = world.bob_writes_with(|_| {});
+        for from in [&away, &ours] {
+            assert_eq!(world.goes_on_to(from, &last), GoesOn::Yes, "{on_top}");
+            let left_out: Vec<EntryRef> = world
+                .left_out(from, &last)
+                .into_iter()
+                .map(|it| it.entry)
+                .collect();
+            assert_eq!(left_out, [third]);
+        }
+    }
+}
+
+/// A server puts something else into the head beside an entry of Anna. No program sets the files back over her entry by itself.
+#[test]
+fn a_head_that_names_another_one_before_is_for_a_person() {
+    let mut world = World::new();
+    let first = world.anna_writes(1);
+    let away = world.noted(&first);
+    let second = world.anna_writes(1);
+    let ours = world.noted(&second);
+    let shown = EntryRef {
+        replaced: Replaced::Head(first.hash()),
+        ..world.anna_writes(1)
+    };
+    let head = world.head_of(&shown);
+    let two = Refusal::Contradiction(Contradiction::Replaced {
+        head: Replaced::Head(first.hash()),
+        entry: Replaced::Head(second.value_hash()),
+    });
+    assert_eq!(world.look(&shown), Err(two.into()));
+    for from in [&away, &ours] {
+        let last = world.last_good(Some(from), &head).unwrap();
+        assert_eq!(last.in_between, InBetween::Perhaps);
+        assert_eq!(last.who(), WhoDecides::Person);
+    }
+}
+
+/// Bob sets the files back to entry 2 and gives it another name, another number or another one before it. Each device says that his entry is
+/// wrong, and none says it of entry 2.
+#[test]
+fn a_false_name_for_the_entry_to_go_back_to_is_the_fault_of_the_one_who_goes_back() {
+    let other_name = |entry: EntryRef| EntryRef {
+        name: EntryName::from_bytes([9; EntryName::LEN]),
+        ..entry
+    };
+    let other_number = |mut entry: EntryRef| {
+        entry.point.number = number(1);
+        entry
+    };
+    let other_before = |entry: EntryRef| EntryRef {
+        replaced: Replaced::Nothing,
+        ..entry
+    };
+    let ways: [fn(EntryRef) -> EntryRef; 3] = [other_name, other_number, other_before];
+    // Entry 3 is a good one, or one that nobody can read, so that only Bob names entry 2.
+    for (is_good, change) in [true, false]
+        .into_iter()
+        .flat_map(|it| ways.map(|way| (it, way)))
+    {
+        let mut world = World::new();
+        let first = world.anna_writes(1);
+        let away = world.noted(&first);
+        let second = world.anna_writes(1);
+        let ours = world.noted(&second);
+        if is_good {
+            world.anna_writes(1);
+        } else {
+            world.rubbish();
+        }
+        let to = change(second);
+        let mut body = world.log.back_to(&world.bob, &second).unwrap();
+        if let Kind::SetBack { to: named, .. } = &mut body.kind {
+            *named = to;
+        }
+        let fourth = world.log.add(&world.bob, &body).unwrap();
+        for from in [&away, &ours] {
+            match world.goes_on_to(from, &fourth) {
+                GoesOn::Refused(
+                    Refusal::NotInItsHistory {
+                        number: at,
+                        to: named,
+                    }
+                    | Refusal::OverOurs {
+                        number: at,
+                        to: named,
+                        ..
+                    },
+                ) => assert_eq!((at, named), (number(4), to.number())),
+                // Only Bob says where entry 2 lies, and there is nothing.
+                GoesOn::NotKnown(Unknown::Missing) => {
+                    assert!(!is_good && to.name != second.name && from == &away);
+                }
+                other => panic!("{is_good}, {to:?}: {other:?}"),
+            }
+        }
+    }
+}
+
 /// This computer had taken Bob's entry 3. Then he was taken out, the new key names entry 2, and Anna's computer has gone back over his entry.
 #[test]
 fn a_computer_that_stands_on_an_entry_that_was_gone_over_finds_the_common_one() {
@@ -453,7 +594,7 @@ fn a_new_key_can_be_made_with_a_bad_entry_on_the_way() {
     world.people.take_out(&world.bob, 7);
     let bob = world.bob.author();
     let since = UnixTime::from_secs(1_800_000_100);
-    let still = |author: &Author| {
+    let still = |author: &Author, _: &Position| {
         Read::Known(if *author == bob {
             MayWrite::NoMore { since }
         } else {

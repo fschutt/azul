@@ -91,6 +91,7 @@ use super::pay::Prices;
 use super::restores::record_for;
 use super::session::Guest;
 use super::store::{Moves, Standing, Store, TooFast};
+use super::told::Told;
 use super::uploads::{Upload, Uploads};
 use super::verbs::{Inner, Rules};
 use crate::s3d::map::Signed;
@@ -709,6 +710,11 @@ impl<S: Store, R: Kind> Allowed<S, R> {
     #[must_use]
     pub fn free(&self) -> &Free<S> {
         &self.inner.free
+    }
+
+    /// What is said once a minute, however often somebody asks.
+    pub(super) fn told(&self) -> &Told {
+        &self.inner.told
     }
 
     #[must_use]

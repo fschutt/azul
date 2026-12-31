@@ -349,6 +349,15 @@ impl Drop for Dialog {
 }
 
 impl Opened {
+    /// What stands there instead of the list, for a link without a file: somebody asks for files, or a shared folder is empty.
+    fn has_none(&self) -> Option<&'static str> {
+        let says = match self.sends {
+            Sends::No => "azdrive-openlink-empty",
+            Sends::Files | Sends::Broken => "azdrive-openlink-wants-files",
+        };
+        self.rows.is_empty().then_some(says)
+    }
+
     /// The download of these files. A link that only shows its files gives none.
     fn save(&self, rows: &[Row]) -> Option<Starts> {
         match self.rights {
@@ -810,8 +819,10 @@ fn password(typed: &Zeroizing<String>, left: Option<u64>, app: &RefAny) -> Vec<D
 }
 
 fn file_rows(files: &Opened, busy: bool, app: &RefAny, last: &mut Vec<Dom>) -> Vec<Dom> {
+    let has_none = files.has_none();
     let gives = files.rights == Rights::Download;
     let mut rows = words_of(&files.front);
+    rows.extend(has_none.map(line));
     let row = |(at, file): (usize, &Row)| {
         let mut cells = vec![
             plain(&file.name, "flex-grow: 1; min-width: 0px; word-break: break-all;"),
@@ -842,8 +853,14 @@ fn file_rows(files: &Opened, busy: bool, app: &RefAny, last: &mut Vec<Dom>) -> V
     match files.sends {
         Sends::No => {}
         Sends::Files if busy => {}
-        Sends::Files => last.push(button(app, "azdrive-openlink-send", ButtonType::Default, LinkEvent::Pick)),
+        Sends::Files => {
+            let kind = if has_none.is_some() { ButtonType::Primary } else { ButtonType::Default };
+            last.push(button(app, "azdrive-openlink-send", kind, LinkEvent::Pick));
+        }
         Sends::Broken => rows.push(line("azdrive-openlink-broken")),
+    }
+    if has_none.is_some() {
+        return rows;
     }
     if gives && !busy {
         last.push(button(app, "azdrive-openlink-save-all", ButtonType::Primary, LinkEvent::SaveAll).with_id(SAVE_ALL));

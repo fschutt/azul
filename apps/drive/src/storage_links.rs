@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use azcloud_kit::{
-    devices::{Fault, LinkFault, MyLinks, Share, SpaceLinks, StorageAddress},
+    devices::{Fault, LinkFault, MyLinks, NotChanged, Share, SpaceLinks, StorageAddress},
     space::not_done,
 };
 use azlin_linkkit::{
@@ -354,6 +354,7 @@ fn says(why: &LinkFault) -> Text {
     match why {
         LinkFault::Storage(Fault::NoAnswer(why)) => drive_error_text(&not_done("link", why.clone())),
         LinkFault::Storage(why) => storage_page::says(&NotOpen::from(why.clone())),
+        LinkFault::NoRequest(NotChanged::Fault(why)) => says(&LinkFault::Storage(why.clone())),
         LinkFault::NotSealed(NoLink::List(NotMade::Empty)) => Text::key("azdrive-weblink-err-empty"),
         LinkFault::NotSealed(NoLink::List(NotMade::TooMuch)) => Phrase::new("azdrive-weblink-err-files").arg("count", FILES_MOST).into(),
         LinkFault::NotAllowed(_) => Text::key("azdrive-weblink-err-rules"),
@@ -371,6 +372,7 @@ fn says(why: &LinkFault) -> Text {
         | LinkFault::NoKeys(_)
         | LinkFault::NeedsPassword
         | LinkFault::NamedPeople
+        | LinkFault::NoRequest(NotChanged::Refused(_) | NotChanged::NoKey(_))
         | LinkFault::NoList => not_made(&why.to_string()),
     }
 }

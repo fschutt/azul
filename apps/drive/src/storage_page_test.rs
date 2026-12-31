@@ -92,8 +92,12 @@ fn an_account_is_opened_only_after_the_paper_was_kept() {
     page.done(StorageDone::Paper(Zeroizing::new(String::from("azlin-paper:1"))));
     assert!(press(&mut page, StorageEvent::Open).is_none(), "the paper is only on the screen");
     assert!(press(&mut page, StorageEvent::PaperKept).is_none());
-    assert!(matches!(press(&mut page, StorageEvent::Open), Some(StorageWork::Open(None))));
+    // The page asks first whether this storage takes money.
+    assert!(matches!(press(&mut page, StorageEvent::Open), Some(StorageWork::Pay { work: PayWork::Look, .. })));
     assert!(press(&mut page, StorageEvent::Open).is_none(), "the second press of a double click");
+    assert!(page.done(StorageDone::Pay(PayDone::NothingToPay)).is_none());
+    assert!(matches!(page.next(), Some(StorageWork::Open(None))), "it takes none");
+    assert!(page.next().is_none(), "it is opened once");
 }
 
 #[test]
@@ -104,10 +108,16 @@ fn a_failed_opening_can_be_tried_again_with_the_same_paper() {
         kept: true,
     };
     assert!(press(&mut page, StorageEvent::Open).is_some());
+    page.done(StorageDone::Pay(PayDone::NothingToPay));
+    assert!(page.next().is_some());
+    let said = |page: &StoragePage| match &page.then {
+        Then::Paying(paying) => paying.error.clone(),
+        other => panic!("the page of the payment: {other:?}"),
+    };
     page.done(StorageDone::Failed(Text::key("azdrive-account-offline")));
-    assert_eq!(page.error, Text::key("azdrive-account-offline"));
+    assert_eq!(said(&page), Text::key("azdrive-account-offline"));
     assert!(matches!(press(&mut page, StorageEvent::Open), Some(StorageWork::Open(None))));
-    assert!(page.error.is_empty());
+    assert!(said(&page).is_empty());
 }
 
 /// Her brother runs the storage and has sent her a line with "&invite=". The secret goes with the account, or she only gets what the

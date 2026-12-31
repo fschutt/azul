@@ -2583,15 +2583,8 @@ pub async fn replace_held(
     // does not answer, which is fine
     let ops = super::ops::Ops::new(cfg.clone(), env.to_string());
     let drained = match &ops {
-        Ok(ops) => match super::sites::admin_post(
-            ops,
-            &o,
-            azlin_proto::admin_doc::Route::Drain.path(),
-            json!({}),
-        )
-        .await
-        {
-            Ok(_) => {
+        Ok(ops) => match ops.drain(&o).await {
+            Ok(()) => {
                 say!("{old}: drained");
                 true
             }
@@ -2633,10 +2626,10 @@ pub async fn replace_held(
                     "{old} stays drained: another run holds the replace of {old} now"
                 ));
             } else {
-                match super::sites::admin_post(ops, &o, azlin_proto::admin_doc::Route::Undrain.path(), json!({})).await {
-                    Ok(_) => p.did(format!("undid the drain: {old} serves again")),
+                match ops.undrain(&o).await {
+                    Ok(()) => p.did(format!("undid the drain: {old} serves again")),
                     Err(u) => p.next(format!(
-                        "{old} stays drained ({u:#}): run the replace again, or POST /admin/undrain at its admin port"
+                        "{old} stays drained ({u:#}): run the replace again. A restart of the server ends the drain too"
                     )),
                 }
             }
@@ -5229,11 +5222,11 @@ mod move_tests {
                 .unwrap_or_else(|| panic!("replace_held no longer has {needle}"))
         };
         let read = at("Fence::read(ctl, &o, &block)");
-        let drain = at("Route::Drain.path()");
+        let drain = at("ops.drain(&o)");
         let removal = at("fence.remove_under(ctl, &mut p, op)");
         let unknown = at("removal_unknown(&e)");
         let own = at("op.own(ctl, Vec::new())");
-        let undo = at("Route::Undrain.path()");
+        let undo = at("ops.undrain(&o)");
         assert!(
             read < drain,
             "the old node is drained before its fence is read"

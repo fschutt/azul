@@ -16,7 +16,7 @@ use crate::check::{NotTaken, Refusal, Unknown};
 use crate::guests::{GuestPlace, GuestPlaces, MOST_GUESTS, MOST_PLACES};
 use crate::history::{Found, History, Passed};
 use crate::kind::{Kind, Losses, PathHash, Row};
-use crate::names::{EntryName, EntryNumber, EntryRef, LogPoint};
+use crate::names::{EntryName, EntryNumber, EntryRef, LogPoint, Replaced};
 use crate::origins::{Page, MOST_PAGES};
 use crate::versions::{ListFault, VersionId, MOST_ROWS, MOST_VERSIONS};
 use crate::walk::Remembered;
@@ -38,7 +38,7 @@ const ENTRY: Limits = Limits {
     max_text: MOST_BYTES,
 };
 
-/// A head: a number, a hash and a name.
+/// A head: a number, a hash, a name, and the hash of the head before it.
 const HEAD: Limits = Limits {
     max_input: 256,
     max_depth: 3,
@@ -48,8 +48,8 @@ const HEAD: Limits = Limits {
 };
 
 /// The note of a device about the last entry that it took, with up to [`MOST_PLACES`] places for each of [`MOST_GUESTS`] accounts. A place
-/// takes ten items and at most 100 bytes. An entry that the device has come past takes six items and less than 90 bytes, and there are never
-/// more than 512 of them.
+/// takes ten items and at most 100 bytes. An entry that the device has come past takes nine items and less than 150 bytes, and there are
+/// never more than 512 of them.
 const NOTE: Limits = Limits {
     max_input: 512 * 1024,
     max_depth: 4,
@@ -59,12 +59,12 @@ const NOTE: Limits = Limits {
 };
 
 /// A list of rows, a page or a table. A list has at most [`MOST_ROWS`] rows with four items each, a page at most [`MOST_VERSIONS`] entries
-/// with ten, a table at most [`MOST_PAGES`] pages with five.
+/// with fourteen, a table at most [`MOST_PAGES`] pages with five.
 const LIST: Limits = Limits {
     max_input: 4 * 1024 * 1024,
-    max_depth: 4,
+    max_depth: 5,
     max_items: 16_384,
-    max_total_items: 196_608,
+    max_total_items: 245_760,
     max_text: 1024 * 1024,
 };
 
@@ -138,23 +138,48 @@ impl Written for EntryName {
     }
 }
 
+impl Written for Replaced {
+    fn to_value(&self) -> Value {
+        match self {
+            Replaced::Nothing => case(1, []),
+            Replaced::Head(hash) => case(2, [hash.to_value()]),
+        }
+    }
+
+    fn from_value(value: &Value) -> Result<Self, NotRead> {
+        match case_of(value)? {
+            (1, rest) => {
+                let [] = parts(rest)?;
+                Ok(Replaced::Nothing)
+            }
+            (2, rest) => {
+                let [hash] = parts(rest)?;
+                hash_of_something(hash).map(Replaced::Head)
+            }
+            _ => Err(NotRead::UnknownCase),
+        }
+    }
+}
+
 impl Written for EntryRef {
     fn to_value(&self) -> Value {
         group([
             self.point.number.to_value(),
             self.point.hash.to_value(),
             self.name.to_value(),
+            self.replaced.to_value(),
         ])
     }
 
     fn from_value(value: &Value) -> Result<Self, NotRead> {
-        let [number, hash, name] = fields(value)?;
+        let [number, hash, name, replaced] = fields(value)?;
         Ok(EntryRef {
             point: LogPoint {
                 number: Written::from_value(number)?,
                 hash: hash_of_something(hash)?,
             },
             name: Written::from_value(name)?,
+            replaced: Written::from_value(replaced)?,
         })
     }
 }
@@ -487,7 +512,7 @@ pub(crate) fn read_entry(bytes: &[u8]) -> Result<RawEntry, NotTaken> {
 
 pub(crate) fn write_head_value(entry: &EntryRef) -> Vec<u8> {
     let value = Value::Array(vec![Value::Uint(FORM), entry.to_value()]);
-    // A number, a hash and a name always fit. No reader takes an empty value for a head.
+    // A number, a name and two hashes always fit. No reader takes an empty value for a head.
     encode(&value, &HEAD).unwrap_or_default()
 }
 
@@ -508,11 +533,13 @@ fn passed_to(it: &Passed) -> Value {
     if let Some(Found {
         number,
         name,
+        replaced,
         stays,
     }) = &it.read
     {
         parts.push(number.to_value());
         parts.push(name.to_value());
+        parts.push(replaced.to_value());
         parts.push(Value::Bool(*stays));
     }
     Value::Array(parts)
@@ -521,10 +548,11 @@ fn passed_to(it: &Passed) -> Value {
 fn passed(value: &Value) -> Result<Passed, NotRead> {
     let (rank, hash, read) = match list(value)? {
         [rank, hash] => (rank, hash, None),
-        [rank, hash, of_it, name, Value::Bool(stays)] => {
+        [rank, hash, of_it, name, replaced, Value::Bool(stays)] => {
             let found = Found {
                 number: Written::from_value(of_it)?,
                 name: Written::from_value(name)?,
+                replaced: Written::from_value(replaced)?,
                 stays: *stays,
             };
             (rank, hash, Some(found))

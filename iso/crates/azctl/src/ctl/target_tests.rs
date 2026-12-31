@@ -582,6 +582,7 @@ fn c2_4_node_move_onto_another_nodes_server_is_refused_before_the_question_and_t
             cfg: cfg.clone(),
             http: crate::ctl::http::client(std::time::Duration::from_secs(2)).unwrap(),
             down_secs: azlin_proto::units::Secs::new(30),
+            orders: Default::default(),
         };
         let move_to = |dry_run: bool| sites::MoveOpts {
             node: "n1".into(),
@@ -714,6 +715,7 @@ fn lane_1_1_node_move_dry_run_carries_missing_disks_as_refusals_not_as_an_error(
             cfg: cfg.clone(),
             http: crate::ctl::http::client(std::time::Duration::from_secs(2)).unwrap(),
             down_secs: azlin_proto::units::Secs::new(30),
+            orders: Default::default(),
         };
         let o = sites::MoveOpts {
             node: "n1".into(),
@@ -769,6 +771,7 @@ fn c2_13_node_move_to_another_server_tells_the_operator_to_power_the_old_one_off
             cfg: cfg.clone(),
             http: crate::ctl::http::client(std::time::Duration::from_secs(2)).unwrap(),
             down_secs: azlin_proto::units::Secs::new(30),
+            orders: Default::default(),
         };
         let move_to = |server: &str| sites::MoveOpts {
             node: "n1".into(),
@@ -1000,6 +1003,7 @@ fn ops_of(ctl: Ctl, cfg: &CtlConfig) -> crate::ctl::ops::Ops {
         cfg: cfg.clone(),
         http: crate::ctl::http::client(std::time::Duration::from_secs(2)).unwrap(),
         down_secs: azlin_proto::units::Secs::new(30),
+        orders: Default::default(),
     }
 }
 

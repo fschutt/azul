@@ -289,6 +289,13 @@ impl<S: Store, R: Kind<Held = OfSpace>> Allowed<S, R> {
         Place::object_in(&self.held.bucket, &self.held.space, what)
     }
 
+    /// An object has a mark that this door does not write, so nobody can say what it is.
+    pub fn not_ours(&self) {
+        self.told().not_ours.say(|| {
+            log::error!(target: "azlin::native", "azlin/1: an object is there that this door did not write");
+        });
+    }
+
     /// How much the account may hold after this write.
     ///
     /// # Errors
@@ -429,7 +436,7 @@ impl<S: Store> Allowed<S, may::Read> {
     /// Whether an object is whole, as far as the servers can say now.
     pub async fn health(&self, what: &Readable) -> ObjectHealth {
         let Some(mark) = Mark::parse(&what.object.etag) else {
-            log::error!(target: "azlin::native", "azlin/1: an object is there that this door did not write");
+            self.not_ours();
             let why = WhyNotKnown::Unreadable;
             return ObjectHealth::NotKnown { why };
         };
@@ -486,20 +493,6 @@ pub struct Sought {
     pub which: WhichObjects,
 }
 
-impl Sought {
-    /// Whether an object belongs into the list. A pack of records lies among the other packs, and only its mark says what it
-    /// is.
-    fn is(&self, mark: &str) -> bool {
-        match Mark::parse(mark) {
-            Some(mark) => mark.holds == Holds::of(self.class),
-            None => {
-                log::warn!(target: "azlin::native", "azlin/1: an object is there that this door did not write; a list leaves it out");
-                false
-            }
-        }
-    }
-}
-
 /// The names of one page that belong into the list, each with what the registry says about it. An object that somebody had
 /// erased is in no list.
 fn listed_of(
@@ -527,6 +520,18 @@ fn listed_of(
 }
 
 impl<S: Store, R: Shows> Allowed<S, R> {
+    /// Whether an object belongs into the list. A pack of records lies among the other packs, and only its mark says what it
+    /// is. What this door did not write is left out.
+    fn seeks(&self, sought: Sought, mark: &str) -> bool {
+        match Mark::parse(mark) {
+            Some(mark) => mark.holds == Holds::of(sought.class),
+            None => {
+                self.not_ours();
+                false
+            }
+        }
+    }
+
     /// Whether files that came from there may be the answer.
     ///
     /// [`Allowed::lets_read`] is not enough for that: whoever changes something looks at what is there also in an account whose files nobody gets
@@ -581,7 +586,7 @@ impl<S: Store, R: Shows> Allowed<S, R> {
             let page = page.map_err(|why| Refused::by_store(&why, "listing objects"))?;
             let ends = page.len() < PAGE as usize;
             after = page.last().map(|row| row.key.clone());
-            let names = page.iter().filter(|row| sought.is(&row.mark));
+            let names = page.iter().filter(|row| self.seeks(sought, &row.mark));
             let names = names.filter_map(|row| shelf.name(&row.key));
             let names = names.map(|name| ObjectAt {
                 account: self.held.owner,
@@ -754,7 +759,7 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
             }),
             Some(there) => Ok(Verdict::OtherBytes(there.hash)),
             None => {
-                log::error!(target: "azlin::native", "azlin/1: an object is there that this door did not write");
+                self.not_ours();
                 Err(Refused::NotReadable)
             }
         }

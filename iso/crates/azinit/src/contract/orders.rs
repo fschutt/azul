@@ -275,6 +275,8 @@ pub enum StoreDone {
     /// It takes longer than an answer may wait. [`StoreOrder::HowItEnded`] with this ticket asks for the end, as often as it takes.
     /// *Example:* a server compares the pieces of two hundred chunks, which takes some minutes.
     GoesOn(Ticket),
+    /// The server has no order with this ticket any more. It has started again since, or eight newer ones took the place.
+    NoSuchTicket,
 }
 
 /// What the server knows about the entitlement of an account. That it could not read its rows is none of these ([`StoreNo::NotNow`]).
