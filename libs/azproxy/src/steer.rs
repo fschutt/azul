@@ -460,10 +460,14 @@ mod cloudflare_part {
         let planned = compute_plan(&zone.name, name, wanted, &expected, &records, &plan);
         let mut out = Wrote { name: name.to_string(), zone: zone.name.clone(), kept: planned.keep.clone(), created: planned.add.clone(), ..Wrote::default() };
         let mut replaced_by_apply: Vec<String> = Vec::new();
-        for change in &plan {
+        for (change, wanted_item) in plan.iter().zip(&expected) {
             match change {
                 Change::Replace(_, ids) => replaced_by_apply.extend(ids.iter().cloned()),
                 Change::Conflict(_, ids) if replace => {
+                    let created_label = format!("{} {}", wanted_item.kind.label(), wanted_item.value);
+                    if !out.created.contains(&created_label) {
+                        out.created.push(created_label);
+                    }
                     for id in ids {
                         if let Some(old) = records.iter().find(|r| r.id == *id) {
                             let shown = format!("{} {}", old.kind, old.content.trim());

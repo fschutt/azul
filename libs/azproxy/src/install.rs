@@ -893,7 +893,12 @@ pub fn external_reachability_message(host: &str, port: u16, local_open: bool, ex
 /// The sentence about the firewall of the server: `ufw` or `firewalld` is on and does not list the port of HTTPS (443) or of the
 /// redirect (80), or the server did not say it. `None` when there is no such firewall or both ports are listed.
 pub fn firewall_hint(which: Option<&str>, closed: Option<&str>, configured: &[u16]) -> Option<String> {
-    firewall_sentence(which, closed, configured)
+    let sentence = firewall_sentence(which, closed, configured)?;
+    if matches!(which, Some("ufw" | "firewalld")) {
+        Some(format!("{sentence} (also check sudo nft list ruleset and any hoster firewall)"))
+    } else {
+        Some(sentence)
+    }
 }
 
 fn firewall_sentence(which: Option<&str>, closed: Option<&str>, configured: &[u16]) -> Option<String> {
@@ -908,7 +913,7 @@ fn firewall_sentence(which: Option<&str>, closed: Option<&str>, configured: &[u1
         "firewalld" => format!("{} && sudo firewall-cmd --reload", ports.iter().map(|port| format!("sudo firewall-cmd --permanent --add-port={port}/tcp")).collect::<Vec<_>>().join(" && ")),
         _ => return None,
     };
-    Some(format!("the firewall of the server ({}) does not list port {list}: if visitors cannot connect, open {}: {allow} (also check sudo nft list ruleset and any hoster firewall)", which?, if ports.len() == 1 { "it" } else { "them" }))
+    Some(format!("the firewall of the server ({}) does not list port {list}: if visitors cannot connect, open {}: {allow}", which?, if ports.len() == 1 { "it" } else { "them" }))
 }
 
 /// What the install says while it runs: one of its four steps, or a note that the person should read.
