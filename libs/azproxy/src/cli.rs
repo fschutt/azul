@@ -4646,15 +4646,14 @@ fn check_command(_parsed: &Parsed, _env: &Env, _out: &mut dyn Write) -> Result<i
 
 /// Validates and reads optional `--dns NAME --token - [--replace]` flags on `deploy`.
 #[cfg(feature = "install")]
-fn deploy_dns_request(parsed: &Parsed, env: &Env) -> Result<Option<(crate::steer::DnsAsk, azworkspace_core::stalwart_plan::Secret, bool)>, Failure> {
+fn deploy_dns_request(parsed: &Parsed, env: &Env) -> Result<Option<(crate::steer::DnsAsk, Option<azworkspace_core::stalwart_plan::Secret>, bool)>, Failure> {
     let dns_ask = crate::steer::DnsAsk::read(parsed)?;
     let token = dns_token(parsed, env)?;
     let replace = parsed.has("replace");
     match (dns_ask.name.is_some(), token, replace) {
         (false, None, false) => Ok(None),
-        (true, None, _) => Err(Failure::usage("deploy: --dns NAME needs --token - < TOKEN-FILE")),
-        (false, None, true) => Err(Failure::usage("deploy: --replace needs --token - < TOKEN-FILE")),
-        (_, Some(token), replace) => Ok(Some((dns_ask, token, replace))),
+        (false, None, true) => Err(Failure::usage("deploy: --replace needs --dns NAME or --token - < TOKEN-FILE")),
+        (_, token, replace) => Ok(Some((dns_ask, token, replace))),
     }
 }
 
@@ -4680,27 +4679,56 @@ fn wanted_for_network(home: &Home, env: &Env, network: &str) -> Result<Vec<(std:
     Ok(wanted)
 }
 
-/// Shared DNS sync helper used by both `azproxy deploy` and `azproxy dns sync`.
+/// Builds provider-aware guidance when DNS for `name` needs adjusting and no token was supplied.
 #[cfg(feature = "install")]
-fn sync_network_dns(home: &Home, env: &Env, network: &str, dns_ask: &crate::steer::DnsAsk, token: azworkspace_core::stalwart_plan::Secret, replace: bool, out: &mut dyn Write) -> Result<crate::steer::Wrote, Failure> {
+fn missing_dns_token_guidance(name: &str, current: &[std::net::IpAddr], wanted: &[(std::net::IpAddr, String)]) -> String {
+    let reason = if current.is_empty() {
+        "currently has no address".to_string()
+    } else {
+        let now: Vec<String> = current.iter().map(ToString::to_string).collect();
+        format!("currently points to {}", now.join(", "))
+    };
+    let ns_hosts = crate::steer::lookup_ns_hosts(name);
+    let provider = crate::steer::detect_dns_provider(&ns_hosts);
+    let wanted_ips: Vec<String> = wanted.iter().map(|(addr, _)| addr.to_string()).collect();
+    crate::steer::dns_token_guidance(provider, name, &wanted_ips, &reason)
+}
+
+/// Shared DNS sync helper used by both `azproxy deploy` and `azproxy dns sync`.
+/// When `token` is `None`, checks existing DNS records first: skips without a token if they already match,
+/// or returns provider-aware token guidance if an adjustment is needed.
+#[cfg(feature = "install")]
+fn sync_network_dns(home: &Home, env: &Env, network: &str, dns_ask: &crate::steer::DnsAsk, token: Option<azworkspace_core::stalwart_plan::Secret>, replace: bool, out: &mut dyn Write) -> Result<Option<crate::steer::Wrote>, Failure> {
     let name = match &dns_ask.name {
         Some(name) => name.clone(),
         None => crate::steer::name_of(home, network)?.ok_or_else(|| Failure::usage(format!("the network {network} has no DNS name yet: give it once with --dns NAME (or --to NAME)")))?,
     };
     let wanted = wanted_for_network(home, env, network)?;
+    let Some(token) = token else {
+        let resolve = env.resolve.unwrap_or(crate::mesh::system_resolve);
+        let current = resolve(&name);
+        if crate::steer::dns_matches(&current, &wanted) {
+            if dns_ask.name.is_some() && crate::serverlist::saved(home, network)?.list().is_some() {
+                crate::steer::save_name(home, network, &name)?;
+            }
+            say(out, &format!("DNS: {name} already matches the network servers; skipped (no token needed)\n"))?;
+            return Ok(None);
+        }
+        return Err(Failure::usage(missing_dns_token_guidance(&name, &current, &wanted)));
+    };
     let transport = azdrive_cli::transport::UreqTransport::new();
     let wrote = crate::steer::write_records_with(&transport, cloudflare_endpoints(env), token, &name, &wanted, replace)?;
     if dns_ask.name.is_some() && crate::serverlist::saved(home, network)?.list().is_some() {
         crate::steer::save_name(home, network, &name)?;
     }
     say(out, &wrote.line())?;
-    Ok(wrote)
+    Ok(Some(wrote))
 }
 
-/// `azproxy dns (plan | sync) [--network NAME | --site HOST] --to NAME --token - [--replace] [--json]`.
+/// `azproxy dns (plan | sync) [--network NAME | --site HOST] --to NAME [--token -] [--replace] [--json]`.
 #[cfg(feature = "install")]
 fn dns_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
-    let action = parsed.positionals.first().map(String::as_str).ok_or_else(|| Failure::usage("dns: say plan or sync: azproxy dns (plan | sync) --to NAME --token - < TOKEN-FILE"))?;
+    let action = parsed.positionals.first().map(String::as_str).ok_or_else(|| Failure::usage("dns: say plan or sync: azproxy dns (plan | sync) --to NAME [--token - < TOKEN-FILE]"))?;
     if action != "plan" && action != "sync" {
         return Err(Failure::usage(format!("dns: unknown action {action:?}: give plan or sync")));
     }
@@ -4722,11 +4750,25 @@ fn dns_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, _err: &mut dyn W
         }
         None => crate::steer::name_of(&home, &network)?.ok_or_else(|| Failure::usage(format!("dns {action}: give --to NAME (network {network} has no saved DNS name)")))?,
     };
-    let token = dns_token(parsed, env)?.ok_or_else(|| Failure::usage(format!("dns {action}: give --token - < TOKEN-FILE")))?;
+    let token = dns_token(parsed, env)?;
     let wanted = wanted_for_network(&home, env, &network)?;
-    let transport = azdrive_cli::transport::UreqTransport::new();
     match action {
         "plan" => {
+            let Some(token) = token else {
+                let resolve = env.resolve.unwrap_or(crate::mesh::system_resolve);
+                let current = resolve(&dns_name);
+                if crate::steer::dns_matches(&current, &wanted) {
+                    if parsed.has("json") {
+                        let json = serde_json::json!({ "name": dns_name, "skipped": true, "reason": "already matches network servers" });
+                        say(out, &format!("{}\n", crate::json::pretty(&json)))?;
+                    } else {
+                        say(out, &format!("DNS plan: {dns_name} already matches the network servers; nothing to change (no token needed)\n"))?;
+                    }
+                    return Ok(exit::OK);
+                }
+                return Err(Failure::usage(missing_dns_token_guidance(&dns_name, &current, &wanted)));
+            };
+            let transport = azdrive_cli::transport::UreqTransport::new();
             let plan = crate::steer::plan_records(&transport, cloudflare_endpoints(env), token, &dns_name, &wanted)?;
             if parsed.has("json") {
                 say(out, &format!("{}\n", crate::json::pretty(&plan.to_json())))?;
@@ -4736,12 +4778,16 @@ fn dns_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, _err: &mut dyn W
             Ok(exit::OK)
         }
         "sync" => {
-            let dns_ask = crate::steer::DnsAsk { name: Some(dns_name) };
+            let dns_ask = crate::steer::DnsAsk { name: Some(dns_name.clone()) };
             let replace = parsed.has("replace");
             if parsed.has("json") {
                 let mut sink = std::io::sink();
                 let wrote = sync_network_dns(&home, env, &network, &dns_ask, token, replace, &mut sink)?;
-                say(out, &format!("{}\n", crate::json::pretty(&wrote.to_json())))?;
+                let json = match wrote {
+                    Some(wrote) => wrote.to_json(),
+                    None => serde_json::json!({ "name": dns_name, "skipped": true, "reason": "already matches network servers" }),
+                };
+                say(out, &format!("{}\n", crate::json::pretty(&json)))?;
             } else {
                 sync_network_dns(&home, env, &network, &dns_ask, token, replace, out)?;
             }

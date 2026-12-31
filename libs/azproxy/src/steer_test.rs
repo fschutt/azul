@@ -254,6 +254,8 @@ mod cloudflare {
         let denied = write(&cf, "tok-wrong-secret", &wanted(&two())).unwrap_err();
         assert_eq!((denied.exit, denied.code.as_str()), (77, "dns-token-denied"));
         assert!(!format!("{denied:?}").contains("tok-wrong-secret"));
+        assert!(denied.message.contains("Zone -> DNS -> Edit"), "{}", denied.message);
+        assert!(denied.message.contains(CLOUDFLARE_TOKENS_URL), "{}", denied.message);
         let stranger = write_records(&cf, Endpoints::production(), Secret::new(TOKEN), "pages.other.net", &wanted(&two())).unwrap_err();
         assert_eq!((stranger.exit, stranger.code.as_str()), (2, "dns-no-zone"));
     }
@@ -327,4 +329,51 @@ fn a_name_with_no_address_says_so() {
     let servers = [seen("fra1", "203.0.113.10", true)];
     let line = status_line("main.example.org", "main", &[], &servers).unwrap();
     assert!(line.starts_with("DNS: main.example.org has no address; lacks A 203.0.113.10 of fra1. Fix: azproxy install root@203.0.113.10"), "{line}");
+}
+
+#[test]
+fn detect_dns_provider_recognizes_cloudflare_ns_hosts() {
+    let cf = vec!["ADA.NS.CLOUDFLARE.COM.".to_string(), "matteo.ns.cloudflare.com".to_string()];
+    assert_eq!(detect_dns_provider(&cf), DnsProvider::Cloudflare);
+    let mixed = vec!["ns1.example.net".to_string(), "bob.ns.cloudflare.com".to_string()];
+    assert_eq!(detect_dns_provider(&mixed), DnsProvider::Cloudflare);
+    let other = vec!["ns1.digitalocean.com".to_string(), "ns2.digitalocean.com".to_string()];
+    assert_eq!(detect_dns_provider(&other), DnsProvider::Other);
+    assert_eq!(detect_dns_provider(&[]), DnsProvider::Other);
+}
+
+#[test]
+fn dns_matches_compares_deduplicated_sets() {
+    let wanted = wanted(&two());
+    let exact = addresses(&["198.51.100.7", "203.0.113.10", "2001:db8::10", "203.0.113.10"]);
+    assert!(dns_matches(&exact, &wanted));
+    let missing = addresses(&["203.0.113.10"]);
+    assert!(!dns_matches(&missing, &wanted));
+    let extra = addresses(&["198.51.100.7", "203.0.113.10", "2001:db8::10", "192.0.2.9"]);
+    assert!(!dns_matches(&extra, &wanted));
+    assert!(dns_matches(&[], &[]));
+}
+
+#[test]
+fn dns_token_guidance_includes_provider_permissions_url_and_command() {
+    let ips = vec!["203.0.113.10".to_string(), "2001:db8::10".to_string()];
+    let cf = dns_token_guidance(DnsProvider::Cloudflare, "main.pages.example.org", &ips, "currently has no address");
+    assert!(cf.contains("Cloudflare"), "{cf}");
+    assert!(cf.contains("A 203.0.113.10"), "{cf}");
+    assert!(cf.contains("AAAA 2001:db8::10"), "{cf}");
+    assert!(cf.contains("TTL 300"), "{cf}");
+    assert!(cf.contains("proxied: false"), "{cf}");
+    assert!(cf.contains("Zone -> DNS -> Edit"), "{cf}");
+    assert!(cf.contains("example.org"), "{cf}");
+    assert!(cf.contains("no Global API Key"), "{cf}");
+    assert!(cf.contains(CLOUDFLARE_TOKENS_URL), "{cf}");
+    assert!(cf.contains("--token - < cf.token"), "{cf}");
+    assert!(cf.contains("--replace"), "{cf}");
+
+    let other = dns_token_guidance(DnsProvider::Other, "main.example.org", &ips, "currently points to 192.0.2.1");
+    assert!(other.contains("Other / unknown"), "{other}");
+    assert!(other.contains("manually at your DNS provider"), "{other}");
+    assert!(other.contains("A 203.0.113.10"), "{other}");
+    assert!(other.contains(CLOUDFLARE_TOKENS_URL), "{other}");
+    assert!(other.contains("--token - < cf.token"), "{other}");
 }

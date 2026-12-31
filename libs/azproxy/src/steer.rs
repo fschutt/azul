@@ -16,6 +16,92 @@ use crate::{args::Parsed, serverlist::ServerList};
 pub const DNS_HEADER: &str = "azproxy-dns 1";
 /// The time to live of the records that are written: five minutes, so a server that leaves is out of the caches soon.
 pub const TTL_SECONDS: u32 = 300;
+/// The Cloudflare dashboard URL for creating scoped API tokens.
+pub const CLOUDFLARE_TOKENS_URL: &str = "https://dash.cloudflare.com/profile/api-tokens";
+
+/// The DNS provider detected from a zone's authoritative NS records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DnsProvider {
+    Cloudflare,
+    Other,
+}
+
+impl DnsProvider {
+    /// Human-readable name of the provider.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            DnsProvider::Cloudflare => "Cloudflare",
+            DnsProvider::Other => "Other / unknown",
+        }
+    }
+}
+
+/// Detects the DNS provider from authoritative NS hostnames (case-insensitive, trailing dots ignored).
+#[must_use]
+pub fn detect_dns_provider(ns_hosts: &[String]) -> DnsProvider {
+    if ns_hosts.iter().any(|host| host.trim().trim_end_matches('.').to_ascii_lowercase().ends_with(".ns.cloudflare.com")) {
+        DnsProvider::Cloudflare
+    } else {
+        DnsProvider::Other
+    }
+}
+
+/// Best-effort zone name derived from a host name for guidance text (for example `main.pages.example.org` -> `example.org`).
+fn zone_hint(host: &str) -> &str {
+    let trimmed = host.trim().trim_end_matches('.');
+    let mut parts = trimmed.rsplit('.');
+    let (Some(tld), Some(sld)) = (parts.next(), parts.next()) else { return trimmed };
+    let offset = trimmed.len().saturating_sub(tld.len() + 1 + sld.len());
+    &trimmed[offset..]
+}
+
+/// Checks whether the currently resolved addresses already match every wanted server address.
+#[must_use]
+pub fn dns_matches(current: &[IpAddr], wanted: &[(IpAddr, String)]) -> bool {
+    let mut have: Vec<IpAddr> = current.to_vec();
+    have.sort();
+    have.dedup();
+    let mut need: Vec<IpAddr> = wanted.iter().map(|(addr, _)| *addr).collect();
+    need.sort();
+    need.dedup();
+    have == need
+}
+
+/// Builds provider-aware guidance when DNS needs adjusting and no valid token is available.
+#[must_use]
+pub fn dns_token_guidance(provider: DnsProvider, host: &str, wanted_ips: &[String], reason: &str) -> String {
+    let zone = zone_hint(host);
+    let records = if wanted_ips.is_empty() {
+        "none (the network has no server addresses)".to_string()
+    } else {
+        wanted_ips
+            .iter()
+            .map(|ip| match ip.parse::<IpAddr>() {
+                Ok(addr) => format!("{} {addr}", kind(addr)),
+                Err(_) => ip.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut text = String::new();
+    text.push_str(&format!("DNS adjustment needed for {host}: {reason}\n"));
+    text.push_str(&format!("  Provider detected: {}\n", provider.label()));
+    text.push_str(&format!("  Records wanted:    {records} (TTL {TTL_SECONDS}, proxied: false, so traffic reaches the mesh directly without proxying)\n"));
+    match provider {
+        DnsProvider::Cloudflare => {
+            text.push_str(&format!("  Token permissions: Zone -> DNS -> Edit scoped to {zone} only (no Global API Key, no other permissions)\n"));
+            text.push_str(&format!("  Create token at:   {CLOUDFLARE_TOKENS_URL}\n"));
+            text.push_str(&format!("  Re-run command:    azproxy dns sync --to {host} --token - < cf.token   (add --replace if non-azproxy records stand in the way)\n"));
+        }
+        DnsProvider::Other => {
+            text.push_str(&format!("  How to apply:      update the records above manually at your DNS provider for {zone} (automated sync currently supports Cloudflare)\n"));
+            text.push_str(&format!("  If on Cloudflare:  create a token with Zone -> DNS -> Edit scoped to {zone} only at {CLOUDFLARE_TOKENS_URL}, then run:\n"));
+            text.push_str(&format!("                     azproxy dns sync --to {host} --token - < cf.token   (add --replace if non-azproxy records stand in the way)\n"));
+        }
+    }
+    text
+}
 
 /// What `install` was asked about DNS.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -195,7 +281,7 @@ mod kept_name {
 }
 
 #[cfg(feature = "install")]
-pub use cloudflare_part::{compute_plan, plan_records, read_token, write_records, write_records_with, DnsPlan, Wrote, TOKEN_MAX};
+pub use cloudflare_part::{compute_plan, lookup_ns_hosts, plan_records, read_token, write_records, write_records_with, DnsPlan, Wrote, TOKEN_MAX};
 
 /// The records at the DNS host, through its API: Cloudflare, with a token that comes on the standard input (`--token -`) and lives in
 /// memory only. Only the name of the network is touched, and of its records only the ones azproxy wrote (the comment `azlin`): a
@@ -208,7 +294,7 @@ mod cloudflare_part {
     use azul_storage::Transport;
     use azworkspace_core::{
         cloudflare::{CfRecord, Change, Cloudflare, Endpoints, InTheWay},
-        dns::Kind,
+        dns::{DnsLookup, Kind, MicroDns},
         dns_records::{Expected, Need, Role, State},
         limits::Limits as WorkspaceLimits,
         stalwart_plan::Secret,
@@ -216,6 +302,23 @@ mod cloudflare_part {
     };
 
     use super::TTL_SECONDS;
+
+    /// Looks up authoritative NS hostnames for `host`, walking up parent domain labels until found.
+    #[must_use]
+    pub fn lookup_ns_hosts(host: &str) -> Vec<String> {
+        let dns = MicroDns::default();
+        let mut current = host.trim().trim_end_matches('.').to_ascii_lowercase();
+        while current.contains('.') {
+            if let Ok(found) = dns.lookup(&current, Kind::Ns) {
+                if !found.is_empty() {
+                    return found;
+                }
+            }
+            let Some((_, parent)) = current.split_once('.') else { break };
+            current = parent.to_string();
+        }
+        Vec::new()
+    }
 
     /// The most bytes of a token on the standard input.
     pub const TOKEN_MAX: usize = 4096;
@@ -402,9 +505,11 @@ mod cloudflare_part {
     }
 
     fn failure(words: &Words, name: &str) -> Failure {
+        let zone = super::zone_hint(name);
+        let hint = format!("Create a token with Zone -> DNS -> Edit scoped to {zone} only (no Global API Key, no other permissions) at {}", super::CLOUDFLARE_TOKENS_URL);
         let (code, status, why) = match words.key.as_str() {
-            "azworkspace-cf-token-denied" => ("dns-token-denied", exit::DENIED, format!("Cloudflare refused the token for the records of {name}: it needs the permission Zone DNS Edit on the zone")),
-            "azworkspace-cf-token-inactive" => ("dns-token-denied", exit::DENIED, "the token is not active at Cloudflare (expired or disabled)".to_string()),
+            "azworkspace-cf-token-denied" => ("dns-token-denied", exit::DENIED, format!("Cloudflare refused the token for the records of {name}. {hint}")),
+            "azworkspace-cf-token-inactive" => ("dns-token-denied", exit::DENIED, format!("the token is not active at Cloudflare (expired or disabled). {hint}")),
             "azworkspace-cf-unreachable" => ("dns-unreachable", exit::TRY_LATER, "Cloudflare did not answer; the records may or may not be written: run the same command again".to_string()),
             "azworkspace-cf-rate-limited" => ("dns-rate-limited", exit::TRY_LATER, format!("Cloudflare asks to wait {} seconds", words.get("seconds").unwrap_or("?"))),
             _ => ("dns-failed", exit::FAILED, format!("Cloudflare said: {words}")),
