@@ -203,6 +203,8 @@ SITES=''
 RUNNER=0
 RWAS=''
 MIXED=0
+TURNED=''
+HALF=0
 # the client made the folder. Without it nobody waits for this script any more, and it was said that nothing was changed
 if ! [ -d "$STAGE" ]; then echo 'AZ-ERROR=late' >&2; exit 52; fi
 : > "$STAGE/began"
@@ -231,9 +233,23 @@ aside() {{
 # there is a program under the name at every moment
 turn() {{
   $SUDO test -f "$1.other" || return 0
-  $SUDO mv -f -- "$1.prev" "$1" && $SUDO mv -f -- "$1.other" "$1.prev"
+  $SUDO mv -f -- "$1.prev" "$1" || return 1
+  TURNED="$TURNED|$1|"
+  $SUDO mv -f -- "$1.other" "$1.prev"
 }}
-swap() {{ each aside && each turn; }}
+# FILE: it changed places, or stopped halfway, and goes back. With HALF=1 the file that ran until now stays beside it as FILE.other
+undo() {{
+  case "$TURNED" in *"|$1|"*) ;; *) return 0 ;; esac
+  $SUDO test -f "$1.other" || $SUDO mv -f -- "$1.prev" "$1.other" || {{ HALF=1; return 0; }}
+  if ! second "$1" "$1.prev" || ! $SUDO mv -f -- "$1.other" "$1"; then HALF=1; fi
+}}
+# all files change places, or none does: the ones that did before one failed go back at once
+swap() {{
+  TURNED=''
+  if each aside && each turn; then return 0; fi
+  each undo
+  return 1
+}}
 forget() {{ $SUDO rm -f -- "$1.prev"; }}
 clean() {{ $SUDO rm -f -- "$1.new" "$1.keep" "$1.other"; }}
 each() {{
@@ -414,8 +430,10 @@ main() {{
     fi
   else
     if [ "$RUNNER" = 1 ] && {{ $SUDO test -f "$RBIN.prev" || $SUDO test -f "$RUNIT.prev" || $SUDO test -f "$ENGINE.prev"; }}; then WANT_RUNNER=back; fi
-    if ! each aside; then each clean; echo 'AZ-ERROR=disk'; return 49; fi
-    each turn || MIXED=1
+    if ! swap; then
+      if [ "$HALF" = 0 ]; then each clean; echo 'AZ-ERROR=disk'; return 49; fi
+      MIXED=1
+    fi
   fi
   start
   if [ "$MIXED" = 1 ]; then
@@ -438,7 +456,8 @@ main() {{
     start
     if [ "$MIXED" = 0 ] && healthy; then echo 'AZ-RESULT=back'; else echo 'AZ-RESULT=broken'; fi
   fi
-  each clean
+  # a file that went only half of its way back has its newer program under the second name alone
+  if [ "$HALF" = 0 ]; then each clean; fi
   echo "VERSION=$("$BIN" version 2>/dev/null | head -n 1)"
   return 0
 }}
