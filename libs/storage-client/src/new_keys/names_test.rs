@@ -5,14 +5,23 @@ use std::collections::BTreeSet;
 use azlin_keys::strong::{names::NamesKey, recovery::WayForm, KeyBundle};
 use azlin_regbase::Written;
 use azlin_seams::{AccountKind, KeyId, MemberId, Secret, Stamp};
-use azlin_wire::verbs::{KeyOf, MissingWrap, WrapKind};
+use azlin_teamlog::About;
+use azlin_wire::{
+    values::Setting,
+    verbs::{KeyOf, MissingWrap, TeamChange, WrapKind},
+};
 
 use super::{
-    names::{names_key_for, BadName, EntryNames, Name, Names, NAME_MOST},
+    names::{
+        names_key_for, BadName, EntryNames, Name, Names, NoNameNow, NoNames, Renamed, NAME_MOST,
+    },
     space_test::{at, drawn, key_of, name, Anna},
 };
 use crate::{
-    enroll::{Inside, InvitedAs, NewInvitation, NewPerson, OwnDevice, SeenAnswer},
+    enroll::{
+        rename_device, rename_member, Inside, InvitedAs, MailBeside, NewInvitation, NewPerson,
+        NoEntry, OwnDevice, SeenAnswer,
+    },
     signed_in::OpensWith,
 };
 
@@ -66,6 +75,138 @@ impl Anna {
         self.wraps.extend(change.keys.into_vec());
         bob
     }
+}
+
+/// Anna and Bob. Both of them read the names.
+fn with_bob() -> (Anna, NewPerson) {
+    let mut anna = Anna::with_plans_in(AccountKind::Family);
+    let bob = anna.lets_bob_in(at(110));
+    anna.gives_the_names_to(&[bob.person()], at(120));
+    (anna, bob)
+}
+
+/// The names as Bob's laptop shows them.
+fn bob_sees(anna: &Anna, bob: &NewPerson, now: Stamp) -> Names {
+    anna.names_for(bob.invitation().member, &[bob.person()], now)
+}
+
+/// Anna gives Bob another name.
+fn renames_bob(
+    anna: &Anna,
+    bob: &NewPerson,
+    to: &str,
+    mail: MailBeside,
+    now: Stamp,
+) -> Result<TeamChange, NoEntry> {
+    let names = bob_sees(anna, bob, now);
+    let log = anna.log(now);
+    let inside = Inside::of(&log, anna.phone(), now)?;
+    let member = bob.invitation().member;
+    let order = rename_member(&member, name(to), mail, &names, &inside, &mut drawn(51))?;
+    Ok(order.for_another().unwrap())
+}
+
+/// The names from the newest entry of the log.
+fn newest_change(anna: &Anna, names: &Names, now: Stamp) -> Renamed {
+    let newest = anna.log(now).place().unwrap().seq;
+    names.renamed(newest).unwrap().clone()
+}
+
+/// Bob marries. Everybody sees his new name, and his address stays until Anna takes it out.
+#[test]
+fn a_new_name_counts_and_the_list_says_what_was_there_before() {
+    let (mut anna, bob) = with_bob();
+    let member = bob.invitation().member;
+    let change = renames_bob(&anna, &bob, "Bob Lang", MailBeside::Stays, at(130)).unwrap();
+    anna.team_takes(&change, at(130));
+    let names = bob_sees(&anna, &bob, at(131));
+    assert_eq!(names.person(&member), Some(&name("Bob Lang")));
+    assert_eq!(names.mail(&member), Some(&name("bob@example.org")));
+    let renamed = Renamed {
+        about: About::Member(member),
+        before: Some(name("Bob Kurz")),
+        now: Ok(name("Bob Lang")),
+    };
+    assert_eq!(newest_change(&anna, &names, at(131)), renamed);
+
+    let change = renames_bob(&anna, &bob, "Bob Lang", MailBeside::Goes, at(140)).unwrap();
+    anna.team_takes(&change, at(140));
+    let names = bob_sees(&anna, &bob, at(141));
+    assert_eq!(names.person(&member), Some(&name("Bob Lang")));
+    assert_eq!(names.mail(&member), None);
+}
+
+/// Bob came in by an invitation, and his laptop had no key of the names then. Now it has, and he gives it a name. Anna does not do that for him,
+/// and he does not call himself "Anna Weiss".
+#[test]
+fn a_person_names_his_devices_and_not_himself() {
+    let (mut anna, bob) = with_bob();
+    let now = at(130);
+    let laptop = bob.first_device();
+    let names = bob_sees(&anna, &bob, now);
+    assert_eq!(names.device(&laptop.id()), None);
+    let log = anna.log(now);
+    let named_by = |device: &OwnDevice, names: &Names| {
+        let inside = Inside::of(&log, device, now).unwrap();
+        let called = name("Bobs Laptop");
+        rename_device(&laptop.id(), called, names, &inside, &mut drawn(52))
+    };
+    let by_anna = named_by(anna.phone(), &names);
+    assert!(matches!(by_anna, Err(NoEntry::Refused(_))), "{by_anna:?}");
+    let without_key = named_by(laptop, &Names::default());
+    assert_eq!(without_key, Err(NoEntry::Names(NoNames::NoKey)));
+
+    let inside = Inside::of(&log, laptop, now).unwrap();
+    let (member, taken) = (bob.invitation().member, name("Anna Weiss"));
+    let mail = MailBeside::Stays;
+    let himself = rename_member(&member, taken, mail, &names, &inside, &mut drawn(53));
+    assert!(matches!(himself, Err(NoEntry::Refused(_))), "{himself:?}");
+
+    let change = named_by(laptop, &names).unwrap();
+    anna.team_takes(&change, now);
+    let names = bob_sees(&anna, &bob, at(131));
+    assert_eq!(names.device(&laptop.id()), Some(&name("Bobs Laptop")));
+    let renamed = Renamed {
+        about: About::Device(laptop.id()),
+        before: None,
+        now: Ok(name("Bobs Laptop")),
+    };
+    assert_eq!(newest_change(&anna, &names, at(131)), renamed);
+}
+
+/// Somebody has broken into a server and wants Bob to be shown as before. The entry is signed, so he can only leave out the sealed name beside
+/// it. Then the list shows no name, and it can say why.
+#[test]
+fn a_new_name_that_a_server_keeps_back_brings_the_old_one_not_back() {
+    let (mut anna, bob) = with_bob();
+    let member = bob.invitation().member;
+    let change = renames_bob(&anna, &bob, "Bob Lang", MailBeside::Stays, at(130)).unwrap();
+    let mut entries = change.entries.into_vec();
+    for entry in &mut entries {
+        entry.names = Setting::Unset;
+    }
+    anna.log_gets(&entries, at(130));
+    let names = bob_sees(&anna, &bob, at(131));
+    assert_eq!(names.person(&member), None);
+    assert_eq!(names.mail(&member), None);
+    let kept_back = NoNameNow::KeptBack;
+    assert_eq!(names.not_shown(&About::Member(member)), Some(kept_back));
+    let renamed = Renamed {
+        about: About::Member(member),
+        before: Some(name("Bob Kurz")),
+        now: Err(kept_back),
+    };
+    assert_eq!(newest_change(&anna, &names, at(131)), renamed);
+
+    // His address would be gone with the next name, so nobody says that it stays.
+    let stays = renames_bob(&anna, &bob, "Bob Lang", MailBeside::Stays, at(140));
+    assert_eq!(stays.err(), Some(NoEntry::Names(NoNames::KeptBack)));
+    let mail = MailBeside::Becomes(name("bob.lang@example.org"));
+    let change = renames_bob(&anna, &bob, "Bob Lang", mail, at(140)).unwrap();
+    anna.team_takes(&change, at(140));
+    let names = bob_sees(&anna, &bob, at(141));
+    assert_eq!(names.person(&member), Some(&name("Bob Lang")));
+    assert_eq!(names.not_shown(&About::Member(member)), None);
 }
 
 /// Bob comes into the account. From then on any device that has the key of the names seals it to him, and he sees who is there.
