@@ -64,3 +64,18 @@ fn the_rounds_begin_by_themselves_and_end_with_the_mailbox() {
     drop(keeper);
     assert_eq!(sees.recv_timeout(Duration::from_secs(20)), Err(RecvTimeoutError::Disconnected));
 }
+
+/// The clock says a quarter of an hour, and a colleague was taken out just now.
+#[test]
+fn whoever_takes_somebody_out_does_not_wait_for_the_clock() {
+    let mut clock = KeyClock::new(Instant::now(), &mut OsEntropy);
+    clock.went(&round(Ok(SpaceKeyNow::Good)), Instant::now());
+    assert!(clock.wait(Instant::now()) > Duration::from_secs(60));
+    let (went, sees) = sync_channel(1);
+    let keeper = Keeper::runs(clock, SPACE, move || {
+        went.send(()).unwrap();
+        round(Ok(SpaceKeyNow::Good))
+    });
+    keeper.at_once();
+    sees.recv_timeout(Duration::from_secs(20)).unwrap();
+}

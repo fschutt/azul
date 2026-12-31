@@ -9,7 +9,7 @@
 use std::fmt;
 
 #[cfg(feature = "space")]
-pub(crate) use keeper::Keeper;
+pub use keeper::Keeper;
 
 /// What a person has to hear about the keys of her account.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,7 +48,6 @@ impl fmt::Display for KeysSay {
 #[cfg(feature = "space")]
 mod keeper {
     use std::{
-        convert::Infallible,
         sync::{
             mpsc::{self, RecvTimeoutError, Sender},
             Arc, Mutex, MutexGuard, PoisonError,
@@ -66,11 +65,14 @@ mod keeper {
 
     /// Makes the rounds for the keys of an account on a thread of its own, until it is dropped. A round that goes on then ends by itself, because
     /// its device stops.
-    pub(crate) struct Keeper {
+    pub struct Keeper {
         says: Says,
-        /// The thread sees that this end is gone.
-        _lives: Sender<Infallible>,
+        /// Asks for a round at once. The thread also sees when this end is gone.
+        asks: Sender<Now>,
     }
+
+    /// The next round is due now.
+    struct Now;
 
     fn locked(says: &Says) -> MutexGuard<'_, Option<KeysSay>> {
         // It is written in one step, so it is whole after a panic too.
@@ -79,7 +81,8 @@ mod keeper {
 
     impl Keeper {
         /// `name` stands in the names of conflict copies. `space` is the drive about which the person hears.
-        pub(crate) fn of(device: &ThisDevice, space: SpaceId, name: &'static str) -> Keeper {
+        #[must_use]
+        pub fn of(device: &ThisDevice, space: SpaceId, name: &'static str) -> Keeper {
             let device = device.clone();
             let clock = KeyClock::new(Instant::now(), &mut OsEntropy);
             Keeper::runs(clock, space, move || device.key_round(name))
@@ -87,25 +90,38 @@ mod keeper {
 
         fn runs(mut clock: KeyClock, space: SpaceId, mut round: impl FnMut() -> KeyRound + Send + 'static) -> Keeper {
             let says = Says::default();
-            let (lives, ended) = mpsc::channel();
+            let (asks, asked) = mpsc::channel();
             let into = Arc::clone(&says);
             let rounds = move || {
-                while matches!(ended.recv_timeout(clock.wait(Instant::now())), Err(RecvTimeoutError::Timeout)) {
-                    let done = round();
-                    clock.went(&done, Instant::now());
-                    let mut says = locked(&into);
-                    let before = says.take();
-                    *says = after(before, done.left(space));
+                loop {
+                    match asked.recv_timeout(clock.wait(Instant::now())) {
+                        Ok(Now) => clock.at_once(Instant::now()),
+                        Err(RecvTimeoutError::Disconnected) => return,
+                        Err(RecvTimeoutError::Timeout) => {
+                            let done = round();
+                            clock.went(&done, Instant::now());
+                            let mut says = locked(&into);
+                            let before = says.take();
+                            *says = after(before, done.left(space));
+                        }
+                    }
                 }
             };
             if let Err(why) = thread::Builder::new().name(String::from("azlin-keys")).spawn(rounds) {
                 *locked(&says) = Some(KeysSay::Failed(why.to_string()));
             }
-            Keeper { says, _lives: lives }
+            Keeper { says, asks }
+        }
+
+        /// This program has taken a person or a device out: the next round begins now, or as soon as the one that runs has ended.
+        pub fn at_once(&self) {
+            // drop: a thread that did not start has said so in `says`
+            drop(self.asks.send(Now));
         }
 
         /// `None`: she does not have to hear anything.
-        pub(crate) fn says(&self) -> Option<KeysSay> {
+        #[must_use]
+        pub fn says(&self) -> Option<KeysSay> {
             locked(&self.says).clone()
         }
     }

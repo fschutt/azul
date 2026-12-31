@@ -67,11 +67,14 @@ impl Program {
     }
 
     /// Where the program keeps its account: in the folder `state`, and its keys in the keychain `keys`.
-    fn folder(self, state: &StateDir, keys: &Arc<dyn KeyringStore>) -> AccountFolder {
+    #[must_use]
+    pub fn folder(self, state: &StateDir, keys: &Arc<dyn KeyringStore>) -> AccountFolder {
         AccountFolder::of(state).with_keys(Arc::clone(keys)).of_program(self.keys)
     }
 
-    fn starts(self, folder: PathBuf, way: Way) -> ClientSettings {
+    /// What the program starts its client with, in the folder `folder` and on the way that the line of the storage names.
+    #[must_use]
+    pub fn starts(self, folder: PathBuf, way: Way) -> ClientSettings {
         ClientSettings {
             folder,
             anchors: way.anchors,

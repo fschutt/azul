@@ -3,6 +3,9 @@
 //!
 //! The space is one of `azlin-space-kit`. It lies in a folder of a file server or on a drive of AzDrive's list, and whoever keeps those bytes reads
 //! nothing and forges nothing. What counts of a line is decided by `azworkspace_core::team`, on every computer for itself.
+//!
+//! A workspace can lie on an Azlin storage as well. There the account says who the people are, and [`crate::ws_azlin_work`] does the work. The list is
+//! read and written here for both ([`crate::ws_list`]).
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -26,7 +29,12 @@ use azworkspace_core::{
     words::Words,
 };
 
-use crate::ws_sign_out::Kind;
+use crate::{
+    ws_azlin::AzlinHere,
+    ws_azlin_work::{self, OnAccount},
+    ws_list::{ListSpace, OldRights},
+    ws_sign_out::Kind,
+};
 
 /// The folder of the space in the folder, and on the drive, that was chosen.
 const FOLDER: &str = "AzWorkspace";
@@ -56,6 +64,8 @@ pub(crate) enum Call {
     Share { person: Id, account: String },
     /// With the id of the own account.
     Join { code: Zeroizing<String>, account: String },
+    /// This computer is in the Azlin account of a team already: finds the list there. With the id of the own account.
+    Enter { account: String },
     /// Reads, and writes what the person here changed.
     Look,
     /// A code for this person.
@@ -69,6 +79,8 @@ pub(crate) enum Call {
     TakeOut { member: String },
     /// Somebody has read that the code `id` was used a second time ([`Found::tried`]).
     ForgetTried { id: String },
+    /// What only an Azlin account has.
+    Azlin(ws_azlin_work::Ask),
 }
 
 /// What a call is for a computer that has no list yet.
@@ -96,8 +108,25 @@ impl Call {
     pub(crate) const fn first(&self) -> First {
         match self {
             Call::Share { .. } => First::Shares,
-            Call::Join { .. } => First::Joins,
-            Call::Look | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer | Call::RemoveComputer { .. } | Call::TakeOut { .. } | Call::ForgetTried { .. } => First::No,
+            Call::Join { .. } | Call::Enter { .. } => First::Joins,
+            Call::Look | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer | Call::RemoveComputer { .. } | Call::TakeOut { .. } | Call::ForgetTried { .. } | Call::Azlin(_) => First::No,
+        }
+    }
+}
+
+/// The way to the space of the workspace, kept from one look to the next.
+#[derive(Clone)]
+pub(crate) enum Connection {
+    /// The space in a folder or a bucket of one's own.
+    OwnDrive(Service),
+    Azlin(Arc<AzlinHere>),
+}
+
+impl Connection {
+    pub(crate) const fn own_drive(&self) -> Option<&Service> {
+        match self {
+            Connection::OwnDrive(service) => Some(service),
+            Connection::Azlin(_) => None,
         }
     }
 }
@@ -112,7 +141,9 @@ pub(crate) struct Job {
     /// What the person here changed since the state of `file`; all of it when the workspace is shared now.
     pub(crate) send: Vec<Change>,
     /// The connection of the look before.
-    pub(crate) service: Option<Service>,
+    pub(crate) service: Option<Connection>,
+    /// The Azlin account of this computer, when it has one that is open.
+    pub(crate) azlin: Option<Arc<AzlinHere>>,
     pub(crate) keyring: Arc<dyn KeyringStore>,
     /// The folder of the workspace on this computer.
     pub(crate) dir: PathBuf,
@@ -128,7 +159,9 @@ impl Job {
     pub(crate) const fn kind(&self) -> Kind {
         match &self.call {
             Call::Look => Kind::Looks,
-            Call::Share { .. } | Call::Join { .. } | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer | Call::RemoveComputer { .. } | Call::TakeOut { .. } | Call::ForgetTried { .. } => Kind::Changes,
+            Call::Share { .. } | Call::Join { .. } | Call::Enter { .. } | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer => Kind::Changes,
+            Call::RemoveComputer { .. } | Call::TakeOut { .. } | Call::ForgetTried { .. } => Kind::Changes,
+            Call::Azlin(ask) => ask.kind(),
         }
     }
 }
@@ -274,6 +307,8 @@ pub(crate) enum Stop {
     Code { state: CodeState, why: DriveError },
     /// It cannot be, and the words say why.
     Said(Words),
+    /// The Azlin account says it.
+    Account(ws_azlin_work::No),
 }
 
 impl From<DriveError> for Stop {
@@ -322,6 +357,7 @@ impl Stop {
                 CodeState::Open => with("azworkspace-team-code-bad", why),
             },
             Stop::Said(words) => words.clone(),
+            Stop::Account(why) => why.words(name),
         }
     }
 }
@@ -346,7 +382,7 @@ pub(crate) struct Undone {
 #[derive(Clone)]
 pub(crate) struct Found {
     pub(crate) file: TeamFile,
-    pub(crate) service: Service,
+    pub(crate) service: Connection,
     /// The person here joined, and nobody let him in yet.
     pub(crate) waits: bool,
     pub(crate) arrivals: Vec<Newcomer>,
@@ -377,11 +413,13 @@ pub(crate) struct Found {
     pub(crate) log: Option<Vec<Entry>>,
     /// Something did not work after the list was read.
     pub(crate) problem: Option<Stop>,
+    /// What the Azlin account says. `None` for a workspace in another place.
+    pub(crate) account: Option<OnAccount>,
 }
 
 impl Found {
     /// The result before the first step: the list as it is in `file`, and the door is open.
-    fn new(file: TeamFile, service: Service) -> Found {
+    pub(crate) fn new(file: TeamFile, service: Connection) -> Found {
         Found {
             file,
             service,
@@ -402,6 +440,7 @@ impl Found {
             code: None,
             log: None,
             problem: None,
+            account: None,
         }
     }
 }
@@ -421,7 +460,7 @@ pub(crate) struct Answer {
     pub(crate) result: Result<Box<Found>, Stop>,
 }
 
-fn short(error: &DriveError) -> String {
+pub(crate) fn short(error: &impl std::fmt::Display) -> String {
     error.to_string().chars().take(300).collect()
 }
 
@@ -474,6 +513,8 @@ fn drive_of(job: &Job) -> Result<(Arc<dyn Drive>, Duration), Stop> {
             let scoped = ScopedDrive::new(drive, &format!("{FOLDER}/"), true)?;
             Ok((Arc::new(scoped), RECHECK))
         }
+        // `run` sends such a job to `ws_azlin_work`: there the servers keep the members, and not a file on a drive.
+        Place::Azlin { .. } => Err(Stop::Account(ws_azlin_work::No::NoAccountHere)),
     }
 }
 
@@ -482,11 +523,13 @@ fn service_name(job: &Job) -> String {
     let account = match (&job.file, &job.call) {
         (Some(file), _) => file.account.as_str(),
         (None, Call::Share { account, .. } | Call::Join { account, .. }) => account.as_str(),
-        (None, Call::Look | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer | Call::RemoveComputer { .. } | Call::TakeOut { .. } | Call::ForgetTried { .. }) => "",
+        (None, Call::Enter { .. } | Call::Look | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer | Call::RemoveComputer { .. }) => "",
+        (None, Call::TakeOut { .. } | Call::ForgetTried { .. } | Call::Azlin(_)) => "",
     };
     match &job.place {
         Place::Folder(path) => format!("azworkspace:{account}:folder:{}", std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path)).display()),
         Place::Drive(id) => format!("azworkspace:{account}:drive:{id}"),
+        Place::Azlin { .. } => format!("azworkspace:{account}:azlin"),
     }
 }
 
@@ -510,7 +553,11 @@ fn host(job: &Job) -> Result<Host, Stop> {
 
 /// Runs `job`. Blocking.
 pub(crate) fn run(job: Job) -> Answer {
-    Answer { first: job.call.first(), of: job.file.as_ref().map(|file| file.member.clone()), result: work(&job).map(Box::new) }
+    let found = match &job.place {
+        Place::Folder(_) | Place::Drive(_) => work(&job),
+        Place::Azlin { space } => ws_azlin_work::work(&job, space.as_deref()),
+    };
+    Answer { first: job.call.first(), of: job.file.as_ref().map(|file| file.member.clone()), result: found.map(Box::new) }
 }
 
 /// Why nobody joins with `code`: what became of it, as the members of the space say.
@@ -530,7 +577,7 @@ fn refused(job: &Job, code: &str, why: DriveError) -> Stop {
 
 fn work(job: &Job) -> Result<Found, Stop> {
     let is_share = matches!(job.call, Call::Share { .. });
-    let service = match (&job.call, &job.service) {
+    let service = match (&job.call, job.service.as_ref().and_then(Connection::own_drive)) {
         (Call::Share { person, .. }, _) => Service::connect(host(job)?, person).map_err(|e| match e {
             DriveError::Locked { .. } => Stop::Taken,
             e => Stop::Drive(e),
@@ -565,7 +612,7 @@ fn work(job: &Job) -> Result<Found, Stop> {
     };
     file.standing = Standing::In;
     let is_owner = members.iter().any(|member| member.id == file.member && member.rank == Rank::Owner);
-    let mut found = Found::new(file, service.clone());
+    let mut found = Found::new(file, Connection::OwnDrive(service.clone()));
     let is_new = found.file.state.read == 0;
     let mut space = service.space(team::SPACE, is_share);
     let mut taken = TakenOut::Nobody;
@@ -589,7 +636,7 @@ fn work(job: &Job) -> Result<Found, Stop> {
             // Whoever closed it can be somebody whom the list does not have, or who was not let in yet: she can take out each of them.
             let is_nobody = |info: &MemberInfo| info.id != found.file.member && found.file.state.person_of(&info.id).is_none();
             found.strangers = service.members()?.into_iter().filter(is_nobody).map(|info| Arrival { person: info.name, member: info.id }).collect();
-            return Ok(shut(found, door, why));
+            return Ok(shut(&service, found, door, why));
         }
         Err(DriveError::NotFound { .. } | DriveError::Denied { .. }) => {
             // Before the first line: nobody let him in yet. After it: the role was taken.
@@ -623,12 +670,12 @@ fn work(job: &Job) -> Result<Found, Stop> {
         Err(DriveError::Locked { .. }) if is_share => return Err(Stop::Taken),
         Err(DriveError::Locked { .. }) => {
             found.waits = is_new;
-            return Ok(shut(found, door, None));
+            return Ok(shut(&service, found, door, None));
         }
         Err(why @ DriveError::Corrupt { .. }) if !is_share => {
             found.waits = is_new;
             let door = damaged(&space, &before, &members, why);
-            return Ok(shut(found, door, None));
+            return Ok(shut(&service, found, door, None));
         }
         Err(why) => return Err(Stop::Drive(why)),
     };
@@ -658,7 +705,7 @@ fn work(job: &Job) -> Result<Found, Stop> {
 /// The result for a computer that may not act in the account any more. If it was removed, its keys are deleted. Only then it counts as `Standing::Out`: if
 /// the keyring reports an error, the standing is `Closed`, and the next look tries to delete the keys again.
 fn ended(job: &Job, service: &Service, info: &AccountInfo, file: TeamFile) -> Found {
-    let mut found = Found::new(file, service.clone());
+    let mut found = Found::new(file, Connection::OwnDrive(service.clone()));
     found.file.read_at = job.now;
     found.file.standing = Standing::Closed;
     if !info.locked_down {
@@ -708,7 +755,7 @@ fn tend(job: &Job, service: &Service, space: &Space, found: &mut Found, trouble:
         found.tried = trouble.of(tried(service, &members)).unwrap_or_default();
         found.ran_out = trouble.of(service.ran_out()).unwrap_or_default();
         found.ran_out.retain(|person| found.file.state.expects(person));
-        let said = share_log(job, service, space, found);
+        let said = service.info().map_err(Stop::from).and_then(|info| share_log(job, &info.device, space, found));
         trouble.of(said);
     }
     let removed = match &job.call {
@@ -736,7 +783,9 @@ fn tend(job: &Job, service: &Service, space: &Space, found: &mut Found, trouble:
             found.strangers.retain(|one| one.member != *member);
             Some(remove_person(service, member))
         }
-        Call::Share { .. } | Call::Join { .. } | Call::Look | Call::TakeOut { .. } => None,
+        Call::Share { .. } | Call::Join { .. } | Call::Enter { .. } | Call::Look | Call::TakeOut { .. } => None,
+        // It is for a workspace on an Azlin storage.
+        Call::Azlin(_) => None,
     };
     if let Some(removed) = removed {
         trouble.of(match removed {
@@ -758,15 +807,15 @@ fn tend(job: &Job, service: &Service, space: &Space, found: &mut Found, trouble:
 
 /// Brings the new entries of this computer's log of rights into the space, where the member signs them, and reads what the others wrote there when the page
 /// is open. What is not in the space yet comes with the next look.
-fn share_log(job: &Job, service: &Service, space: &Space, found: &mut Found) -> Result<(), Stop> {
+pub(crate) fn share_log(job: &Job, device: &str, space: &dyn ListSpace, found: &mut Found) -> Result<(), Stop> {
     let own = audit::check(&job.dir)?.events;
     let open = shared::still_to_say(&own, found.file.access_shared);
     if open.is_empty() && !job.shows_log {
         return Ok(());
     }
-    let log = space.log(shared::LOG)?;
+    let log = space.list_log(shared::LOG)?;
     for event in open.iter().take(ENTRIES) {
-        match log.add(&shared::line_of(event)?, None) {
+        match log.put(&shared::line_of(event)?, None) {
             Written::Done(_) | Written::Unnoted { .. } => found.file.access_shared = event.seq,
             // Somebody else writes at this moment. An entry that is said twice is shown once.
             Written::Theirs => return Ok(()),
@@ -774,25 +823,25 @@ fn share_log(job: &Job, service: &Service, space: &Space, found: &mut Found) -> 
         }
     }
     if job.shows_log {
-        let last = log.end()?;
-        let lines = log.read(last.saturating_sub(ENTRIES as u64) + 1, ENTRIES)?;
+        let last = log.last()?;
+        let lines = log.lines(last.saturating_sub(ENTRIES as u64) + 1, ENTRIES)?;
         let said: Vec<shared::Said> = lines.iter().filter_map(|line| shared::Said::read(&line.member, &line.device, &line.text)).collect();
-        found.log = Some(shared::beside(&own, &said, &service.info()?.device));
+        found.log = Some(shared::beside(&own, &said, device));
     }
     Ok(())
 }
 
 /// The space is there, and the person here cannot read it. What this computer has read holds, and the time when it was.
-fn shut(mut found: Found, door: Door, why: Option<DriveError>) -> Found {
+fn shut(service: &Service, mut found: Found, door: Door, why: Option<DriveError>) -> Found {
     let mut trouble = Trouble(why.map(Stop::Drive));
-    found.computers = trouble.of(computers(&found.service, &found.file.state)).unwrap_or_default();
+    found.computers = trouble.of(computers(service, &found.file.state)).unwrap_or_default();
     (found.door, found.problem) = (door, trouble.0);
     show_who_holds_it_up(&mut found);
     found
 }
 
 /// Whoever holds the list up is taken out on the page People. When the list does not have him, he is shown as one of the strangers.
-fn show_who_holds_it_up(found: &mut Found) {
+pub(crate) fn show_who_holds_it_up(found: &mut Found) {
     let Door::Damaged { by: Some(one), .. } = &found.door else { return };
     if found.file.state.person_of(&one.member).is_none() && !found.strangers.contains(one) {
         found.strangers.push(one.clone());
@@ -800,10 +849,10 @@ fn show_who_holds_it_up(found: &mut Found) {
 }
 
 /// The first thing that did not work, of several that do not need each other.
-struct Trouble(Option<Stop>);
+pub(crate) struct Trouble(pub(crate) Option<Stop>);
 
 impl Trouble {
-    fn of<T, E: Into<Stop>>(&mut self, result: Result<T, E>) -> Option<T> {
+    pub(crate) fn of<T, E: Into<Stop>>(&mut self, result: Result<T, E>) -> Option<T> {
         match result {
             Ok(value) => Some(value),
             Err(why) => {
@@ -863,7 +912,8 @@ fn take_out(job: &Job, service: &Service, file: &TeamFile) -> TakenOut {
             let Some(stranger) = there else { return taken };
             (Some(stranger.name), remove_person(service, member))
         }
-        Call::Share { .. } | Call::Join { .. } | Call::Look | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer | Call::TakeOut { .. } | Call::ForgetTried { .. } => return taken,
+        Call::Share { .. } | Call::Join { .. } | Call::Enter { .. } | Call::Look | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer => return taken,
+        Call::TakeOut { .. } | Call::ForgetTried { .. } | Call::Azlin(_) => return taken,
     };
     match removed {
         Ok(Removed::Gone) => TakenOut::Somebody,
@@ -914,21 +964,21 @@ fn damaged(space: &Space, state: &Team, members: &[MemberInfo], why: DriveError)
 
 /// Reads the lines that came since, and judges each: all of them, or the file stays as it was. When the list has another history than the one that was
 /// judged before, all of it is judged anew. The space keeps that history from being an old one ([`azlin_space_kit::log`]).
-fn read(space: &Space, file: &mut TeamFile) -> Result<History, DriveError> {
-    let log = space.log(team::LOG)?;
+pub(crate) fn read(space: &dyn ListSpace, file: &mut TeamFile) -> Result<History, DriveError> {
+    let log = space.list_log(team::LOG)?;
     let mut history = History::GoesOn;
     let mut tries = 0;
     let mut state = file.state.clone();
     loop {
-        let lines = log.read(state.read + 1, PAGE)?;
+        let lines = log.lines(state.read + 1, PAGE)?;
         // Asked after the lines were read: whoever writes here can exchange his own last line while somebody reads.
-        if state.read > 0 && log.mark(state.read)?.as_deref() != Some(state.mark.as_str()) {
+        if state.read > 0 && log.mark_of(state.read)?.as_deref() != Some(state.mark.as_str()) {
             if tries == TRIES {
                 return Err(DriveError::Conflict { key: team::LOG.to_string() });
             }
             tries += 1;
             history = History::Another;
-            state = Team::new(&space.maker()?);
+            state = Team::new(&space.made_by()?);
             continue;
         }
         for line in &lines {
@@ -945,7 +995,7 @@ fn read(space: &Space, file: &mut TeamFile) -> Result<History, DriveError> {
     }
 }
 
-fn read_again(space: &Space, found: &mut Found) -> Result<(), DriveError> {
+pub(crate) fn read_again(space: &dyn ListSpace, found: &mut Found) -> Result<(), DriveError> {
     match read(space, &mut found.file)? {
         History::GoesOn => {}
         History::Another => found.history = History::Another,
@@ -965,7 +1015,7 @@ fn read_again(space: &Space, found: &mut Found) -> Result<(), DriveError> {
 
 /// Writes what the person here changed since `before`, on top of what the others changed meanwhile, and reads again. What could not be written stays
 /// what he still has to say ([`Found::sent`]).
-fn write(job: &Job, space: &Space, before: &Team, found: &mut Found) -> Result<(), Stop> {
+pub(crate) fn write(job: &Job, space: &dyn ListSpace, before: &Team, found: &mut Found) -> Result<(), Stop> {
     let mut open = job.send.clone();
     let written = write_open(job, space, before, found, &mut open);
     let is_open = |change: &Change| open.iter().any(|one| (one.kind, &one.id) == (change.kind, &change.id));
@@ -979,7 +1029,7 @@ fn key_of(change: &Change) -> Key {
 }
 
 /// Takes out of `open` what is dealt with, and says in [`Found::signed`] which line has what.
-fn write_open(job: &Job, space: &Space, before: &Team, found: &mut Found, open: &mut Vec<Change>) -> Result<(), Stop> {
+fn write_open(job: &Job, space: &dyn ListSpace, before: &Team, found: &mut Found, open: &mut Vec<Change>) -> Result<(), Stop> {
     let me = found.file.member.clone();
     // Whoever shares the workspace is in the list before anything else is: the rest is his to say.
     let is_own = |change: &Change| matches!(&job.call, Call::Share { person, .. } if change.kind == team::Kind::Person && change.id == *person);
@@ -992,8 +1042,8 @@ fn write_open(job: &Job, space: &Space, before: &Team, found: &mut Found, open: 
     let mut unsure = None;
     let mut others = 0;
     'look: while !open.is_empty() {
-        let log = space.log(team::LOG)?;
-        let end = log.end()?;
+        let log = space.list_log(team::LOG)?;
+        let end = log.last()?;
         read_again(space, found)?;
         // The state that is judged and written on: a line that anybody adds behind it is one more look.
         let mut last = end.max(found.file.state.read);
@@ -1023,7 +1073,7 @@ fn write_open(job: &Job, space: &Space, before: &Team, found: &mut Found, open: 
             found.undone.push(Undone { key, name, why });
         }
         for line in team::lines(&sorted.fit)? {
-            match log.add(&line, Some(last)) {
+            match log.put(&line, Some(last)) {
                 // What could not be noted the space tells by itself ([`Service::unfinished`]).
                 Written::Done(number) | Written::Unnoted { number, .. } => last = number,
                 Written::Theirs if others == TRIES => return Err(Stop::OthersFirst),
@@ -1094,7 +1144,7 @@ fn settle(service: &Service, space: &Space, file: &TeamFile, members: &[MemberIn
 }
 
 /// Whether somebody could still sign as of before.
-enum OldState {
+pub(crate) enum OldState {
     HadEnded,
     /// With the line that was written just now.
     EndsNow,
@@ -1102,12 +1152,15 @@ enum OldState {
 
 /// Somebody who lost something can sign as of before until the log has a line from after it: this is that line. So does one say that a day has come on which
 /// a right ended (`is_behind`).
-fn end_the_old_state(space: &Space, is_behind: bool) -> Result<OldState, Stop> {
-    let log = space.log(team::LOG)?;
-    if !is_behind && log.is_settled()? {
-        return Ok(OldState::HadEnded);
+pub(crate) fn end_the_old_state(space: &dyn ListSpace, is_behind: bool) -> Result<OldState, Stop> {
+    let log = space.list_log(team::LOG)?;
+    if !is_behind {
+        match log.old_rights()? {
+            OldRights::Ended => return Ok(OldState::HadEnded),
+            OldRights::MayStillSign => {}
+        }
     }
-    match log.add("", None) {
+    match log.put("", None) {
         // What could not be noted the space tells by itself ([`Service::unfinished`]).
         Written::Done(_) | Written::Unnoted { .. } => Ok(OldState::EndsNow),
         Written::Theirs => Err(Stop::OthersFirst),
@@ -1135,7 +1188,7 @@ fn newcomers(service: &Service, state: &Team, members: &[MemberInfo], now: u64, 
 }
 
 /// Whether somebody with the role `by` answers for a newcomer who gets the role `gets`. `None`: it is nobody of the list.
-fn vouched(by: Option<Role>, gets: Option<Role>) -> Vouched {
+pub(crate) fn vouched(by: Option<Role>, gets: Option<Role>) -> Vouched {
     match (by, gets) {
         (Some(Role::Owner | Role::Admin), Some(Role::Member | Role::Guest)) => Vouched::Yes,
         (Some(Role::Owner | Role::Admin), Some(Role::Owner | Role::Admin) | None) => Vouched::No,
