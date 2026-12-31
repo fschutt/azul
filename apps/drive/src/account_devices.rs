@@ -342,7 +342,7 @@ fn small_print(listed: &Listed) -> String {
 }
 
 /// The servers count days in UTC. In the zone of this computer the start of such a day can be the evening before.
-fn utc_day(at: u64) -> String {
+pub(crate) fn utc_day(at: u64) -> String {
     use chrono::Datelike;
     let day = i64::try_from(at).ok().and_then(|at| chrono::DateTime::from_timestamp(at, 0));
     day.map(|day| {

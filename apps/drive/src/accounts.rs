@@ -25,7 +25,7 @@ use std::{
         Arc, Mutex, MutexGuard, PoisonError,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use azcloud_kit::{
@@ -212,6 +212,8 @@ trait Closes: Clone + Send + 'static {
     fn close(self);
     /// Renews the sign-in when it is time.
     fn look(&self) -> Result<(), NotOpen>;
+    /// Gives the account the next month that somebody has paid for, when it is time. The answer: when to do it again.
+    fn keep_paid(&self) -> Duration;
 }
 
 impl Closes for ThisDevice {
@@ -221,6 +223,10 @@ impl Closes for ThisDevice {
 
     fn look(&self) -> Result<(), NotOpen> {
         self.ready().map_err(NotOpen::from)
+    }
+
+    fn keep_paid(&self) -> Duration {
+        crate::pay_page::looks_after(self)
     }
 }
 
@@ -273,15 +279,19 @@ impl<D: Closes> Seat<D> {
         }
     }
 
-    /// Renews the sign-in as long as it is open.
+    /// Renews the sign-in as long as it is open, and gives the account the months that are paid.
     fn looks_after(self: &Arc<Self>, device: D, turn: u64) -> Sender<()> {
         let (stops, stopped) = channel::<()>();
         let seat = Arc::clone(self);
         thread::spawn(move || {
+            let mut pays_at = Instant::now();
             while stopped.recv_timeout(LOOKS) == Err(RecvTimeoutError::Timeout) {
                 let looked = device.look();
                 if seat.turn.load(Ordering::SeqCst) != turn {
                     return;
+                }
+                if looked.is_ok() && Instant::now() >= pays_at {
+                    pays_at = Instant::now().checked_add(device.keep_paid()).unwrap_or(pays_at);
                 }
                 // That nobody answers is said by the work that needs an answer.
                 *locked(&seat.trouble) = looked.err().filter(|why| matches!(why, NotOpen::Stays(_)));

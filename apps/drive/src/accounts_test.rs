@@ -19,6 +19,10 @@ impl Closes for Fake {
     fn look(&self) -> Result<(), NotOpen> {
         Ok(())
     }
+
+    fn keep_paid(&self) -> std::time::Duration {
+        std::time::Duration::MAX
+    }
 }
 
 impl Fake {

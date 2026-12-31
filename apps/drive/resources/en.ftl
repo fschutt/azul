@@ -3351,3 +3351,62 @@ azdrive-operators-mismatch = The drive list names another storage provider than 
 azdrive-operators-card-missing = The provider file of { $name } ({ $fingerprint }) is missing or was changed. Add the provider again.
 azdrive-operators-failed = Failed: { $why }
 azdrive-operators-list-unread = Done, but the list of providers cannot be read: { $why }
+
+# Paying for an account (pay_page.rs, ui_pay_page.rs)
+azdrive-paying-menu = Plan and payments…
+azdrive-paying-title = Plan and payments
+azdrive-paying-asks = Loading the prices…
+azdrive-paying-until = Paid until { $when }: { $size }
+azdrive-paying-plan = Storage
+azdrive-paying-not-sold-so = Not sold for this period
+azdrive-paying-pick-country = Choose a country
+azdrive-paying-days = Your { $days ->
+    [one] 1 day
+   *[other] { $days } days
+} of { $from } will become { $left ->
+    [one] 1 day
+   *[other] { $left } days
+} of { $size }.
+azdrive-paying-repeats = { $size } is paid every month.
+azdrive-paying-repeats-other = { $size } is still paid every month. Each month adds a few days to your plan.
+azdrive-paying-months = Numbers of your months, for a refund
+azdrive-paying-copy = Copy number
+azdrive-paying-how = How do you want to pay?
+azdrive-paying-no-way = There is no way to pay for this in your country.
+azdrive-paying-details-first = Fill in all fields first.
+azdrive-paying-consent-first = Tick the box first.
+azdrive-paying-price = { $size } for { $months ->
+    [one] 1 month
+   *[other] { $months } months
+}: { $price }
+azdrive-paying-monthly = You pay this again every month until you cancel.
+azdrive-paying-at = You pay at { $host }.
+azdrive-paying-consent = Please start the service now. If I cancel, I pay for what I have used until then.
+azdrive-paying-order = Order and pay
+azdrive-paying-what = { $size }: { $price }
+azdrive-paying-waits = Pay in the browser. This page then goes on by itself.
+azdrive-paying-earlier = You have ordered this and not paid yet. To choose again, cancel the order.
+azdrive-paying-number = Order { $order }
+azdrive-paying-give-up = Cancel the order
+azdrive-paying-given-up = The order is canceled. You have not paid.
+azdrive-paying-is-paid = This order is already paid.
+azdrive-paying-on-its-way = This order cannot be canceled any more.
+azdrive-paying-over = The order is over and not paid: { $why }
+azdrive-paying-taken-back = The payment was taken back: { $why }
+azdrive-paying-needs-help = Write to the operator of the storage. The order { $order } is paid, but it did not work: { $why }
+azdrive-paying-stuck = The order { $order } is paid, but it did not work. Write to the operator of the storage.
+azdrive-paying-never = The storage does not take this payment. Write to its operator.
+azdrive-paying-still-open = The order { $order } is still open.
+azdrive-paying-no-order = This order is not on this computer.
+azdrive-paying-not-written = This computer could not save the order, so it was canceled. You have not paid.
+azdrive-paying-month-later = Your paid month could not be added yet. AzDrive tries again.
+azdrive-paying-voucher-again = The storage does not know about the voucher yet. Redeem it again in a minute.
+azdrive-paying-nothing-on-sale = This storage sells nothing.
+azdrive-paying-coming = Paid. The storage hears of it in a minute.
+azdrive-paying-opens = Your account is being opened.
+azdrive-paying-thanks = Paid. AzDrive adds the months by itself.
+azdrive-paying-credited = Paid. { $days ->
+    [one] 1 day of your new plan was added for the rest of the old one.
+   *[other] { $days } days of your new plan were added for the rest of the old one.
+}
+azdrive-paying-no-browser = The browser did not open.
