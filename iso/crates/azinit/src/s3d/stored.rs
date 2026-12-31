@@ -23,7 +23,6 @@
 //! whoever counts parts never counts too much. He can count too little: with four servers one of them can have pieces of
 //! some stripes only, and then it signs for none.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use azlin_keys::OsEntropy;
@@ -44,6 +43,8 @@ use azlin_wire::verbs::{MayLose, ObjectHealth, PackReceipt, Pieces, ReceiptText,
 use serde::{Deserialize, Serialize};
 
 use super::cluster::net::Named;
+use super::keyholder::way::NoAnswer;
+use super::keyholder::words::SignReceipt;
 use super::meta::registry::look;
 use super::native::mark::Mark;
 use super::native::names::{where_lies, Place};
@@ -316,7 +317,8 @@ fn health_after(first: &Look, second: &Look) -> ObjectHealth {
 // ---- the signature ----
 
 /// The keys with which this server signs its receipts: the ones that the map names for it (`Server.link`). It signs a
-/// [`ReceiptText`] and nothing else, so whoever reaches it cannot have it sign the proof of a connection.
+/// [`ReceiptText`] and nothing else, so whoever reaches it cannot have it sign the proof of a connection. The program that keeps
+/// the keys of this server has it (`keyholder::keeper`), and the store asks there.
 pub struct ReceiptKey(DocumentKey);
 
 /// Why there is no receipt.
@@ -326,8 +328,10 @@ pub enum NoReceipt {
     Key(#[from] KeyFault),
     #[error("a receipt cannot be written: {0}")]
     Written(String),
-    #[error("signing a receipt broke off: {0}")]
-    BrokeOff(String),
+    #[error("{0}")]
+    NoAnswer(#[from] NoAnswer),
+    #[error("whoever has the keys of this server does not sign: {0}")]
+    Refused(String),
 }
 
 impl ReceiptKey {
@@ -543,11 +547,8 @@ async fn receipt(
         map,
         time: LeaderTime::from_secs(u64::try_from(crate::util::now()).unwrap_or(0)),
     };
-    let key = Arc::clone(node.net.receipts());
-    // a signature with ML-DSA-87 is too long for a thread that serves connections
-    let signed = tokio::task::spawn_blocking(move || key.sign(text)).await;
-    let signed = signed.map_err(|broken| NoReceipt::BrokeOff(broken.to_string()))??;
-    let written = signed.encode();
+    let signed = node.keyholder.asked(SignReceipt { text }).await?;
+    let written = signed.map_err(NoReceipt::Refused)?.0.encode();
     written
         .map(Some)
         .map_err(|why| NoReceipt::Written(why.to_string()))

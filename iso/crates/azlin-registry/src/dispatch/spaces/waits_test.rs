@@ -79,7 +79,7 @@ fn an_order_that_waited_counts_when_its_time_has_come() {
         kind: WrapKind::SpaceKey,
         recipient: bed.key_of(&person(CAROL)).expect("her key"),
     };
-    let who = missing(&bed.reg, &bed.list(), &keys, None, 10);
+    let who = missing(&bed.reg, &bed.list(), &keys, None, None, 10);
     assert_eq!(who, Ok((vec![hers], Rest::End)));
 
     // It ended once. The next round has nothing to do, and a server without a memory reads the same list.

@@ -2,8 +2,11 @@
 //!
 //! The door reads what strangers send, so it is the first program that somebody takes over. What comes from it is read here like the words
 //! of a stranger: each question once more from its bytes, each body measured once more, and there are only so many connections and
-//! questions at the same time ([`Most`]). What such a door can do is ask in the name of a client that is connected at this moment. It gets no
-//! key, no file, and no question that a client could not ask.
+//! questions at the same time ([`Most`]). It gets no key, no file, and no question that a client could not ask.
+//!
+//! What such a door can do is ask in the name of each client that has said `hello` through it since it was taken over. It does not have to let
+//! go of the exporter with which that client proved himself, so it can go on after he has left: until his credential ends, at most 12 hours
+//! later, or is revoked.
 //!
 //! The other half stands in `door/far.rs`, and the words between them in `door/words.rs`.
 

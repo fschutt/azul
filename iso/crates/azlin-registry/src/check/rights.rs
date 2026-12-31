@@ -34,7 +34,8 @@
 //!
 //! What the state of the account allows is another question ([`takes`](super::takes)): an unpaid
 //! account changes nobody's right. In a closed one only its owners and admins have rights: they read its
-//! team log, and sign that the account is deleted or that it stays.
+//! team log and who is in the account, they sign that the account is deleted, and they stop an order that
+//! waits, for example this deletion.
 
 pub mod shares;
 

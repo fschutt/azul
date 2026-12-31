@@ -867,7 +867,8 @@ fn a_deletion_that_waits_is_stopped() {
 }
 
 /// Nobody has paid for years, and the operator has marked the account as archived. Alice deletes it, and a week later she thinks better of
-/// it. The mark stays through both, and the account takes nothing else: no group, and also no new phone.
+/// it. The mark stays through both, and the account takes nothing else: no group, and also no new phone. Next month a thief deletes it with
+/// her laptop. Her paper is enough for the stop.
 #[test]
 fn an_archived_account_takes_its_deletion_and_the_stop_of_it() {
     let mut bed = Bed::open();
@@ -903,12 +904,32 @@ fn an_archived_account_takes_its_deletion_and_the_stop_of_it() {
 
     let later = now + 7 * A_DAY;
     takes_nothing_else(&mut bed, later);
-    let entry = Place { seq, hash };
+    let entry = Place {
+        seq,
+        hash,
+        restores: RestoreEpoch::ZERO,
+    };
     let stop = says(ALICES_LAPTOP, Op::Stop { entry });
     let stop = bed.change(vec![stop], Vec::new(), later);
     bed.must(AddsAs::Member, stop, later);
     assert_eq!(is(&bed), Some((AccountState::Archived, mark)));
     assert_eq!(settles(&mut bed, now + 15 * A_DAY), 0);
+
+    let next_month = now + 30 * A_DAY;
+    let deletes = bed.change(vec![alice_says(Op::AccountDelete)], Vec::new(), next_month);
+    bed.must(AddsAs::Member, deletes, next_month);
+    assert_eq!(is(&bed), Some((AccountState::Deleting, mark)));
+    let (seq, hash) = bed.end.expect("a log with an entry");
+    let entry = Place {
+        seq,
+        hash,
+        restores: RestoreEpoch::ZERO,
+    };
+    let stop = says(ALICES_PAPER, Op::Stop { entry });
+    let stop = bed.change(vec![stop], Vec::new(), next_month + 60);
+    bed.must(AddsAs::Recovering, stop, next_month + 60);
+    assert_eq!(is(&bed), Some((AccountState::Archived, mark)));
+    assert_eq!(settles(&mut bed, next_month + 15 * A_DAY), 0);
 }
 
 /// Alice makes Bob an admin and Carol a manager of the photos on the same afternoon, both without a passkey. The next day one run lets both count.

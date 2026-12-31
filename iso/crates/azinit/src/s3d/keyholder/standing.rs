@@ -1,8 +1,8 @@
 //! What a server asks when somebody shows it a credential: which identity keys count now, and whether the key that signed the credential
 //! is the one that the group uses.
 //!
-//! Every server asks this, not only the one that leads the group and not only a voter. The numbers that it goes by are its own ones, in the
-//! file beside its database ([`super::pins`]).
+//! Every server asks this, not only the one that leads the group and not only a voter. The numbers that it goes by are its own ones, on the disk
+//! of the keeper ([`super::pins`]).
 //!
 //! An example of why the second question is asked: server 4 was taken out of the cluster and has kept the identity key of the group, which
 //! it held as a voter. With it, it can vouch for a credential key of its own, and that chain of signatures is right. The registry knows
@@ -13,7 +13,7 @@ use azlin_registry::check::{identity_keys_now, SignedWith};
 use azlin_registry::dispatch::map::identity_keys;
 use azlin_registry::keys::{credential_key_standing, KeyStanding};
 
-use super::here::{Keys, NoStep};
+use super::{Keys, NoStep};
 use crate::s3d::map::MapState;
 
 impl Keys {

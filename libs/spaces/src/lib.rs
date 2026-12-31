@@ -222,7 +222,7 @@ pub use writers::{Due, DueReason, Writers};
 /// as a parameter of the process).
 ///
 /// Seam: the mutant hold of lane W1-S16b, S47a (the escalation lane attacks the same rules).
-pub const MUTANT_IDS: [&str; 94] = [
+pub const MUTANT_IDS: [&str; 95] = [
     "spaces_access_archived_writable",
     "spaces_access_external_ignores_account",
     "spaces_access_groups_ignored",
@@ -277,6 +277,7 @@ pub const MUTANT_IDS: [&str; 94] = [
     "spaces_override_for_external",
     "spaces_override_not_orphaned",
     "spaces_override_quorum_skipped",
+    "spaces_override_stopped_by_a_guest",
     "spaces_person_never_asked",
     "spaces_place_hash_unchecked",
     "spaces_quorum_of_people_who_are_not_there",

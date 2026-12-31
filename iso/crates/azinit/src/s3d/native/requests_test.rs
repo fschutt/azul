@@ -41,7 +41,7 @@ const LETTERS: RequestId = RequestId::from_bytes([0x22; 16]);
 const SAFE: Pieces = Pieces::Home {
     may_lose: MayLose::OneServer,
 };
-/// The answer about a file that a device has taken out. Nothing of it is here, so no server could lose it.
+/// What a sender with nothing but the address hears about a file that came before, whether it lies there or a device has taken it out.
 const NOTHING_TO_LOSE: Pieces = Pieces::Home {
     may_lose: MayLose::NoServer,
 };
@@ -277,7 +277,8 @@ fn heard(got: &Got) -> (Dropped, usize) {
         | Dropped::TooManyFiles
         | Dropped::TooManyBytes
         | Dropped::OtherSender
-        | Dropped::NoFirst => {
+        | Dropped::NoFirst
+        | Dropped::TakenOut => {
             assert!(got.body.is_empty());
             0
         }
@@ -395,8 +396,9 @@ async fn a_file_that_came_before_is_not_written_again() {
     let row = office.lies_there(METERS, 1, &file);
     let entries = office.bed.desk.entries();
 
-    let got = office.stranger_sends(1, &file).await;
-    assert_eq!(heard(&got), (Dropped::Already { pieces: SAFE }, 0));
+    let before = office.stranger_sends(1, &file).await;
+    let pieces = NOTHING_TO_LOSE;
+    assert_eq!(heard(&before), (Dropped::Already { pieces }, 0));
 
     let (account, sent) = (office.company.account(), row.what.sent);
     office.seed(&[Change::DropShareRow {
@@ -405,9 +407,16 @@ async fn a_file_that_came_before_is_not_written_again() {
         drop: sent.drop,
     }]);
     office.share(ShareFact::Gone(Gone { row, at: at(NOW) }));
-    let got = office.stranger_sends(1, &file).await;
-    let pieces = NOTHING_TO_LOSE;
-    assert_eq!(heard(&got), (Dropped::Already { pieces }, 0));
+    // RED when the tenant can see on which day the landlord has read his file
+    let after = office.stranger_sends(1, &file).await;
+    assert_eq!((heard(&after), &after.body), (heard(&before), &before.body));
+
+    // A sender with a grant for this request hears what happened. Without that he would wait for receipts that never come.
+    let role = GrantRole::Uploader { request: METERS };
+    office.lets_in(PHOTOS, role);
+    let ask = meter(1, &file);
+    let got = office.bed.ask(&office.program, ask, &file).await;
+    assert_eq!(heard(&got), (Dropped::TakenOut, 0));
 
     // another picture under the same number is no second try
     let got = office.stranger_sends(1, &sealed(5_000)).await;
@@ -419,8 +428,9 @@ async fn a_file_that_came_before_is_not_written_again() {
 #[tokio::test]
 async fn what_the_leader_does_not_take_leaves_no_bytes() {
     let office = Office::new().await;
+    let pieces = NOTHING_TO_LOSE;
     for (why, outcome) in [
-        (NotTaken::ThereAlready, Dropped::Already { pieces: SAFE }),
+        (NotTaken::ThereAlready, Dropped::Already { pieces }),
         (NotTaken::TooManyFiles, Dropped::TooManyFiles),
         (NotTaken::Over, Dropped::Over),
     ] {

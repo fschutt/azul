@@ -42,12 +42,23 @@ pub(crate) enum Counts {
     From(Option<u64>),
 }
 
+/// What happens with the account that this device is in when the storage says that it is closed. A server has no proof for that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IfClosed {
+    /// The page asks the person.
+    Ask,
+    /// She wants it gone from this device: its keys are deleted.
+    Remove,
+}
+
 /// Why there is no code for this device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(not(feature = "encryption"), allow(dead_code, reason = "a build without the encryption is in no account"))]
 pub(crate) enum NotBegun {
     /// The device that is here still counts, and so many of its files have not reached the servers.
     StillSends(usize),
+    /// The storage says that the account of this device is closed ([`IfClosed::Ask`]).
+    Closed,
     Other(String),
 }
 
@@ -70,6 +81,8 @@ enum Way {
     /// The code is on the page.
     Shown(Arc<Coming>),
     In(Counts),
+    /// The account that this device is in is closed, and the page asks whether it shall go.
+    Closed,
 }
 
 /// The page's state.
@@ -103,15 +116,20 @@ impl Page {
     fn counts(&self, account_id: &str) -> Option<Counts> {
         match self.way {
             Way::In(counts) if self.account_id == account_id => Some(counts),
-            Way::In(_) | Way::Shown(_) | Way::Out => None,
+            Way::In(_) | Way::Shown(_) | Way::Out | Way::Closed => None,
         }
+    }
+
+    /// Whether the page asks about the closed account of this mail account's device.
+    fn asks_about_closed(&self, account_id: &str) -> bool {
+        matches!(self.way, Way::Closed) && self.account_id == account_id
     }
 
     /// The code that is on the page now, when it is this account's.
     fn coming(&self, account_id: &str) -> Option<&Arc<Coming>> {
         match &self.way {
             Way::Shown(coming) if self.account_id == account_id => Some(coming),
-            Way::Shown(_) | Way::Out | Way::In(_) => None,
+            Way::Shown(_) | Way::Out | Way::In(_) | Way::Closed => None,
         }
     }
 
@@ -131,6 +149,7 @@ impl Page {
         self.way = match begun {
             Ok(Begun::In(counts)) => Way::In(counts),
             Ok(Begun::Shown(coming)) => Way::Shown(coming),
+            Err(NotBegun::Closed) => Way::Closed,
             Err(NotBegun::StillSends(files)) => return Err(t_args("azmail-space-still-sends", &[("count", Arg::from(files))])),
             Err(NotBegun::Other(why)) => return Err(t_args("azmail-space-not-connected", &[("why", Arg::from(why))])),
         };
@@ -159,6 +178,8 @@ impl Page {
 enum Does {
     /// A code, the first one or a new one.
     Connect,
+    /// The closed account goes from this device, and then there is a code.
+    Remove,
     CopyCode,
     Continue,
 }
@@ -245,6 +266,11 @@ pub(crate) fn fields(editor: &AccountEditor, app: &RefAny) -> Dom {
                 .with_id(ids::SPACE_LINE),
             row(vec![button(app, "azmail-space-continue", ButtonType::Primary, Does::Continue, page.busy).with_id(ids::SPACE_CONTINUE)]),
         ]);
+    } else if page.asks_about_closed(&id) {
+        lines.extend([
+            note("azmail-space-closed"),
+            row(vec![button(app, "azmail-space-remove", ButtonType::Danger, Does::Remove, page.busy).with_id(ids::SPACE_REMOVE)]),
+        ]);
     } else {
         let key = match page.counts(&id) {
             Some(counts) => {
@@ -320,7 +346,8 @@ fn job_of(s: &mut MailApp, does: Does) -> Option<IoJob> {
     }
     let job = match does {
         Does::CopyCode => return None,
-        Does::Connect => {
+        Does::Remove if !editor.space.asks_about_closed(&id) => return None,
+        Does::Connect | Does::Remove => {
             // The keys of this device go into the keychain.
             s.keyrings.gate().open("join an account");
             editor.space.account_id.clone_from(&id);
@@ -328,6 +355,7 @@ fn job_of(s: &mut MailApp, does: Does) -> Option<IoJob> {
                 mailboxes: s.mailboxes.clone(),
                 place: Place::of(&s.root, &id, s.keyrings.user()),
                 account_id: id,
+                if_closed: if does == Does::Remove { IfClosed::Remove } else { IfClosed::Ask },
             }
         }
         Does::Continue => IoJob::SpaceHears {
