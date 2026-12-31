@@ -23,12 +23,12 @@ use azlin_seams::{
     AccountKind, ByteCount, ChainSeq, Hash48, MemberKind, RestoreEpoch, SetVerifier,
 };
 use azlin_teamlog::{
-    account_number, canonical_of, entry_bytes, entry_hash, invite_hash, AccountRandom,
+    account_number, canonical_of, entry_bytes, entry_hash, invite_hash, names_hash, AccountRandom,
     CarriedOrder, DecodedEntry, InviteSecret, NextMemberKeys, Op, OpName, PasskeyParty, PublicKeys,
     Role, Signer, TeamState, WayKeys, Which, Wipe, TEAM_LOG_DOMAIN,
 };
 use azlin_wire::ids::Voucher;
-use azlin_wire::values::{Envelope, List, Setting, Signatures, TeamEntryBytes};
+use azlin_wire::values::{Envelope, List, SealedNames, Setting, Signatures, TeamEntryBytes};
 use azlin_wire::verbs::{
     CalledDamaged, KeyOf, KeysOf, MissingWrap, SpaceKeyGet, TeamChange, TeamEntry, WrapAdded,
     WrapKind, WrappedKey,
@@ -151,6 +151,8 @@ pub struct Says {
     pub along: Vec<u8>,
     pub finger: Finger,
     pub op: Op,
+    /// The sealed name that goes along, for an order that gives somebody a name.
+    pub called: Option<Vec<u8>>,
 }
 
 pub fn says(by: u8, op: Op) -> Says {
@@ -159,6 +161,7 @@ pub fn says(by: u8, op: Op) -> Says {
         along: Vec::new(),
         finger: Finger::Nobodys,
         op,
+        called: None,
     }
 }
 
@@ -771,7 +774,10 @@ impl Bed {
             signatures: self.signs(said.by, inside.as_bytes()),
         };
         let all = signed.cosigners.as_slice().iter().cloned().chain([first]);
-        let new = says(by, Op::OrderCarry { order: inside });
+        let new = Says {
+            called: said.called.clone(),
+            ..says(by, Op::OrderCarry { order: inside })
+        };
         let (entry, _, _) = self.entry(self.end, self.account, &new, now);
         let entry = TeamEntry {
             cosigners: List::new(all.collect()).expect("a few signers"),
@@ -847,7 +853,7 @@ impl Bed {
             epoch: self.restores,
             signer: self.signs_as(says.by),
             op: says.op.clone(),
-            names: None,
+            names: says.called.as_deref().map(names_hash),
         });
         let bytes = bytes.expect("a short entry");
         let along = says.along.iter().map(|by| Cosigner {
@@ -864,7 +870,10 @@ impl Bed {
             cosigners: List::new(along.collect()).expect("a few signers"),
             signatures: Signatures::new(signatures).expect("one set of signatures"),
             passkeys: List::new(passkeys).expect("one passkey at most"),
-            names: Setting::Unset,
+            names: match &says.called {
+                Some(name) => Setting::Is(SealedNames::new(name.clone()).expect("a short name")),
+                None => Setting::Unset,
+            },
             entry: TeamEntryBytes::new(bytes.clone()).expect("a short entry"),
         };
         (entry, seq, hash)
