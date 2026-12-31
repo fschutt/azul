@@ -847,7 +847,10 @@ pub(crate) fn what_ends(op: &Op, me: &Me) -> Option<Ended> {
         | Op::App { .. }
         | Op::PasskeysSet { .. }
         | Op::RecoverySet { .. }
-        | Op::Stop { .. } => None,
+        | Op::Stop { .. }
+        // Whoever puts an order in is not the one who gave it, and only one of the two is checked so far. The device stays
+        // closed then and keeps everything.
+        | Op::OrderCarry { .. } => None,
     }
 }
 

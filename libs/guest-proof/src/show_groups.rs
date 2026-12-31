@@ -293,6 +293,7 @@ fn groups_in(op: &Op) -> Vec<GroupId> {
         | Op::GroupRole { group, .. } => vec![*group],
         Op::GroupMove { group, new_parent } => vec![*group, *new_parent],
         Op::MemberInvite { groups, .. } => groups.iter().copied().collect(),
+        Op::OrderCarry { order } => groups_in(&order.says().op),
         Op::Genesis { .. }
         | Op::DeviceAdd { .. }
         | Op::DeviceRemove { .. }
