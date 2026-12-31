@@ -77,6 +77,46 @@ fn a_new_key_names_no_entry_from_before_the_memory() {
     bed.does(ALICE, rekey(2, newest), keys);
 }
 
+/// Dora of another company writes entry 3. She stays, so a key that was made before that is taken: every device takes her entry with it as well. When she is
+/// out, the next key names her entry, and the one that does not is refused. It is the same whether Alice takes her out of the space or her company lets her
+/// go, and nobody writes into the list of the space for the second.
+#[test]
+fn a_new_key_goes_by_the_log_of_the_company_of_a_guest() {
+    for by_her_company in [false, true] {
+        let mut theirs = doras();
+        let mut bed = with_dora(&theirs);
+        bed.a_guest_moves_the_head(&theirs, DORA, 3);
+        let keys = bed.keys_of(2);
+        bed.does(ALICE, rekey(2, UpTo::Nothing), keys);
+
+        if by_her_company {
+            theirs.takes_out(DORA);
+            bed.reads(&theirs, &[FRED]);
+        } else {
+            bed.does(ALICE, revoke(guest(&theirs, DORA)), Vec::new());
+        }
+        let keys = bed.keys_of(3);
+        let refused = bed.is_refused(ALICE, rekey(3, UpTo::Nothing), keys.clone());
+        let old_files = Refused::NamesOldFiles(no_head());
+        assert_eq!(refused, old_files, "her company: {by_her_company}");
+        bed.does(ALICE, rekey(3, UpTo::Entry(point(3))), keys);
+    }
+}
+
+/// The account of a guest is not here any more. Nobody can say whether he may still write, and the space gets its new key all the same: it names his entry.
+#[test]
+fn a_guest_whose_account_is_gone_does_not_stop_the_next_key() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    bed.moves_the_head(ALICE, 1);
+    bed.a_guest_moves_the_head(&doras(), DORA, 2);
+    let keys = bed.keys_of(2);
+    for after in [UpTo::Nothing, UpTo::Entry(point(1))] {
+        let refused = bed.is_refused(ALICE, rekey(2, after), keys.clone());
+        assert_eq!(refused, Refused::NamesOldFiles(no_head()), "{after:?}");
+    }
+    bed.does(ALICE, rekey(2, UpTo::Entry(point(2))), keys);
+}
+
 /// A laptop has slept over the new key. Its next entry would be sealed with a key that somebody still has who is out.
 #[test]
 fn a_head_with_an_old_key_hears_of_the_new_one() {

@@ -1122,15 +1122,36 @@ impl Bed {
         let suite = new_key_suite();
         let (_, length) = bundle_lens(suite).expect("the suite for new keys");
         let signer = SignerPublic::new(suite, &vec![by; length]).expect("the right length");
-        let moved = Moved {
-            entry: point(number),
-            author: Author {
+        self.head_goes_to(
+            number,
+            Author {
                 home: Home::Here,
                 member: member(by),
                 device: device(by),
                 signer: signer.id(),
             },
-        };
+        );
+    }
+
+    /// The laptop of a guest moved it. He had read the log of his company up to now.
+    pub fn a_guest_moves_the_head(&mut self, of: &Company, by: u8, number: u64) {
+        self.head_goes_to(
+            number,
+            Author {
+                home: Home::Elsewhere {
+                    account: of.account(),
+                    log: of.place().seq,
+                },
+                member: member(by),
+                device: device(by),
+                signer: of.signer(&device(by)).id(),
+            },
+        );
+    }
+
+    fn head_goes_to(&mut self, number: u64, author: Author) {
+        let entry = point(number);
+        let moved = Moved { entry, author };
         let changes = super::heads::moved(&self.reg, account(), SPACE, moved);
         self.commits(&changes.expect("a registry that answers"));
     }

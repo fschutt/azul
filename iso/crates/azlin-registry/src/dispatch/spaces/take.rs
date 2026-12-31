@@ -161,7 +161,7 @@ pub(super) fn take(
     let who = people.signer_facts(signer);
     let who = who.ok_or(SpaceRefusal::SignerUnknown).map_err(refused)?;
     let admitted = admit(&list, &proposal, &who, &people, now).map_err(refused)?;
-    heads::names_enough(view, &list, &team, &signed.text, now)?;
+    heads::names_enough(view, &list, &team, people.others(), &signed.text, now)?;
 
     let judged = admitted.judged();
     if judged.counts_from > now {

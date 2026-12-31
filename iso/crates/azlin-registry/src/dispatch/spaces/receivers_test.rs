@@ -361,6 +361,8 @@ fn a_guest_who_left_his_company_is_not_let_in() {
 fn a_company_that_cannot_be_read_is_no_answer() {
     let theirs = doras();
     let mut bed = with_dora(&theirs);
+    // She has written, so the check of the newest entry reads her log as well.
+    bed.a_guest_moves_the_head(&theirs, DORA, 1);
     // Nothing is in the memory of this server, so it reads both logs from the rows.
     bed.teams = Box::leak(Box::new(crate::dispatch::team_log::RecentTeams::new(1)));
     let op = rekey(2, UpTo::Nothing);
