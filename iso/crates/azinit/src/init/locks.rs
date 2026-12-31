@@ -327,6 +327,9 @@ pub fn begin_with<S: Locked>(
     settings: S,
     wanted: u32,
 ) -> anyhow::Result<Started<S>> {
+    // what the program writes is for its user. The rights of the root of a data disk let the others pass, and an object with the usual rights
+    // could then be read by each of them that knows its name
+    rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
     let reach = settings
         .reach()
         .map_err(|why| Fault::config(format!("the settings of {}: {why}", S::ROLE)))?;

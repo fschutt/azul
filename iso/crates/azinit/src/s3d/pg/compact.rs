@@ -34,12 +34,10 @@ use azlin_proto::placement::map::DcId;
 use azlin_proto::placement::{ClusterMap, DiskId, Placer, ServerId};
 use azlin_proto::shard::ShardKey;
 use azlin_proto::units::{NodeClock, Secs, UnixSecs};
-use http::StatusCode;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use super::overlay::MAINTENANCE_SECS;
-use super::{my_server, PgEngine, PgHost};
+use super::{PgEngine, PgHost};
 use crate::s3d::map::MayDelete;
 use crate::s3d::store::faults::Faults;
 use crate::s3d::store::shard::index::{Index, IndexConfig, Moved, VolumeRow};
@@ -1549,82 +1547,11 @@ impl JobFile {
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct CompactBody {
-    disk: DiskId,
-    action: String,
-}
-
-/// `POST /admin/pg/compact`: start or abort the compaction of a disk.
-pub async fn admin(node: &Arc<Node>, body: &[u8]) -> (StatusCode, String) {
-    let refuse = |status: StatusCode, why: String| (status, json!({ "error": why }).to_string());
-    let b: CompactBody = match azlin_proto::admin_doc::parse_object(body) {
-        Ok(b) => b,
-        Err(e) => return refuse(StatusCode::BAD_REQUEST, e.to_string()),
-    };
-    match b.action.as_str() {
-        "abort" => {
-            let running = node.pg.abort_compaction(b.disk, "the operator asked");
-            let p = node.pg.compaction(b.disk);
-            (
-                StatusCode::OK,
-                json!({ "disk": b.disk, "aborting": running, "progress": p }).to_string(),
-            )
-        }
-        "start" | "check" => {
-            let Some(svc) = node.shards.get() else {
-                return refuse(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "this server has no shard disks yet".into(),
-                );
-            };
-            let Some(current) = node.control.map().and_then(|m| m.current()) else {
-                return refuse(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "this server has no map yet".into(),
-                );
-            };
-            let Some(me) = my_server(node) else {
-                return refuse(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "the node id is no map id".into(),
-                );
-            };
-            let (pg, store, disk) = (node.pg.clone(), svc.store.clone(), b.disk);
-            if b.action == "check" {
-                // the plan: would the node start it now, and if not, why not
-                let may =
-                    off_runtime(move || pg.may_compact(&store, &current.map, me, disk, now()));
-                return match may.await {
-                    Ok(()) => (
-                        StatusCode::OK,
-                        json!({ "disk": b.disk, "may_start": true }).to_string(),
-                    ),
-                    Err(why) => refuse(StatusCode::CONFLICT, why),
-                };
-            }
-            let started =
-                off_runtime(move || pg.start_compaction(store, &current.map, me, disk, now()));
-            match started.await {
-                Ok(p) => (
-                    StatusCode::OK,
-                    json!({ "disk": b.disk, "started": true, "progress": p }).to_string(),
-                ),
-                Err(why) => refuse(StatusCode::CONFLICT, why),
-            }
-        }
-        other => refuse(
-            StatusCode::BAD_REQUEST,
-            format!("unknown action {other:?}: start, check or abort"),
-        ),
-    }
-}
-
 /// Runs `f` on the blocking pool: [`PgEngine::may_compact`] places every group of the map
 /// (`Placer::all`), CPU work of up to seconds that on a runtime worker would hold up `/health`,
 /// S3 requests and the cluster RPCs it serves (n33, the class of e730c06a). A panic stays the
 /// caller's.
-async fn off_runtime<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+pub(super) async fn off_runtime<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     match tokio::task::spawn_blocking(f).await {
         Ok(v) => v,
         Err(e) => std::panic::resume_unwind(e.into_panic()),

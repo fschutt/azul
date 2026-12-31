@@ -24,6 +24,9 @@
     "error": "already_issued"
   },
   {
+    "error": "nobody_fetched"
+  },
+  {
     "error": "not_due",
     "schedule": {
       "months": 3,

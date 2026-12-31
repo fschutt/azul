@@ -638,8 +638,8 @@ fn raise_due(state: &mut SpaceState, raised: Raised, out: &mut SpaceEffects) {
 
 /// An entry at the moment from which it counts.
 pub(crate) struct Counted {
-    /// Its number.
-    pub(crate) seq: ChainSeq,
+    /// Its place in the member list.
+    pub(crate) place: Place,
     /// The newest entry of the list at that moment: this one, when it did not have to wait. The access of a new
     /// reader begins here.
     pub(crate) since: ChainSeq,
@@ -733,8 +733,13 @@ fn append(state: &mut SpaceState, record: EntryRecord, counts_from: Stamp) -> Sp
     let (Some(plan), Some(next)) = (plan(state, &record.op), record.seq.next()) else {
         return SpaceEffects::not_applied();
     };
-    let counted = Counted {
+    let place = Place {
         seq: record.seq,
+        hash: record.hash,
+        restores: record.epoch,
+    };
+    let counted = Counted {
+        place,
         since: record.seq,
         next,
         at: record.at,
@@ -744,11 +749,7 @@ fn append(state: &mut SpaceState, record: EntryRecord, counts_from: Stamp) -> Sp
         keys: KeysCome::at_once(record.authority),
     };
     let waiting = Waiting {
-        place: Place {
-            seq: record.seq,
-            hash: record.hash,
-            restores: record.epoch,
-        },
+        place,
         by: record.actor,
         asked_at: record.at,
         counts_from,
@@ -766,11 +767,11 @@ fn append(state: &mut SpaceState, record: EntryRecord, counts_from: Stamp) -> Sp
         op: op.name(),
     });
     if waiting.counts_from > waiting.asked_at {
-        state.waiting.insert(counted.seq, waiting);
+        state.waiting.insert(counted.place.seq, waiting);
         out.rows.push(SpaceDelta::Waiting(waiting));
     } else {
         perform(state, plan, &counted, &mut out);
-        waits::overtake(state, &op, counted.seq, &mut out);
+        waits::overtake(state, &op, counted.place.seq, &mut out);
     }
     // The chain head moved with every entry: the `reg_space` row comes first.
     if let Some(row) = state.row() {
@@ -782,7 +783,7 @@ fn append(state: &mut SpaceState, record: EntryRecord, counts_from: Stamp) -> Sp
 /// Carries out the order of an entry that counts now.
 pub(crate) fn perform(state: &mut SpaceState, plan: Plan, entry: &Counted, out: &mut SpaceEffects) {
     let Counted {
-        seq,
+        place,
         since,
         next: after,
         at: now,
@@ -791,6 +792,7 @@ pub(crate) fn perform(state: &mut SpaceState, plan: Plan, entry: &Counted, out: 
         team,
         keys,
     } = *entry;
+    let seq = place.seq;
     match plan {
         Plan::Create {
             kind,
@@ -970,8 +972,8 @@ pub(crate) fn perform(state: &mut SpaceState, plan: Plan, entry: &Counted, out: 
             state.key_changes.push(KeyChange {
                 epoch: next,
                 at: Position {
-                    space_chain: seq,
-                    team_log: team.seq,
+                    space_chain: place,
+                    team_log: team,
                 },
                 after: named,
             });

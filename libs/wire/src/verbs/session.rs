@@ -2,7 +2,7 @@
 
 use azlin_chain::{TimeAnswer, TimeQuestion};
 use azlin_contract::native::{LimitId, LimitValue, Right, Verb};
-use azlin_regbase::{ClientVersion, Features, LeaderTime, LogIndex, SmallText};
+use azlin_regbase::{AccountId, ClientVersion, Features, LeaderTime, LogIndex, SmallText};
 use azlin_seams::RestoreEpoch;
 
 use crate::{
@@ -402,7 +402,10 @@ header! {
     /// the record that the operator signed. Whoever opens an account in April has no space yet in which `object_get` could show it, and neither has somebody
     /// who comes back with the printed code.
     RestoreGet {
-        /// `Unset` asks for the newest one. A number is one that the device has seen, for example in the signed head of a team log.
+        /// `Unset` asks for the newest one of the whole storage. A number is one that the device has seen, for example in the signed head of a team log.
+        ///
+        /// A server can answer `Unset` with an old record, because nothing in it says that it is the newest one. So the device compares its number with the
+        /// highest one that it has seen in a signed head, and asks another server when it is lower.
         1 must number: Setting<RestoreEpoch>,
     }
 }
@@ -417,6 +420,8 @@ words! {
         1 Here,
         /// The whole storage was never set back, or not with this number. It is the same answer for a number that belongs to the restore of one space: the
         /// record of that one names the space.
+        ///
+        /// It is only the word of this server. For a number out of a signed head it is not true, and the device asks another server.
         2 NotThere,
     }
 }
@@ -430,13 +435,17 @@ header! {
 impl RestoreGet {
     /// Whether this record belongs to the question. It says nothing about the signatures and the proofs, `azlin_chain::verify_record` looks at them.
     ///
-    /// The record shows at most one row, the one of the team log of whoever asks, and none to a stranger. Whether it is the row of his own account the
-    /// device compares itself.
+    /// `asker` is the account whose credential the device showed with the question, and `None` when it showed none. The record shows at most one row: the
+    /// one of the team log of this account. A stranger gets none, and neither does an account that the copy did not have yet.
     ///
     /// # Errors
     ///
     /// The record is about one space, it has another number than the question, or it shows a row that nobody asked for.
-    pub fn check_record(&self, record: &SignedRestore) -> Result<(), Bad> {
+    pub fn check_record(
+        &self,
+        record: &SignedRestore,
+        asker: Option<AccountId>,
+    ) -> Result<(), Bad> {
         match record.of {
             RestoreOf::Storage => {}
             RestoreOf::Space { .. } => return Err(Bad::NotAllowed { field: "of" }),
@@ -450,8 +459,9 @@ impl RestoreGet {
         match record.shown.as_slice() {
             [] => Ok(()),
             [one] => match one.row {
-                Survived::TeamLog { .. } => Ok(()),
-                Survived::SpaceChain { .. }
+                Survived::TeamLog { account, .. } if Some(account) == asker => Ok(()),
+                Survived::TeamLog { .. }
+                | Survived::SpaceChain { .. }
                 | Survived::SpaceLog { .. }
                 | Survived::EmptyLog { .. } => Err(Bad::NotAllowed { field: "shown" }),
             },
@@ -464,7 +474,9 @@ impl Ask for RestoreGet {
     const VERB: Verb = Verb::RestoreGet;
     type Answer = RestoreGetAnswer;
 
-    /// Nothing in the record is secret: that there was a restore stands in every signed head.
+    /// Whoever asks learns two things. That there was a restore stands in every signed head, so the people of the storage know it already. And the record
+    /// says how many rows it has, that is how many logs the storage had on that day: about two for each space and one for each account. The number is
+    /// signed, so it cannot be left out for a stranger. The hashes in it tell him nothing.
     fn right(&self) -> Right {
         Right::Anybody
     }

@@ -3,7 +3,7 @@
 //! ```text
 //! this app asks the server for its public key                         ("Get server key", an order)
 //! the person, on a computer that is signed in to the drive:
-//!     echo SENDER=... | azdrive cloud mail-server - --out mail-copy.txt
+//!     echo SENDER=... | azdrive cloud mail-server - --out mail-copy.txt --domain example.org
 //! the person pastes the line of mail-copy.txt here
 //!     -> where the copies go: kept in the workspace, and no secret
 //!     -> a key for this server alone: it goes to the server with the last order of the run, and stays in no file here
@@ -22,6 +22,7 @@ use azlin_deliver::{
 use azul::prelude::*;
 use azul_appkit::l10n::{t, t_args, Arg};
 use azworkspace_core::{
+    dns::normalize_name,
     mail_setup::triple_of,
     server_files::{chosen_binary, ServerBinary},
     server_orders::drive::{Base64, Cluster, Drive, Key, Number, Root, SecretText, StorageText},
@@ -33,7 +34,7 @@ use crate::{
     ws_actions::{work, Effect},
     ws_drive::{act, mail_server_id, pinned_list, refused, DriveAct, DriveField, Job},
     ws_group_sheets::said,
-    ws_jobs::{Next, WsJob, WsResult},
+    ws_jobs::{mail_domain_of, Next, WsJob, WsResult},
     ws_look::{button, controls, field, muted, plain, primary, secret_field},
     ws_orders::Way,
 };
@@ -88,9 +89,11 @@ pub(crate) struct Sender {
     pub(crate) key: Base64,
 }
 
-/// What the person runs on a computer that is signed in to the drive. The key is public, and its letters mean nothing to a shell.
-pub(crate) fn command(sender: &Sender) -> String {
-    format!("echo SENDER={} | azdrive cloud mail-server - --out mail-copy.txt", sender.key.as_str())
+/// What the person runs on a computer that is signed in to the drive. The key is public, and its letters mean nothing to a shell; so do those of the
+/// domain, for `normalize_name` lets no others through. With the domain everybody's AzMail finds the server, which is at `mail.<domain>`.
+pub(crate) fn command(sender: &Sender, domain: Option<&str>) -> String {
+    let domain = domain.map(|domain| format!(" --domain {domain}")).unwrap_or_default();
+    format!("echo SENDER={} | azdrive cloud mail-server - --out mail-copy.txt{domain}", sender.key.as_str())
 }
 
 /// The key of the mail server of today, when it is known.
@@ -151,7 +154,9 @@ pub(crate) fn ask(ws: &mut Ws, out: &mut Vec<Effect>) {
 
 /// "Copy command".
 pub(crate) fn copy(ws: &mut Ws, out: &mut Vec<Effect>) {
-    if let Some(command) = sender_of(ws).map(command) {
+    let domain = mail_server_id(ws).and_then(|server| mail_domain_of(ws, &server));
+    let domain = domain.and_then(|domain| normalize_name(&domain, &ws.limits).ok());
+    if let Some(command) = sender_of(ws).map(|sender| command(sender, domain.as_deref())) {
         out.push(Effect::CopySays(command, Words::new("azworkspace-drive-command-copied")));
     }
 }

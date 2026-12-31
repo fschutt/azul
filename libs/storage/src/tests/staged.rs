@@ -206,7 +206,7 @@ fn x_ar5a_15_promote_keeps_the_object_of_a_change_that_landed_and_answered_confl
     assert!(drive
         .entry("small.txt")
         .unwrap()
-        .object
+        .object()
         .unwrap()
         .packed
         .is_some());
