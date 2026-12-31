@@ -164,7 +164,7 @@ async fn shown<S: Store, R: Shows>(
     let found = found.ok_or_else(|| Refused::NoObjects(vec![what]))?;
     let row = found.object();
     let Some(Mark { hash, .. }) = Mark::parse(&row.etag) else {
-        log::error!(target: "azlin::native", "azlin/1: an object is there that this door did not write");
+        allowed.not_ours();
         return Err(Refused::NotReadable);
     };
     let whole = row.size.get();
