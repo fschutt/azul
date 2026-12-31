@@ -32,7 +32,7 @@ use azlin_known::{Read, Why};
 use azlin_seams::{AccountId, Epoch, Hash48, RestoreEpoch, SpaceId};
 use azlin_space_log::{
     self as log, check::Next, Before, Checked, Deletions, EntryNumber, EntryRef, FilesRoot,
-    LogPoint, Members, Remembered, Unknown,
+    LogPoint, Members, ReadSoFar, Remembered, Unknown,
 };
 use azlin_sync_node::Version;
 use azlin_wire::{
@@ -93,6 +93,19 @@ pub trait History: Sync {
     /// in counts after its waiting time. So a program makes it anew for each call of the client, and
     /// does not keep one from its start.
     fn members(&self) -> &dyn Members;
+
+    /// How far this device has read the lists in which an entry names places: the member list of the space, the log of
+    /// the team, and for a guest the log of his own account. It is made anew for each call too, and out of the same
+    /// lists as [`History::members`].
+    ///
+    /// *Example.* Bob's laptop has read the log of the team up to place 41 and writes an entry, and this device has read
+    /// up to place 40. The look says [`Unsure::Entry`] with [`Unknown::NotReadYet`]. The program reads the log on and
+    /// looks again.
+    ///
+    /// It says so for ten minutes at most. Whoever names a place that nobody has read has invented it, and the client
+    /// remembers since when it has the entry. The first head of the list that was signed after that decides, so the
+    /// program goes on reading the lists as long as it hears this.
+    fn lists(&self) -> &dyn ReadSoFar;
 }
 
 /// The newest state of this device. The caller writes it down together with his files, so it is

@@ -1,5 +1,5 @@
 use azlin_content::pack::pack_name;
-use azlin_space_log::{EntryNumber, LogPoint};
+use azlin_space_log::{EntryNumber, LogPoint, Replaced};
 use azlin_seams::Hash48;
 use azul_storage::meta::{wal::EntryKind, RefUpdate};
 
@@ -84,6 +84,7 @@ fn the_version_of_a_manifest_changes_with_everything_that_the_index_has_to_read_
             hash: Hash48::from_bytes([hash; 48]),
         },
         name: EntryName::from_bytes([1; 16]),
+        replaced: Replaced::Nothing,
     };
     let mut note = Note::default();
     let mut versions = vec![

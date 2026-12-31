@@ -6,7 +6,7 @@ use azlin_seams::{AccountId, ChainSeq, Epoch, Hash48, RestoreEpoch, SpaceId, Uni
 use azlin_space_log::testkit::{Log, Person};
 use azlin_space_log::{
     named_body, Before, Body, Entries as _, EntryName, EntryRef, FilesRoot, Home, Kind, LogPoint,
-    Losses, Pack, PathHash, Position, Row, RowList, Sealed, VersionId,
+    Losses, Pack, PathHash, Position, Replaced, Row, RowList, Sealed, VersionId,
 };
 
 use crate::forms::Parts;
@@ -37,13 +37,14 @@ fn entry(at: u64, fill: u8) -> EntryRef {
             hash: hash(fill),
         },
         name: EntryName::from_bytes([fill; 16]),
+        replaced: Replaced::Head(hash(0xEE)),
     }
 }
 
 /// The number is lower than 24, so it is one byte.
 fn entry_digits(at: u8, fill: u8) -> String {
-    let (hash, name) = (many(fill, 48), many(fill, 16));
-    format!("a3 01 {at:02x} 02 5830{hash} 03 50{name}")
+    let (hash, name, replaced) = (many(fill, 48), many(fill, 16), many(0xEE, 48));
+    format!("a4 01 {at:02x} 02 5830{hash} 03 50{name} 04 82 02 5830{replaced}")
 }
 
 const fn sealed(len: u64, fill: u8) -> Sealed {
@@ -271,4 +272,11 @@ fn a_list_of_rows_has_these_bytes() {
 fn a_head_has_these_bytes() {
     let expected = format!("82 02 {}", entry_digits(7, 0xAA));
     assert_eq!(hex(&entry(7, 0xAA).to_head_value()), digits(&expected));
+    let first = EntryRef {
+        replaced: Replaced::Nothing,
+        ..entry(1, 0xAA)
+    };
+    let (hash, name) = (many(0xAA, 48), many(0xAA, 16));
+    let expected = format!("82 02 a4 01 01 02 5830{hash} 03 50{name} 04 81 01");
+    assert_eq!(hex(&first.to_head_value()), digits(&expected));
 }

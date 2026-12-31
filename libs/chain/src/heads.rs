@@ -22,6 +22,16 @@ use crate::signed::{
 };
 use crate::text;
 
+/// The hash domain of the value of a head.
+const HEAD_VALUE: &str = "azlin-sync-head-value-v1";
+
+/// The hash of the value of a head, over the bytes as the server keeps them. The device names with it the head on which
+/// it has built, and the value of a new head names the one that it replaces.
+#[must_use]
+pub fn head_value_hash(value: &[u8]) -> Hash48 {
+    hash48(HEAD_VALUE, &[value])
+}
+
 /// What stands in front of the parts of [`list_times`].
 const LIST_TIMES: &str = "azlin-list-times-v1";
 

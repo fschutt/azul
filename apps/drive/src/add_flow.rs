@@ -289,13 +289,26 @@ pub(crate) fn operators(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveStat
 /// What a button of the page "Other storage" does.
 #[cfg(feature = "encryption")]
 pub(crate) fn storage(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, event: StorageEvent) {
-    s.popups_opened += 1;
-    let serial = s.popups_opened;
+    if let StorageEvent::Pay(event) = &event {
+        crate::pay_page::keeps_country(info, app, s, event);
+    }
     let known = s.settings.storages.clone();
+    let lives_in = crate::pay_page::lives_in(s);
     let Some(d) = dialog(s) else {
         return;
     };
-    let Some(work) = d.storage.on(event, &known) else {
+    (d.storage.lives_in, d.storage.language) = (lives_in, azul_appkit::l10n::locale());
+    if let Some(work) = d.storage.on(event, &known) {
+        storage_work(info, app, s, work);
+    }
+}
+
+/// Gives `work` to a worker. From now on its answer is the one that the page waits for.
+#[cfg(feature = "encryption")]
+fn storage_work(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, work: crate::storage_page::StorageWork) {
+    s.popups_opened += 1;
+    let serial = s.popups_opened;
+    let Some(d) = dialog(s) else {
         return;
     };
     d.storage.serial = serial;
@@ -342,9 +355,17 @@ pub(crate) fn storage_done(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveS
                 s.error(why);
                 return;
             }
-            StorageDone::Picked { .. } | StorageDone::Paper(_) | StorageDone::Shown(_) | StorageDone::ShownAnew(_) => return,
+            // An order that was paid is written down, and "New account" at this storage goes on with it.
+            StorageDone::Picked { .. }
+            | StorageDone::Paper(_)
+            | StorageDone::Shown(_)
+            | StorageDone::ShownAnew(_)
+            | StorageDone::Pay(_) => return,
         },
     };
+    if let Some(work) = dialog(s).and_then(|d| d.storage.next()) {
+        storage_work(info, app, s, work);
+    }
     if let Some((fingerprint, operator)) = accepted {
         if s.settings.storages.insert(fingerprint, operator.clone()).as_deref() != Some(operator.as_str()) {
             crate::save_settings(info, app, s);

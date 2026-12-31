@@ -12,11 +12,14 @@
 //!
 //! One device is enough for all, and it does not matter which one ([`LastGood::who`]):
 //!
-//! - **At once,** when everybody sees the same fault and this device had taken the last good entry itself.
-//! - **After [`OTHERS_FIRST_SECS`],** when there may be entries in between that this device cannot see. Example: this computer stands on entry
-//!   98. Anna has written 99 and 100, and Eve the unreadable 101. This computer sees the number 101, and nobody tells it that there are 99 and
-//!   100. Anna's laptop knows. When it is online it goes back to 100 before the time is over. When it is not, this computer goes back to 98,
-//!   and Anna's laptop finds out later that its 100 was passed over ([`Refusal::OverOurs`]) and brings it back in the same way.
+//! - **At once,** when everybody sees the same fault and this device has the entry that was directly before the bad ones. Example: this
+//!   computer stands on entry 98. Anna has written 99 and 100, and Eve the unreadable 101. The head 101 says by a hash which head it has
+//!   replaced ([`EntryRef::replaced`]). The storage still has its older heads, and the one with this hash is that of entry 100
+//!   ([`Entries::replaced_by`]).
+//! - **After [`OTHERS_FIRST_SECS`],** when the storage does not have that older head any more. Then this computer knows that there was one
+//!   after 98, and not which. Anna's laptop knows. When it is online it goes back to 100 before the time is over. When it is not, this
+//!   computer goes back to 98, and Anna's laptop finds out later that its 100 was passed over ([`Refusal::OverOurs`]) and brings it back in
+//!   the same way.
 //! - **When a person says so,** when the fault can be one of the server, or of this device. Example: the storage says that it does not have
 //!   entry 101.
 //!
@@ -32,11 +35,11 @@ use azlin_regbase::LeaderTime;
 
 use crate::body::Before;
 use crate::check::{
-    check, check_named, named_body, still_counts, Ahead, Checked, Next, NotTaken, Refusal, Taken,
-    TAKEN_BY_US,
+    check, check_named, named_body, still_counts, Ahead, Checked, Contradiction, Next, NotTaken,
+    Refusal, Taken, TAKEN_BY_US,
 };
 use crate::links::LeftOut;
-use crate::names::{EntryNumber, EntryRef, LogPoint, ShownHead, UpTo};
+use crate::names::{EntryRef, LogPoint, Replaced, ShownHead, UpTo};
 use crate::part::part;
 use crate::space::{Place, Space};
 use crate::walk::{to_the_end, Entries, GoesOn, Remembered, Walk, MOST_OPENED};
@@ -59,9 +62,9 @@ pub struct LastGood {
 /// Whether good entries can lie between the last good one that a device has found and the bad ones.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InBetween {
-    /// No. This device had taken the last good one itself, and the bad ones follow it directly.
+    /// No. The lowest of the bad ones has replaced the head of the last good one, and this device has read that one.
     Nothing,
-    /// Only the bad ones say what was before them, or nobody can read them. So this device may not see all.
+    /// The lowest of the bad ones has replaced another head, and nobody could say which entry that was.
     Perhaps,
 }
 
@@ -80,7 +83,16 @@ impl LastGood {
     /// Whether the program makes the new entry by itself.
     #[must_use]
     pub fn who(&self) -> WhoDecides {
-        if !self.over.iter().all(|it| it.why.is_final()) {
+        // The head says one entry before it and its own entry another. When this device has read the one that the head says, the entry is the
+        // false one.
+        let is_clear = |why: &NotTaken| {
+            let says_another = matches!(
+                why,
+                NotTaken::Refused(Refusal::Contradiction(Contradiction::Replaced { .. }))
+            );
+            why.is_final() || (says_another && self.in_between == InBetween::Nothing)
+        };
+        if !self.over.iter().all(|it| is_clear(&it.why)) {
             return WhoDecides::Person;
         }
         match self.in_between {
@@ -94,7 +106,8 @@ impl Next {
     /// What an entry says that sets the files back over the head, whatever the head points to; `None` after the largest number.
     ///
     /// It names the entry of the head under the number of the head. An entry that says another number for itself is one of those that
-    /// everybody leaves out. There is one exception: after a restore a good head has another number than its entry.
+    /// everybody leaves out, and our own storage takes no such head. There is one exception: after a restore a good head has another number
+    /// than its entry.
     #[must_use]
     pub fn over(head: &ShownHead, space: &Space<'_>) -> Option<Next> {
         let is_the_restored = space.set_back().is_some_and(|(epoch, end)| {
@@ -120,7 +133,7 @@ const fn named_by_the_head(head: &ShownHead) -> EntryRef {
             number: head.number,
             hash: head.entry.point.hash,
         },
-        name: head.entry.name,
+        ..head.entry
     }
 }
 
@@ -179,7 +192,7 @@ enum Found {
     Good(Checked),
     /// It is bad, and it says that this one was before it.
     Below(EntryRef),
-    /// It is bad, and nobody can say what was before it.
+    /// It is bad, and it does not say what was before it.
     End,
 }
 
@@ -191,18 +204,31 @@ impl Search<'_> {
             found @ (Found::Below(_) | Found::End) => found,
         };
         loop {
-            let lowest_bad = at.number();
-            match found {
-                Found::Good(entry) => return Ok(Some(self.answer(entry, InBetween::Perhaps))),
-                Found::End => return self.go_back_to_ours(lowest_bad),
-                Found::Below(before) => at = before,
-            }
+            let lowest_bad = at;
+            at = match found {
+                // It is the one that the lowest bad one has replaced: each step down was compared with the hash.
+                Found::Good(entry) => return Ok(Some(self.answer(entry, InBetween::Nothing))),
+                Found::Below(before) => before,
+                Found::End => match self.replaced_by(&lowest_bad) {
+                    Some(before) => before,
+                    None => return self.go_back_to_ours(&lowest_bad),
+                },
+            };
             let ours = self.ours.map(|ours| ours.entry().number());
             if Some(at.number()) <= ours || self.opened > MOST_OPENED {
-                return self.go_back_to_ours(lowest_bad);
+                return self.go_back_to_ours(&lowest_bad);
             }
             found = self.look_at(&at)?;
         }
+    }
+
+    /// The entry before a bad one, when the storage still has its head.
+    fn replaced_by(&self, bad: &EntryRef) -> Option<EntryRef> {
+        let Read::Known(before) = self.entries.replaced_by(bad) else {
+            return None;
+        };
+        let is_it = bad.replaced == Replaced::Head(before.value_hash());
+        (is_it && before.number() < bad.number()).then_some(before)
     }
 
     /// The entry of the head. Here the storage says the number and the restore epoch too, so the two are compared.
@@ -271,7 +297,7 @@ impl Search<'_> {
         Ok(())
     }
 
-    /// What a bad entry says about the one before it. That is the word of its author, so the one that he names is checked like any other.
+    /// What a bad entry says about the one before it, when that is the one that its head has replaced.
     fn below(&self, opened: Read<&[u8]>, entry: &EntryRef) -> Found {
         let before = named_body(opened, self.space.id, entry).map(|body| body.before);
         match before {
@@ -332,7 +358,7 @@ impl Search<'_> {
     }
 
     /// The way has come to the last entry of this device, or ends above it.
-    fn go_back_to_ours(&mut self, lowest_bad: EntryNumber) -> Result<Option<LastGood>, NotTaken> {
+    fn go_back_to_ours(&mut self, lowest_bad: &EntryRef) -> Result<Option<LastGood>, NotTaken> {
         let Some(ours) = self.ours else {
             return Ok(None);
         };
@@ -342,9 +368,7 @@ impl Search<'_> {
         let opened = self.entries.opened(&known);
         let opened = opened.as_ref().map(Vec::as_slice);
         let entry = check_named(opened, &self.space, &known, TAKEN_BY_US)?;
-        let follows =
-            known.point == ours.entry().point && known.number().next() == Some(lowest_bad);
-        let in_between = if follows {
+        let in_between = if lowest_bad.replaced == Replaced::Head(known.value_hash()) {
             InBetween::Nothing
         } else {
             InBetween::Perhaps
