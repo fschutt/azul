@@ -60,6 +60,9 @@ pub struct Client {
     pub(crate) nodes: Nodes,
     pub(crate) chart: Chart,
     pub(crate) clock: Clock,
+    /// For each space the entries that name a place which this device has not read yet, and since when it has them. In memory only: a
+    /// program that is started again waits once more, ten minutes at most.
+    pub(crate) waits: Mutex<BTreeMap<SpaceId, Waits>>,
     /// None after the stop, so that another client can open the folder.
     folder: Mutex<Option<Arc<Folder>>>,
     pub(crate) watcher: Option<Arc<dyn Uploads>>,
@@ -70,8 +73,6 @@ pub struct Client {
     /// One look at a time for each space, so that two answers are measured in the order in which
     /// they were given. Otherwise the older of the two would look like a server that went back.
     pub(crate) heads: Turns<SpaceId>,
-    /// The entries of each space that name a place which this device has not read yet, and since when it has them.
-    pub(crate) waits: Mutex<BTreeMap<SpaceId, Waits>>,
     is_stopped: watch::Sender<bool>,
 }
 
@@ -226,12 +227,12 @@ impl Client {
             nodes,
             chart,
             clock: Clock::new(),
+            waits: Mutex::default(),
             folder: Mutex::new(Some(Arc::new(folder))),
             watcher: settings.uploads,
             slots: Semaphore::new(settings.limits.uploads as usize),
             packs: Turns::new(),
             heads: Turns::new(),
-            waits: Mutex::new(BTreeMap::new()),
             is_stopped: watch::Sender::new(false),
         })
     }

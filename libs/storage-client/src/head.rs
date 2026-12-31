@@ -94,14 +94,17 @@ pub trait History: Sync {
     /// does not keep one from its start.
     fn members(&self) -> &dyn Members;
 
-    /// How far this device has read these two lists, and the logs of the accounts of the guests. [`Who`](crate::Who) answers both
-    /// questions.
+    /// How far this device has read the lists in which an entry names places: the member list of the space, the log of
+    /// the team, and for a guest the log of his own account. It is made anew for each call too, and out of the same
+    /// lists as [`History::members`].
     ///
-    /// An entry names a place in each of them. When this device has not read so far, the look ends with
-    /// [`Unknown::NotReadYet`], and the caller reads the list and looks again. The client notes when it first had the entry. As soon as a
-    /// signed head of the list is younger than that and does not reach the place either, there never was such a place, and the look says
-    /// [`HeadStep::Refused`]. Example: Eve invents "place 9,000" of a team log that has 40 entries. Nobody waits for it longer than ten
-    /// minutes.
+    /// *Example.* Bob's laptop has read the log of the team up to place 41 and writes an entry, and this device has read
+    /// up to place 40. The look says [`Unsure::Entry`] with [`Unknown::NotReadYet`]. The program reads the log on and
+    /// looks again.
+    ///
+    /// It says so for ten minutes at most. Whoever names a place that nobody has read has invented it, and the client
+    /// remembers since when it has the entry. The first head of the list that was signed after that decides, so the
+    /// program goes on reading the lists as long as it hears this.
     fn lists(&self) -> &dyn ReadSoFar;
 }
 
