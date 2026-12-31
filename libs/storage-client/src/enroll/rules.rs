@@ -31,7 +31,7 @@ use azlin_policy::{min_client_fits, AdminQuorum, MinClientAbove, OutsideEnds, Po
 use azlin_regbase::{
     ClientVersion, CosignedBy, Cosigner, PasskeyProof, Place, SealPublic, SignerPublic,
 };
-use azlin_seams::{Entropy, Hash48, MemberId, Stamp};
+use azlin_seams::{DeviceId, Entropy, Hash48, MemberId, Stamp};
 use azlin_teamlog::{
     authority::row, canonical_of, entry_hash, note_hash, DecodedEntry, EntryCodec, EntryDecoder,
     EscrowReason, Goes, IfSent, Op, OpName, Person, PersonRule, PolicyScope, Refusal, Signer,
@@ -276,6 +276,11 @@ impl AdminOrder {
     #[must_use]
     pub fn asked_by(&self, inside: &Inside<'_>) -> Option<MemberId> {
         self.signed_first(&inside.log)
+    }
+
+    /// Whether this device has signed it first.
+    pub(super) fn begun_on(&self, device: DeviceId) -> bool {
+        self.text.signer == Signer::Device(device)
     }
 
     fn signed_first(&self, log: &TeamState) -> Option<MemberId> {

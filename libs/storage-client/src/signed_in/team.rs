@@ -182,10 +182,16 @@ impl TeamLog {
     /// entry of its own whose answer got lost, and about an order that somebody else who signed it may have sent.
     #[must_use]
     pub fn has(&self, entry: &Hash48) -> bool {
-        self.lines
-            .iter()
-            .rev()
-            .any(|line| line.entry.hash == *entry || line.entry.order_in_it().hash == *entry)
+        self.entry_with(entry).is_some()
+    }
+
+    /// The hash of the entry in which the order with this hash stands. It is the same one, unless a device has carried the order in. An order that
+    /// waits has the hash of its entry ([`Waiting::place`](azlin_teamlog::Waiting)).
+    #[must_use]
+    pub fn entry_with(&self, order: &Hash48) -> Option<Hash48> {
+        let mut lines = self.lines.iter().rev().map(|line| &line.entry);
+        let found = lines.find(|entry| entry.hash == *order || entry.order_in_it().hash == *order);
+        found.map(|entry| entry.hash)
     }
 
     /// The entries that were read, the first one first.
