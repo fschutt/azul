@@ -24,7 +24,7 @@ use super::{
     after_restore::History,
     bad::{BadList, WhyNot},
     others::Others,
-    team::{check_end, TeamLog, Walk},
+    team::{check_end, check_times, TeamLog, Walk},
     view::View,
 };
 
@@ -36,6 +36,8 @@ use super::{
 #[derive(Clone, Debug)]
 pub struct MemberList {
     state: SpaceState,
+    /// For each entry the times of all entries up to it, as a signed head names them (`azlin_chain::list_times`).
+    times: Vec<(ChainSeq, Hash48)>,
     /// The time of the newest signed head with which it was read.
     signed: Option<Stamp>,
     /// The newest signed head that this device knows, also from before it was started.
@@ -52,6 +54,7 @@ impl MemberList {
     pub fn new(space: SpaceId, team: &TeamLog) -> MemberList {
         MemberList {
             state: SpaceState::new(space, team.account()),
+            times: Vec::new(),
             signed: None,
             seen: None,
             others: Others::default(),
@@ -69,6 +72,7 @@ impl MemberList {
         others.begin(host, first_entry);
         MemberList {
             state: SpaceState::new(space, host),
+            times: Vec::new(),
             signed: None,
             seen: None,
             others,
@@ -88,6 +92,7 @@ impl MemberList {
         others.go_by(Arc::clone(&restores));
         Ok(MemberList {
             state: SpaceState::new(space, self.account()),
+            times: Vec::new(),
             signed: None,
             seen: self.seen,
             others,
@@ -251,6 +256,8 @@ impl MemberList {
             }
             JudgedBy::Proofs(own) => self.add_by_proofs(&entry, row.time, team, own, head)?,
         }
+        let times = self.state.chain().tip().times();
+        self.times.extend(times.map(|times| (at, times)));
         // The log of the own team is here, so nobody has to show anything of it.
         let guest = guest_let_in(&entry.text.op).filter(|of| of.who.account != team.account());
         if let Some(guest) = guest {
@@ -455,6 +462,20 @@ impl MemberList {
     /// See [`BadList`].
     pub fn check_end(&self, head: &Place, known: Option<&Place>) -> Result<(), BadList> {
         check_end(self, self.place(), head, known)
+    }
+
+    /// Whether the entries up to the newest one of this head have the times that it names. See [`TeamLog::check_times`].
+    /// Ask it for the head that this device has seen last, and for the one that came with the list.
+    ///
+    /// # Errors
+    ///
+    /// [`BadList::OtherTimes`], an alarm.
+    pub(super) fn check_times(&self, head: &SeenHead) -> Result<(), BadList> {
+        let up_to = |at: ChainSeq| {
+            let found = self.times.binary_search_by_key(&at, |(seq, _)| *seq).ok()?;
+            self.times.get(found).map(|(_, times)| *times)
+        };
+        check_times(self, up_to, head)
     }
 }
 

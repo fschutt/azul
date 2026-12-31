@@ -41,6 +41,7 @@ impl Init for Server {
             }
             PrivateNet::Is(is) => {
                 net.vswitch.state = VlanState::Up;
+                net.vswitch.made_from = Some(is.clone());
                 net.vswitch.vlan_id = Some(is.vlan_id);
                 net.vswitch.address = Some(is.address.clone());
                 net.vswitch.mtu = Some(is.mtu);

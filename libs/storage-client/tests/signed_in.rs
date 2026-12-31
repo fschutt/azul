@@ -7,7 +7,8 @@ mod common;
 use std::{collections::BTreeSet, ops::Range, sync::Arc, time::Instant};
 
 use azlin_chain::{
-    ChainId, Head, RestoreRow, Restores, SeenHead, SpaceHead, SpaceLog, StampedBeforeHead, TeamHead,
+    list_times, ChainId, Head, RestoreRow, Restores, SeenHead, SpaceHead, SpaceLog,
+    StampedBeforeHead, TeamHead,
 };
 use azlin_client::{
     enroll::{
@@ -22,7 +23,7 @@ use azlin_client::{
         read_space, read_team, BadList, List, MemberList, NewSpace, NoSpaceKey, NotRead, OpensWith,
         Remembered, SpaceKeys, TeamLog, Who, WhyNot,
     },
-    Client,
+    Client, Found,
 };
 use azlin_cluster_map::fixture::map_key;
 use azlin_contract::native::Verb;
@@ -711,6 +712,7 @@ fn shows_an_empty_log(storage: &Storage, times: usize, signed: Stamp) {
         account: ACCOUNT,
         place: place(3),
         state: Hash48::from_bytes([1; 48]),
+        times: Hash48::from_bytes([2; 48]),
         signed,
     });
     let answer = TeamLogGetAnswer {
@@ -752,9 +754,11 @@ async fn the_place_that_was_seen_lies_on_the_disk_and_each_reading_asks_for_it()
     first.stop().await;
 
     let again = client(&storage, &folder).await;
-    // When the servers signed that head the other device does not say. So no entry is said to be from before it.
+    // When the servers signed that head the other device does not say. So no entry is said to be from before it. The times
+    // of the entries it does not say either.
     let seen = SeenHead {
         place: of_the_space,
+        times: None,
         signed: Stamp::from_secs(0),
     };
     assert_eq!(Remembered::members(&again, SPACE).await, Ok(Some(seen)));
@@ -813,31 +817,27 @@ fn rest(shown: &Range<usize>, all: usize) -> Rest {
 
 /// The next question for the log of the team hears these entries, and a head over the whole log that was signed then.
 fn shows_the_log(storage: &Storage, anna: &Anna, shown: Range<usize>, signed: Stamp) {
-    shows_the_log_under(storage, anna, shown, signed, team_of(anna, signed));
+    shows_the_log_under(storage, anna, shown, head_of_the_log(anna, signed));
 }
 
-/// The team that the metadata group signs at this moment.
-fn team_of(anna: &Anna, signed: Stamp) -> Hash48 {
+/// What the metadata group signs about the whole log at this moment.
+fn head_of_the_log(anna: &Anna, signed: Stamp) -> TeamHead {
     let mut log = anna.log();
     log.take(&[], signed).unwrap();
-    log.at(signed).rows().unwrap().root()
+    let team = log.at(signed);
+    TeamHead {
+        account: anna.new.account(),
+        place: log.place().unwrap(),
+        state: team.rows().unwrap().root(),
+        times: team.tip().times().unwrap(),
+        signed,
+    }
 }
 
-/// The same entries under a head that names this team.
-fn shows_the_log_under(
-    storage: &Storage,
-    anna: &Anna,
-    shown: Range<usize>,
-    signed: Stamp,
-    team: Hash48,
-) {
+/// The same entries under this head.
+fn shows_the_log_under(storage: &Storage, anna: &Anna, shown: Range<usize>, head: TeamHead) {
     let mut state = storage.state();
-    let head = state.group.sign(TeamHead {
-        account: anna.new.account(),
-        place: anna.log().place().unwrap(),
-        state: team,
-        signed,
-    });
+    let head = state.group.sign(head);
     let rest = rest(&shown, anna.team.len());
     let rows = &anna.team[shown];
     let answer = TeamLogGetAnswer {
@@ -852,7 +852,22 @@ fn shows_the_log_under(
 /// The same for the member list of the space.
 fn shows_the_list(storage: &Storage, anna: &Anna, shown: Range<usize>, signed: Stamp) {
     let rest = rest(&shown, anna.space.len());
-    says_the_list(storage, anna, (shown, rest), signed);
+    says_the_list(storage, anna, (shown, rest), head_of_the_list(anna, signed));
+}
+
+/// What the metadata group signs about the whole member list at this moment.
+fn head_of_the_list(anna: &Anna, signed: Stamp) -> SpaceHead {
+    let list = anna.list();
+    SpaceHead {
+        account: anna.new.account(),
+        space: SPACE,
+        place: list.place().unwrap(),
+        times: list.state().chain().tip().times().unwrap(),
+        log: SpaceLog::Never {
+            restores: RestoreEpoch::ZERO,
+        },
+        signed,
+    }
 }
 
 /// What the server says about the end of the list is its own word, and the head over the whole list is a signed one.
@@ -860,18 +875,10 @@ fn says_the_list(
     storage: &Storage,
     anna: &Anna,
     (shown, rest): (Range<usize>, Rest),
-    signed: Stamp,
+    head: SpaceHead,
 ) {
     let mut state = storage.state();
-    let head = state.group.sign(SpaceHead {
-        account: anna.new.account(),
-        space: SPACE,
-        place: anna.list().place().unwrap(),
-        log: SpaceLog::Never {
-            restores: RestoreEpoch::ZERO,
-        },
-        signed,
-    });
+    let head = state.group.sign(head);
     let rows = &anna.space[shown];
     let answer = SpaceChainGetAnswer {
         head,
@@ -900,7 +907,8 @@ async fn an_entry_from_before_the_head_on_the_disk_is_an_alarm() {
     let before = anna.team.len();
     let first = client(&storage, &folder).await;
     shows_the_log(&storage, &anna, 0..before, at(300));
-    let seen = reads_the_log(&first, &anna).await.unwrap().place().unwrap();
+    reads_the_log(&first, &anna).await.unwrap();
+    let kept = SeenHead::from(&head_of_the_log(&anna, at(300)));
     first.stop().await;
 
     let mut honest = anna.clone();
@@ -920,10 +928,6 @@ async fn an_entry_from_before_the_head_on_the_disk_is_an_alarm() {
     let list = List::Team;
     assert_eq!(refused, NotRead::List { list, why });
     // What the phone knew still holds.
-    let kept = SeenHead {
-        place: seen,
-        signed: at(300),
-    };
     let account = anna.new.account();
     assert_eq!(Remembered::team(&again, account).await, Ok(Some(kept)));
 
@@ -935,33 +939,149 @@ async fn an_entry_from_before_the_head_on_the_disk_is_an_alarm() {
     again.stop().await;
 }
 
-/// Somebody has broken into one server and cannot sign for the group. He shows Anna's phone, which has just been started for the first time, the entry
-/// that takes the laptop out, with a time from before. The team that the group has signed says when it was.
+/// The guests of Anna's company read no entries of it and go by the team that the group signs. In this one the stolen laptop is still in. Anna's own phone has
+/// the entries, and its head is the same one.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_time_that_the_signed_team_does_not_know_is_an_alarm() {
+async fn a_head_with_another_team_than_that_of_the_entries_is_an_alarm() {
     let storage = Storage::start(1);
     let folder = Room::new("client");
-    let mut honest = Anna::new();
-    honest.takes_out_the_laptop(at(290));
-    let signed_team = team_of(&honest, at(400));
-    let mut told = honest.clone();
-    let last = told.team.last_mut().unwrap();
-    last.time = at(200);
-    let at_entry = last.seq;
+    let mut anna = Anna::new();
+    let with_the_laptop = head_of_the_log(&anna, at(400)).state;
+    anna.takes_out_the_laptop(at(290));
+    let head = TeamHead {
+        state: with_the_laptop,
+        ..head_of_the_log(&anna, at(400))
+    };
     let phone = client(&storage, &folder).await;
-    let all = 0..honest.team.len();
-    shows_the_log_under(&storage, &told, all.clone(), at(400), signed_team);
-    let refused = reads_the_log(&phone, &honest).await.unwrap_err();
+    let all = 0..anna.team.len();
+    shows_the_log_under(&storage, &anna, all.clone(), head);
+    let refused = reads_the_log(&phone, &anna).await.unwrap_err();
+    let at_entry = head.place.seq;
     let why = BadList::AnotherTeam { at: at_entry };
     assert!(why.is_alarm());
     let list = List::Team;
     assert_eq!(refused, NotRead::List { list, why });
-    let account = honest.new.account();
+    let account = anna.new.account();
     assert_eq!(Remembered::team(&phone, account).await, Ok(None));
 
-    shows_the_log(&storage, &honest, all, at(400));
-    let log = reads_the_log(&phone, &honest).await.unwrap();
+    shows_the_log(&storage, &anna, all, at(400));
+    let log = reads_the_log(&phone, &anna).await.unwrap();
+    assert_eq!(log.place(), anna.log().place());
+    phone.stop().await;
+}
+
+/// The phone took the laptop out at 290, and somebody writes 200 beside that entry. All that the laptop has written since 200 would count for nobody.
+///
+/// He has broken into one server first, and cannot sign for the group. The head that he has is the true one, so a phone that has never read the log finds
+/// the false time. Then he holds the keys of the whole group, and signs a head that fits. That one is found by a phone that has read the entry before, also
+/// when it was switched off in between.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_server_changes_no_time_of_an_entry() {
+    let storage = Storage::start(1);
+    let folder = Room::new("client");
+    let mut honest = Anna::new();
+    let laptop_out = honest.team.len();
+    honest.takes_out_the_laptop(at(290));
+    honest.orders(group(LEADS), at(350));
+    let mut told = honest.clone();
+    told.team[laptop_out].time = at(200);
+    let all = 0..honest.team.len();
+    let true_head = head_of_the_log(&honest, at(400));
+    let why = BadList::OtherTimes {
+        at: true_head.place.seq,
+    };
+    assert!(why.is_alarm());
+    let list = List::Team;
+    let refused = NotRead::List { list, why };
+    let account = honest.new.account();
+
+    let phone = client(&storage, &folder).await;
+    shows_the_log_under(&storage, &told, all.clone(), true_head);
+    let read = reads_the_log(&phone, &honest).await;
+    assert_eq!(read.map(|_| ()), Err(refused.clone()));
+    assert_eq!(Remembered::team(&phone, account).await, Ok(None));
+
+    shows_the_log(&storage, &honest, all.clone(), at(400));
+    reads_the_log(&phone, &honest).await.unwrap();
+    phone.stop().await;
+    let again = client(&storage, &folder).await;
+    shows_the_log(&storage, &told, all.clone(), at(500));
+    let read = reads_the_log(&again, &honest).await;
+    assert_eq!(read.map(|_| ()), Err(refused));
+    let kept = Remembered::team(&again, account).await;
+    assert_eq!(kept, Ok(Some(SeenHead::from(&true_head))));
+
+    // The true times count as before.
+    shows_the_log(&storage, &honest, all, at(500));
+    let log = reads_the_log(&again, &honest).await.unwrap();
     assert_eq!(log.place(), honest.log().place());
+    again.stop().await;
+}
+
+/// The same in the member list of a space. A program makes a group the manager at 290, and that waits for a day. With 200 beside it the day would be over
+/// sooner.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_server_changes_no_time_in_a_member_list() {
+    let storage = Storage::start(1);
+    let folder = Room::new("client");
+    let mut honest = Anna::new();
+    honest.orders(group(LEADS), at(70));
+    honest.laptop_makes_the_space(at(100));
+    honest.laptop_grants(LEADS, at(290));
+    let mut told = honest.clone();
+    told.space[1].time = at(200);
+    let mut team = honest.log();
+    let true_head = head_of_the_list(&honest, at(400));
+    let why = BadList::OtherTimes {
+        at: true_head.place.seq,
+    };
+    let list = List::Space(SPACE);
+    let refused = NotRead::List { list, why };
+
+    let phone = client(&storage, &folder).await;
+    let mut list = MemberList::new(SPACE, &team);
+    says_the_list(&storage, &told, (0..2, Rest::End), true_head);
+    let read = read_space(&phone, &mut list, &mut team).await;
+    assert_eq!(read, Err(refused.clone()));
+    assert!(list.place().is_none());
+    assert_eq!(Remembered::members(&phone, SPACE).await, Ok(None));
+
+    shows_the_list(&storage, &honest, 0..2, at(400));
+    read_space(&phone, &mut list, &mut team).await.unwrap();
+    phone.stop().await;
+    let again = client(&storage, &folder).await;
+    let mut list = MemberList::new(SPACE, &team);
+    shows_the_list(&storage, &told, 0..2, at(500));
+    let read = read_space(&again, &mut list, &mut team).await;
+    assert_eq!(read, Err(refused));
+    let kept = Remembered::members(&again, SPACE).await;
+    assert_eq!(kept, Ok(Some(SeenHead::from(&true_head))));
+
+    // The true times count as before.
+    shows_the_list(&storage, &honest, 0..2, at(500));
+    read_space(&again, &mut list, &mut team).await.unwrap();
+    assert_eq!(list.place(), honest.list().place());
+    again.stop().await;
+}
+
+/// The phone that lets a new one in tells it how far the log goes, and not the times. Once the new one has read the log, it knows them too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_place_that_was_told_gets_the_times_with_the_first_reading() {
+    let storage = Storage::start(1);
+    let folder = Room::new("client");
+    let anna = Anna::new();
+    let account = anna.new.account();
+    let head = head_of_the_log(&anna, at(300));
+    let note = DeviceNote {
+        team: head.place,
+        spaces: Vec::new(),
+    };
+    let phone = client(&storage, &folder).await;
+    Remembered::take_over(&phone, account, &note).await.unwrap();
+    shows_the_log_under(&storage, &anna, 0..anna.team.len(), head);
+    reads_the_log(&phone, &anna).await.unwrap();
+    let kept = Remembered::team(&phone, account).await;
+    assert_eq!(kept, Ok(Some(SeenHead::from(&head))));
     phone.stop().await;
 }
 
@@ -1115,7 +1235,8 @@ async fn a_server_that_leaves_out_an_entry_is_left_for_another_one() {
     anna.laptop_makes_the_space(at(100));
     anna.laptop_grants(LEADS, at(200));
     let phone = client(&storage, &folder).await;
-    let leaves_out = || says_the_list(&storage, &anna, (0..1, Rest::End), at(400));
+    let signed = head_of_the_list(&anna, at(400));
+    let leaves_out = || says_the_list(&storage, &anna, (0..1, Rest::End), signed);
     let mut team = anna.log();
     let mut list = MemberList::new(SPACE, &team);
     (0..3).for_each(|_| leaves_out());
@@ -1219,13 +1340,11 @@ impl AfterFriday {
     /// The next question for the log hears the entries of the copy, and a head that names the restore.
     fn shows_the_log(&self, storage: &Storage, signed: Stamp) {
         let anna = &self.in_the_copy;
-        let state = team_of(anna, signed);
+        let head = head_of_the_log(anna, signed);
         let mut node = storage.state();
         let head = node.group.sign(TeamHead {
-            account: anna.new.account(),
-            place: AfterFriday::after(anna.log().place().unwrap()),
-            state,
-            signed,
+            place: AfterFriday::after(head.place),
+            ..head
         });
         let answer = TeamLogGetAnswer {
             head,
@@ -1242,15 +1361,21 @@ impl AfterFriday {
         let anna = &self.in_the_copy;
         let rows: Vec<&SpaceRow> = anna.space.iter().chain(&self.written).collect();
         let last = rows.last().unwrap();
+        let hash = |row: &SpaceRow| entry_hash(row.entry.entry.as_bytes());
+        // A restore changes no time, so the times go on from the last entry that is still there.
+        let times = rows.iter().fold(None, |before, row| {
+            Some(list_times(before.as_ref(), row.seq, &hash(row), row.time))
+        });
         let mut node = storage.state();
         let head = node.group.sign(SpaceHead {
             account: anna.new.account(),
             space: SPACE,
             place: Place {
                 seq: last.seq,
-                hash: entry_hash(last.entry.entry.as_bytes()),
+                hash: hash(last),
                 restores: THURSDAY,
             },
+            times: times.unwrap(),
             log: SpaceLog::Never { restores: THURSDAY },
             signed,
         });
@@ -1330,4 +1455,69 @@ async fn a_restore_that_the_operator_has_not_signed_takes_nothing_back() {
     assert_eq!(read, Err(NotRead::List { list, why }));
     assert_eq!(team.place(), known);
     phone.stop().await;
+}
+
+/// Bob opens an account on Saturday. His computer has read no log yet, so it asks for the newest restore and names it. Nothing of his log was in
+/// the copy, and the record says that with no word about him. RED when his first entry names no restore, or when his computer then takes its own
+/// log for one that somebody has cut.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_restore_of_the_storage_a_new_account_is_opened_by_a_device() {
+    let storage = Storage::start(3);
+    let folder = Room::new("client");
+    AfterFriday::new().0.is_announced(&storage);
+    let computer = client(&storage, &folder).await;
+    let newest = match computer.newest_restore().await.unwrap() {
+        Found::Here(record) => record.epoch(),
+        Found::NotThere => panic!("it was announced"),
+    };
+    assert_eq!(newest, THURSDAY);
+
+    let who = called("Bob");
+    let bob = NewAccount::draw(AccountKind::Personal, &who, at(400), &mut drawn(30)).unwrap();
+    let opens = |after| {
+        let change = bob.first_change_at(at(400), after, WayForm::ForTests, &mut drawn(31));
+        let entries = change.unwrap().entries.as_slice().to_vec();
+        let rows = (0..).zip(entries).map(|(seq, entry)| TeamRow {
+            seq: ChainSeq::new(seq),
+            time: at(400),
+            entry,
+        });
+        rows.collect::<Vec<_>>()
+    };
+    // The team is the same one as without a restore: no fact about it names one.
+    let mut without = TeamLog::new(bob.account(), TrustedKeys::none());
+    without.take(&opens(RestoreEpoch::ZERO), at(500)).unwrap();
+    let state = without.at(at(500)).rows().unwrap().root();
+
+    let rows = opens(newest);
+    let last = rows.last().unwrap();
+    let place = Place {
+        seq: last.seq,
+        hash: azlin_teamlog::entry_hash(last.entry.entry.as_bytes()),
+        restores: THURSDAY,
+    };
+    for _ in 0..2 {
+        let mut node = storage.state();
+        let head = node.group.sign(TeamHead {
+            account: bob.account(),
+            place,
+            state,
+            signed: at(500),
+        });
+        let answer = TeamLogGetAnswer {
+            head,
+            rows: Rows::new(rows.len() as u64).unwrap(),
+            rest: Rest::End,
+        };
+        let body: Vec<u8> = rows.iter().flat_map(|row| frame(row).unwrap()).collect();
+        node.fate(Verb::TeamLogGet, Fate::says_with(answer, &body));
+    }
+    let mut log = TeamLog::new(bob.account(), TrustedKeys::none());
+    let read = read_team(&computer, &mut log, Reading::Member).await;
+    read.unwrap();
+    assert_eq!(log.place(), Some(place));
+    let team = log.at(at(500));
+    let device = bob.first_device().id();
+    assert!(team.device_is_active_at(&device, at(500)));
+    computer.stop().await;
 }

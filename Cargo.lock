@@ -1397,6 +1397,7 @@ dependencies = [
  "azlin-keys",
  "azlin-known",
  "azlin-linkkit",
+ "azlin-merkle",
  "azlin-mesh",
  "azlin-regbase",
  "azlin-requests",
@@ -2132,6 +2133,7 @@ dependencies = [
 name = "azlin-local-account"
 version = "0.1.0"
 dependencies = [
+ "azlin-testroom",
  "block2 0.6.2",
  "libc",
  "objc2 0.6.5",

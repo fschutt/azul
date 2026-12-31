@@ -698,6 +698,7 @@ async fn what_a_server_shows_beside_revoked_is_kept() {
         account: ACCOUNT,
         place: first_entry(),
         state: hash48("azlin-test-v1", &[b"the team"]),
+        times: hash48("azlin-test-v1", &[b"the times"]),
         signed: NOW,
     };
     let group = Arc::clone(&storage.state().group);

@@ -111,7 +111,7 @@ impl MigrationState {
 /// its bookkeeping).
 #[must_use]
 pub fn is_plaintext_key(key: &str) -> bool {
-    !key.starts_with(".azlin/") && ObjectId::from_bucket_key(key).is_none()
+    !key.starts_with(".azlin/") && ObjectId::from_bucket_key(key).is_none() && !crate::content::own::is_pack(key)
 }
 
 /// Whether `object` is a backup that a server made with `azdrive`, or the record beside one. It is

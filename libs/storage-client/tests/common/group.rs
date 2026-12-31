@@ -101,6 +101,7 @@ impl Group {
             account: ACCOUNT,
             space,
             place: first_entry(),
+            times: hash48("azlin-test-v1", &[b"the times"]),
             log,
             signed,
         })

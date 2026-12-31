@@ -407,6 +407,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     change("reports add").on(REPORT),
     change("reports decide").on(REPORT).plan(),
     change("account invite"),
+    change("account set"),
     destructive("account lock").on(ACCOUNT).plan(),
     change("account unlock").on(ACCOUNT).plan(),
     destructive("account ban").on(ACCOUNT).plan(),

@@ -418,7 +418,8 @@ pub struct TeamToSign {
 }
 
 impl TeamToSign {
-    /// The head that the metadata group signs. `state` is the root of the tree over the team (`TeamRows::root`). `None`: the log has no entry.
+    /// The head that the metadata group signs. `state` is the root of the tree over the team (`TeamRows::root`). `None`: the log has no entry, or
+    /// this state of the team does not know at which times its entries came. A head without them is not signed.
     #[must_use]
     pub fn head(&self, state: Hash48) -> Option<TeamHead> {
         let newest = self.team.head()?;

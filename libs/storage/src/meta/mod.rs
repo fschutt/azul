@@ -104,6 +104,8 @@ pub mod bucket;
 #[cfg(feature = "index-cache")]
 pub mod cache;
 pub mod certainty;
+#[cfg(feature = "encryption")]
+pub(crate) mod chunks;
 pub mod git;
 #[cfg(feature = "encryption")]
 pub mod index;
@@ -141,6 +143,8 @@ pub use leaving::{Leaves, LeavingFile};
 pub use merge::{Conflict, ConflictKind, Merged, Resolution, Resolved};
 pub use objects::{Commit, Kind, Mode, ObjectId, Objects, Signature, Tree, TreeEntry};
 pub use pack::{PackIndex, PackWriter, SealedPack};
+#[cfg(feature = "encryption")]
+pub use leaving::packs::PacksCleaned;
 #[cfg(feature = "encryption")]
 pub use reclaim::{
     go, gone_objects, Caps, Deleted, Go, GoEvidence, Hold, LiveObjects, NotYet, Proof,

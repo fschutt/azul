@@ -368,6 +368,7 @@ impl<S: Store> Inner<S> {
             Question::InboxList(ask) => requests::inbox_list(self, guest, ask).await,
             // they need the registry of the accounts, the logs of the spaces, or the shards one by one
             Question::DeviceEnrollBegin(_)
+            | Question::RestoreGet(_)
             | Question::ShardPut(_)
             | Question::ShardForward(_)
             | Question::ObjectLocate(_)

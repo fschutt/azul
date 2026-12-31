@@ -25,6 +25,7 @@ impl SpaceIndex {
             cache_root: folder.map(|folder| folder.join("index")),
             lazy: true,
             packing: true,
+            new_files: azul_storage::content::NewFiles::Chunks,
             restore,
             reclaim: ReclaimOptions::off(),
         });
