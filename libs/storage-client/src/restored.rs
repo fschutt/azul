@@ -87,18 +87,12 @@ enum Asked {
         space: SpaceId,
         number: RestoreEpoch,
     },
-    /// The one of the whole storage with this number.
-    OfStorage { number: RestoreEpoch },
-    /// The last one of the whole storage.
-    Newest,
-}
-
-/// The question for a restore of the whole storage, with the row of the own account.
-const fn own(number: Setting<RestoreEpoch>) -> RestoreGet {
-    RestoreGet {
-        number,
-        of: WhoseRow::Own,
-    }
+    /// One of the whole storage, with one row at most. Without a number it is the last one.
+    OfStorage {
+        number: Setting<RestoreEpoch>,
+        of: WhoseRow,
+        as_whom: As,
+    },
 }
 
 impl Asked {
@@ -112,14 +106,8 @@ impl Asked {
                 };
                 document.number == number && is_about_it
             }
-            Asked::OfStorage { number } => {
-                let number = Setting::Is(number);
-                let checked = own(number).check_record(document, asker);
-                checked.is_ok()
-            }
-            Asked::Newest => {
-                let number = Setting::Unset;
-                let checked = own(number).check_record(document, asker);
+            Asked::OfStorage { number, of, .. } => {
+                let checked = RestoreGet { number, of }.check_record(document, asker);
                 checked.is_ok()
             }
         }
@@ -129,20 +117,23 @@ impl Asked {
     ///
     /// A guest of a space never gets the row of a team log, because his own log has nothing to do with it. So two servers are asked for him.
     fn is_whole(self, record: &VerifiedRestore, asker: Option<AccountId>) -> bool {
-        let has_team_log = asker.is_none_or(|account| record.covers(&ChainId::team_log(account)));
+        let has_team_log = |account| record.covers(&ChainId::team_log(account));
         match self {
             Asked::InSpace { space, .. } => {
                 let has_lists = match record.of() {
                     azlin_chain::RestoreOf::Storage => {
-                        has_team_log && record.covers(&ChainId::space(space))
+                        asker.is_none_or(has_team_log) && record.covers(&ChainId::space(space))
                     }
                     azlin_chain::RestoreOf::Space { .. } => true,
                 };
                 has_lists && record.log(&space).is_some()
             }
-            Asked::OfStorage { .. } => has_team_log,
-            // Another server may know a later one.
-            Asked::Newest => false,
+            Asked::OfStorage { number, of, .. } => match (number, of) {
+                // Another server may know a later one.
+                (Setting::Unset, _) => false,
+                (Setting::Is(_), WhoseRow::Own) => asker.is_none_or(has_team_log),
+                (Setting::Is(_), WhoseRow::InSpace { account, .. }) => has_team_log(account),
+            },
         }
     }
 }
@@ -197,7 +188,44 @@ impl Client {
         &self,
         number: RestoreEpoch,
     ) -> Result<Found<VerifiedRestore>, NoNotice> {
-        self.restore_by_servers(Asked::OfStorage { number }).await
+        let as_whom = if self.pool.is_stranger() {
+            As::Stranger
+        } else {
+            As::Ourselves
+        };
+        self.restore_by_servers(Asked::OfStorage {
+            number: Setting::Is(number),
+            of: WhoseRow::Own,
+            as_whom,
+        })
+        .await
+    }
+
+    /// Asks for the same record with the row of the team log of `account`: the account that has the space, or one that has or had a guest in it.
+    ///
+    /// Example: Carol of another company is a guest in "plans", and the storage was set back to a copy. Anna's laptop finds a file that Carol's phone has
+    /// signed. Whether the key of the phone is from before the restore stands in the log of Carol's company, and this row says how far that log goes in the
+    /// copy.
+    ///
+    /// Three answers are three things. A record with the row: the log goes so far. A record without the row, or [`Found::NotThere`]: two servers have said
+    /// that there is none. An error: nobody knows it now, so the program judges nobody of that account and asks again later.
+    ///
+    /// # Errors
+    ///
+    /// Nobody can say it now, or what the servers sent does not count. [`NotDone::Refused`] when this device may not read in the space, or when the list of its
+    /// members names nobody of the account.
+    pub async fn restore_of_team_in(
+        &self,
+        space: SpaceId,
+        account: AccountId,
+        number: RestoreEpoch,
+    ) -> Result<Found<VerifiedRestore>, NoNotice> {
+        self.restore_by_servers(Asked::OfStorage {
+            number: Setting::Is(number),
+            of: WhoseRow::InSpace { space, account },
+            as_whom: As::Ourselves,
+        })
+        .await
     }
 
     /// Asks for the record of the newest restore of the whole storage, for somebody who opens an account: his first entry carries its number.
@@ -210,7 +238,12 @@ impl Client {
     ///
     /// Nobody can say it now, or what the servers sent does not count. It never means that there was no restore: ask again later.
     pub async fn newest_restore(&self) -> Result<Found<VerifiedRestore>, NoNotice> {
-        self.restore_by_servers(Asked::Newest).await
+        self.restore_by_servers(Asked::OfStorage {
+            number: Setting::Unset,
+            of: WhoseRow::Own,
+            as_whom: As::Stranger,
+        })
+        .await
     }
 
     /// Asks one server after the other, until one shows a whole record or two of them have answered. A second one that cannot be reached is no answer.
@@ -251,7 +284,7 @@ impl Client {
     /// What one of these servers says.
     async fn restore_by(&self, asked: Asked, whom: Whom) -> Result<Told, NotDone> {
         // The credential goes out with the first question of a connection, so its account is known after the answer.
-        let mut asker = None;
+        let asker;
         let (from, document) = match asked {
             Asked::InSpace { space, number } => {
                 let question = ObjectGet {
@@ -264,19 +297,17 @@ impl Client {
                 asker = Some(self.own_account()?);
                 (from, found.map(|part| part.bytes))
             }
-            Asked::OfStorage { number } if !self.pool.is_stranger() => {
-                let number = Setting::Is(number);
-                let answer = self.whole_restore(number, As::Ourselves, whom).await?;
-                asker = Some(self.own_account()?);
+            Asked::OfStorage {
+                number,
+                of,
+                as_whom,
+            } => {
+                let answer = self.whole_restore(number, of, as_whom, whom).await?;
+                asker = match as_whom {
+                    As::Ourselves => Some(self.own_account()?),
+                    As::Stranger => None,
+                };
                 answer
-            }
-            Asked::OfStorage { number } => {
-                let number = Setting::Is(number);
-                self.whole_restore(number, As::Stranger, whom).await?
-            }
-            Asked::Newest => {
-                self.whole_restore(Setting::Unset, As::Stranger, whom)
-                    .await?
             }
         };
         let told = |said| Told { from, asker, said };
@@ -314,23 +345,24 @@ impl Client {
         account.ok_or(NotDone::NoNode(NoLink::NoCredential))
     }
 
-    /// The question that names no space.
+    /// The question for a record of the whole storage.
     async fn whole_restore(
         &self,
         number: Setting<RestoreEpoch>,
+        of: WhoseRow,
         as_whom: As,
         whom: Whom,
     ) -> Result<(NodeId, Found<Vec<u8>>), NotDone> {
         let most = SignedRestore::MOST;
         let answer = match as_whom {
             As::Stranger => {
-                let sending = Sending::new(own(number), Bytes::new());
+                let sending = Sending::new(RestoreGet { number, of }, Bytes::new());
                 let sending = sending.ok_or_else(unwritable)?;
                 let write = move |_: &Exporter| Ok(sending.clone());
                 Box::pin(self.ask_as_stranger(write, most, whom)).await
             }
             As::Ourselves => {
-                let make = |_| Ok(own(number));
+                let make = |_| Ok(RestoreGet { number, of });
                 Box::pin(self.ask(make, Bytes::new(), most, whom)).await
             }
         };
@@ -379,7 +411,7 @@ impl Client {
 /// As whom a device asks for a restore of the whole storage.
 #[derive(Clone, Copy)]
 enum As {
-    /// For the account that is signed in. The record has the row of its team log.
+    /// As the account that is signed in. Without [`WhoseRow::InSpace`] the record has the row of its team log.
     Ourselves,
     Stranger,
 }

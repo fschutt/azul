@@ -910,7 +910,7 @@ impl Node {
             Question::RestoreGet(asked) => {
                 let is_known = state.known.contains(exporter);
                 let asker = is_known.then(|| self.person.account());
-                restore_get(state, asked.number, asker)
+                restore_get(state, &asked, asker)
             }
             Question::PackPut(put) => pack_put(state, &put, body),
             Question::PackCommit(commit) => self.pack_commit(state, &commit),
@@ -1254,16 +1254,24 @@ fn object_delete(state: &mut State, space: SpaceId, body: &[u8]) -> Vec<u8> {
 }
 
 /// The record of a restore, and of its rows the one of the team log of whoever asks.
-fn restore_get(state: &State, number: Setting<RestoreEpoch>, asker: Option<AccountId>) -> Vec<u8> {
-    let announced = match number {
+fn restore_get(state: &State, asked: &RestoreGet, asker: Option<AccountId>) -> Vec<u8> {
+    let whose = match (asked.of, asker) {
+        (WhoseRow::Own, asker) => asker,
+        (WhoseRow::InSpace { account, .. }, Some(_)) => Some(account),
+        (WhoseRow::InSpace { .. }, None) => {
+            let why = WhyForbidden::Stranger;
+            return refused(Forbidden { why }, &[]);
+        }
+    };
+    let announced = match asked.number {
         Setting::Is(number) => state.announced.get(&number),
         Setting::Unset => state.announced.values().next_back(),
     };
     match announced {
         Some(announced) => {
             let found = RestoreFound::Here;
-            let own_team = asker.map(|account| RowName::Chain(ChainId::team_log(account)));
-            let document = announced.shown(|row| Some(*row) == own_team);
+            let team = whose.map(|account| RowName::Chain(ChainId::team_log(account)));
+            let document = announced.shown(|row| Some(*row) == team);
             done(RestoreGetAnswer { found }, &document)
         }
         None => {
