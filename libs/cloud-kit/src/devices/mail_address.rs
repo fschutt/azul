@@ -5,7 +5,8 @@
 //!
 //! It stands in the team log. A file in a space would not do: each person has a first space of his own, so Bob would not see Anna's. Every member
 //! may write such an entry, and AzMail sends a password to the server that it names. So only what an owner or an admin has written counts
-//! ([`TeamLog::told_by_an_admin`]), and a program shows a new server to the person before a password goes there.
+//! ([`TeamLog::told_by_an_admin`]), and a program shows a new server to the person before a password goes there. What came from a device that
+//! was taken out as lost does not count any more.
 //!
 //! The servers of the storage read the log. So the entry has the domain and the server, and no mailbox.
 //!

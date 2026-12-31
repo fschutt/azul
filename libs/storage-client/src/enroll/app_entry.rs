@@ -4,12 +4,13 @@
 //! and his password, and AzMail finds the server ([`TeamLog::told_by_an_admin`]).
 //!
 //! The servers keep such an entry without a look into it, and every member may sign one. Mallory is a member as well. With an
-//! address of his own he would get Bob's password. So only what an owner or an admin wrote is read here.
+//! address of his own he would get Bob's password. So only what an owner or an admin wrote is read here, and not what was
+//! signed on a device that was lost.
 //!
 //! The servers read the log, and an entry stays in it for good. So it is no place for a secret, nor for the name of a person.
 
-use azlin_seams::Entropy;
-use azlin_teamlog::{AppName, Op, OpName, RawEntry, Refusal, Role, Signer, TeamState};
+use azlin_seams::{DeviceId, Entropy};
+use azlin_teamlog::{AppName, Op, OpName, RawEntry, Refusal, Role, Signer, TeamState, Wipe};
 use azlin_wire::verbs::TeamChange;
 
 use super::{
@@ -49,6 +50,10 @@ impl TeamLog {
     /// anything.
     ///
     /// He may have left since. What he wrote counts until another one writes something else, like his other orders.
+    ///
+    /// Example of what does not count: Anna's phone was stolen, and the thief wrote an address with it. Anna takes the phone out as
+    /// lost ([`Wipe::Erase`]). From then on the address from before is read. Anna may have written a good one on the phone as
+    /// well, and nobody can tell the two apart, so she writes it again.
     #[must_use]
     pub fn told_by_an_admin(&self, name: &AppName) -> Option<&[u8]> {
         let team = self.at(self.signed()?);
@@ -66,12 +71,30 @@ impl TeamLog {
         let Signer::Device(device) = entry.signer else {
             return false;
         };
+        if self.was_lost(team, &device) {
+            return false;
+        }
         let (Ok(then), Some(time)) = (team.at_place(entry.seq), self.time_of(entry.seq)) else {
             return false;
         };
         let signer = then.device(&device).map(|device| device.member);
         let signer = signer.and_then(|member| then.member_at(&member, time));
         signer.is_some_and(|signer| is_heard(signer.role))
+    }
+
+    /// Whether the device was taken out as a lost one. One that was replaced ([`Wipe::Keep`]) was always with its owner.
+    fn was_lost(&self, team: &TeamState, device: &DeviceId) -> bool {
+        let Some(place) = team.device(device).and_then(|device| device.out_from) else {
+            return false;
+        };
+        let mut out = self.entries().filter(|entry| entry.seq == place);
+        out.any(|entry| match &entry.op {
+            Op::DeviceRemove { wipe, .. } => match wipe {
+                Wipe::Erase => true,
+                Wipe::Keep => false,
+            },
+            _another_order => false,
+        })
     }
 }
 

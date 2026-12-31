@@ -36,6 +36,7 @@ impl Mailboxes {
 pub(crate) fn sync(
     _mailboxes: &Mailboxes,
     _place: &Place,
+    _address: &str,
     _store: &MailStore,
     _now: i64,
     _progress: &mut dyn FnMut(Progress) -> bool,
