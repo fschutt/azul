@@ -21,11 +21,14 @@
 //!   server 5 makes a folder of its own there, and the files of server 3 stay for the day the disk goes back.
 //!
 //! The metadata SSD holds no ring.
+//!
+//! The files of the program with the keys also say whether this server has joined a cluster before ([`joined`]). init asks that before it sets the clock.
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use azlin_proto::units::ByteSize;
 use rustix::io::Errno;
 use rustix::mount::MountFlags;
 use rustix::process::{getgid, getuid};
@@ -37,6 +40,7 @@ use super::supervisor::{LOGSHIP_UID, S3D_UID};
 use super::sys::{self, Bounded};
 use crate::contract::files::DISK_RINGS;
 use crate::initwarn;
+use crate::s3d::keyholder::pins::{self, Named};
 use crate::s3d::keyholder::program::FOLDERS_MOST;
 use crate::util::sys_raw::RunAs;
 
@@ -253,6 +257,81 @@ fn keys_folder(disk: &Path, users: Users, server: u64) -> io::Result<PathBuf> {
     }
     own_folder(folder.path(), owner, KEYS_MODE)?;
     Ok(folder.path().to_path_buf())
+}
+
+/// Whether this server has joined a cluster before, as far as its disks say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Joined {
+    Yes,
+    /// There are disks, and none of them has anything of a cluster on it for this server.
+    NotYet,
+    /// No disk is mounted, or one did not answer.
+    NotKnown,
+}
+
+/// Whether server `server` has joined a cluster before. The disks that are mounted now say it: the program with the keys writes there whether a map has named
+/// its server.
+pub fn joined(server: u64) -> Joined {
+    let ssd = azlin_proto::node_toml::META_MOUNT;
+    let ssd = match super::disks::is_mounted(ssd) {
+        Some(true) => Some(ssd.to_string()),
+        Some(false) => None,
+        None => return Joined::NotKnown,
+    };
+    let Some(disks) = super::disks::mounted_data_dirs() else {
+        return Joined::NotKnown;
+    };
+    let said = ssd.into_iter().chain(disks).map(|disk| {
+        let (key, at) = (format!("joined:{disk}"), disk.clone());
+        let looked = sys::run_bounded(&key, "joined", KEYS_LIMIT, move || {
+            named_on(Path::new(&at), server)
+        });
+        let why = match looked {
+            Bounded::Done(Ok(Named::Yes)) => return Joined::Yes,
+            Bounded::Done(Ok(Named::NotYet)) => return Joined::NotYet,
+            Bounded::Done(Err(e)) => e.to_string(),
+            other => other.unanswered("the disk", KEYS_LIMIT).unwrap_or_default(),
+        };
+        initwarn!("{disk}: whether this server has joined a cluster before is not known: {why}");
+        Joined::NotKnown
+    });
+    together(said)
+}
+
+/// What several disks say together. One that has the numbers of a cluster is enough for a yes, and one that says nothing may have had them.
+fn together(said: impl Iterator<Item = Joined>) -> Joined {
+    let both = |one: Joined, other: Joined| match (one, other) {
+        (Joined::Yes, _) | (_, Joined::Yes) => Joined::Yes,
+        (Joined::NotKnown, _) | (_, Joined::NotKnown) => Joined::NotKnown,
+        (Joined::NotYet, Joined::NotYet) => Joined::NotYet,
+    };
+    said.reduce(both).unwrap_or(Joined::NotKnown)
+}
+
+/// What the disk at `disk` says about server `server`. A disk without its folder is a new one, or one of another server.
+///
+/// # Errors
+/// Something is there and does not read.
+fn named_on(disk: &Path, server: u64) -> io::Result<Named> {
+    let folder = match Beneath::open(disk)?.sub(Path::new(&keys_dir(server))) {
+        Ok(folder) => folder,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Named::NotYet),
+        Err(e) => return Err(e),
+    };
+    // a copy that newer numbers replaced elsewhere
+    match folder.kind(Path::new(pins::OUTDATED)) {
+        Ok(_) => return Ok(Named::Yes),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let most = ByteSize::new(pins::FILE_MAX);
+    Ok(match folder.read(Path::new(pins::FILE), most) {
+        Ok(copy) => pins::named_by(&copy),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Named::NotYet,
+        // it is too long, or it is no file: whoever wrote it had numbers, or says that he had
+        Err(e) if e.kind() == io::ErrorKind::InvalidInput => Named::Yes,
+        Err(e) => return Err(e),
+    })
 }
 
 /// Unmounts the disk at `target`, and before it the ring that the log shipper sees: with that one left,

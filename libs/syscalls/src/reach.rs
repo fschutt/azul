@@ -14,6 +14,14 @@ pub struct Reach {
     pub udp: Udp,
 }
 
+impl Reach {
+    /// No file and no port: for a program that works with what it had when it started.
+    #[must_use]
+    pub fn nothing() -> Reach {
+        Reach { places: vec![], tcp: Tcp { listens: vec![], connects: Connects::To(vec![]) }, udp: Udp { listens: vec![], sends: Sends::To(vec![]) } }
+    }
+}
+
 /// One file, or one folder with all that is below it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {

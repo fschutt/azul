@@ -147,7 +147,7 @@ fn a_choice_behind_a_pointer_is_counted() {
     for node in Node::ALL {
         let wanted: &[&str] = match node {
             Node::Store | Node::Door => &["recvmmsg", "recvmsg", "sendmsg"],
-            Node::Logs | Node::Keys | Node::Rows | Node::Copy | Node::Installer | Node::Disks | Node::Orders => &["recvmsg", "sendmsg"],
+            Node::Logs | Node::Keys | Node::Rows | Node::Copy | Node::Installer | Node::Disks | Node::Orders | Node::Packets => &["recvmsg", "sendmsg"],
         };
         assert_eq!(of(node), wanted, "{node:?}");
     }
@@ -299,14 +299,14 @@ fn what_a_program_does_every_day_is_open() {
         ("prlimit64", &[0, 7]),
         ("prctl", &[15]),
     ];
-    // for a program that does many things at once. These two do one thing and end
+    // for a program that does many things at once. These three do one thing and end
     let of_a_runtime: [(&str, &[u64]); 2] = [("socketpair", &[1, 0x8_0801, 0]), ("ioctl", &[3, 0x5421])];
     for bed in Bed::all() {
         for (name, arguments) in open {
             bed.is_open(name, arguments);
         }
         for (name, arguments) in of_a_runtime {
-            if matches!(bed.node, Node::Disks | Node::Orders) { bed.is_closed(name, arguments) } else { bed.is_open(name, arguments) }
+            if matches!(bed.node, Node::Disks | Node::Orders | Node::Packets) { bed.is_closed(name, arguments) } else { bed.is_open(name, arguments) }
         }
     }
 }
@@ -332,7 +332,7 @@ fn opens(node: Node) -> (Files, Network) {
         // they get no folder where they could write either (`locks.rs` of azinit). `openat` itself does not tell the two apart
         Node::Rows | Node::Copy => (Files::Reads, Network::Open),
         Node::Keys | Node::Orders => (Files::Writes, Network::Closed),
-        Node::Door | Node::Installer | Node::Disks => (Files::None, Network::Closed),
+        Node::Door | Node::Installer | Node::Disks | Node::Packets => (Files::None, Network::Closed),
     }
 }
 
@@ -408,7 +408,7 @@ fn a_program_asks_only_its_own_things_of_a_socket() {
         assert_eq!(bed.ask("setsockopt", &[3, 1, 20]) == Some(OPEN), matches!(bed.node, Node::Store | Node::Installer), "{:?}", bed.node);
         // UDP_GRO, for QUIC
         assert_eq!(bed.ask("setsockopt", &[3, 17, 104]) == Some(OPEN), door || bed.node == Node::Store, "{:?}", bed.node);
-        assert_eq!(open(bed.node).contains_key("setsockopt"), !matches!(bed.node, Node::Keys | Node::Disks | Node::Orders), "{:?} has no socket to set", bed.node);
+        assert_eq!(open(bed.node).contains_key("setsockopt"), !matches!(bed.node, Node::Keys | Node::Disks | Node::Orders | Node::Packets), "{:?} has no socket to set", bed.node);
     }
 }
 
@@ -416,7 +416,7 @@ fn a_program_asks_only_its_own_things_of_a_socket() {
 #[test]
 fn the_door_cannot_shut_a_line_for_the_next_one() {
     for bed in Bed::all() {
-        let may = !matches!(bed.node, Node::Door | Node::Keys | Node::Disks | Node::Orders);
+        let may = !matches!(bed.node, Node::Door | Node::Keys | Node::Disks | Node::Orders | Node::Packets);
         for how in 0..3 {
             assert_eq!(bed.ask("shutdown", &[3, how]) == Some(OPEN), may, "{:?}", bed.node);
         }
@@ -450,7 +450,7 @@ fn every_program_but_the_store_has_less() {
         ] {
             match bed.node {
                 Node::Store => bed.is_open(name, &arguments),
-                Node::Logs | Node::Door | Node::Keys | Node::Rows | Node::Copy | Node::Installer | Node::Disks | Node::Orders => {
+                Node::Logs | Node::Door | Node::Keys | Node::Rows | Node::Copy | Node::Installer | Node::Disks | Node::Orders | Node::Packets => {
                     bed.is_closed(name, &arguments);
                 }
             }

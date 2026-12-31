@@ -41,11 +41,14 @@ pub enum Node {
     /// `azinit order`: it checks the signature of one order of the operator to the machine and keeps on the system partition which ones there were. It opens the files
     /// of its own folder there, and no connection. init gives it the order and reads its answer.
     Orders,
+    /// `azinit packet`: it reads one packet that init took from the network, for example the answer of a time server, and says in a few numbers what stands in it. The
+    /// packet was there when it started, and it opens nothing itself.
+    Packets,
 }
 
 impl Node {
-    pub const ALL: [Node; 9] =
-        [Node::Store, Node::Logs, Node::Door, Node::Keys, Node::Rows, Node::Copy, Node::Installer, Node::Disks, Node::Orders];
+    pub const ALL: [Node; 10] =
+        [Node::Store, Node::Logs, Node::Door, Node::Keys, Node::Rows, Node::Copy, Node::Installer, Node::Disks, Node::Orders, Node::Packets];
 
     /// The word for it in the second column of node.txt.
     #[must_use]
@@ -60,6 +63,7 @@ impl Node {
             Node::Installer => "installer",
             Node::Disks => "disks",
             Node::Orders => "orders",
+            Node::Packets => "packets",
         }
     }
 

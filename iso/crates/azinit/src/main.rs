@@ -74,6 +74,8 @@ fn main() {
         #[cfg(target_os = "linux")]
         Some(roles::ORDER) => azinit::init::orders::program::main(rest),
         #[cfg(target_os = "linux")]
+        Some(roles::PACKET) => azinit::init::net_reader::main(rest),
+        #[cfg(target_os = "linux")]
         Some(roles::SETUP) => azinit::init::installer::orders::main(),
         #[cfg(target_os = "linux")]
         Some(roles::SETUP_DOOR) => azinit::init::installer::door::main(),

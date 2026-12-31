@@ -57,10 +57,13 @@ pub mod liveness;
 pub mod locks;
 pub mod log;
 pub mod logship;
+pub mod lookup;
 pub mod net;
 pub mod net_cards;
+pub mod net_reader;
 pub mod netx;
 pub mod nl;
+mod one_answer;
 pub mod orders;
 pub mod own_settings;
 pub mod page;
@@ -976,7 +979,7 @@ pub fn main(args: &[String]) {
         initlog!("sntp: off (node.toml); keeping the hardware clock");
         status::set_clock_ok();
     } else {
-        sntp::start(ntp.clone());
+        sntp::start(ntp.clone(), node.map(|n| n.node_id));
     }
     status::set_phase(status::TIME);
 

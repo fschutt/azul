@@ -23,6 +23,8 @@ pub const DISK: &str = "disk";
 pub const FORMAT: &str = "format";
 /// Checks one order of the operator to the machine for init, for example another private network. It opens the folder of its own numbers and no other file.
 pub const ORDER: &str = "order";
+/// Reads one packet from the network for init, for example the answer of a time server. It has this packet and nothing else.
+pub const PACKET: &str = "packet";
 /// What the kernel's `poweroff_cmd` runs: it asks PID 1 for an orderly power-off.
 pub const POWEROFF: &str = "poweroff";
 /// On a server that was started from the ISO: carries out one order of its owner.

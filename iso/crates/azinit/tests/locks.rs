@@ -36,12 +36,13 @@ mod linux {
     };
     use azinit::contract::{files, roles};
     use azinit::init::locks::{begin_with, close, receive, Locked};
+    use azinit::init::net_reader;
     use azinit::init::ring::DISK_DIR;
     use azinit::init::supervisor::{proc_creds, Beside, Supervisor, S3D_UID};
     use azinit::init::{data_disk, disks, sys};
     use azinit::s3d::keyholder::program::KeysSettings;
     use azinit::s3d::platform::Platform;
-    use azinit::util::sys_raw::line_to_init;
+    use azinit::util::sys_raw::{line_to_init, RunAs};
     use azlin_syscalls::reach::{self, reads, Connects, Reach, Sends, Tcp, Udp, WITH_SIGNALS};
     use rustix::mount::MountFlags;
 
@@ -98,6 +99,7 @@ mod linux {
             Some(roles::LOGSHIP) => play::<LogSettings>(|s| s.node_id, log_shipper_tries),
             Some(roles::DOOR) => play::<DoorSettings>(|s| s.node_id, door_tries),
             Some(roles::KEYS) => play::<KeysSettings>(|s| s.node_id, keys_tries),
+            Some(roles::PACKET) => packet(&args[1..]),
             Some(WITH_ROOT) => with_root(),
             // a runner that asks for the list of tests
             _ if args.iter().any(|a| a == "--list") => {
@@ -184,13 +186,17 @@ mod linux {
         }
     }
 
+    /// A call that is not in the list of the program is not there for it, as in a kernel that does not know it: `Unsupported`.
     #[track_caller]
     fn refused<T>(what: &str, done: std::io::Result<T>) {
-        use std::io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem};
+        use std::io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem, Unsupported};
         match done {
             Ok(_) => panic!("{what}: it worked"),
             Err(e) => assert!(
-                matches!(e.kind(), PermissionDenied | ReadOnlyFilesystem),
+                matches!(
+                    e.kind(),
+                    PermissionDenied | ReadOnlyFilesystem | Unsupported
+                ),
                 "{what}: {e}"
             ),
         }
@@ -314,6 +320,39 @@ mod linux {
         }
     }
 
+    /// The number of a packet that takes over the program that reads it.
+    const TAKES_OVER: &str = "666";
+    const TRIED: &str = "every try was refused to user ";
+
+    /// `azinit packet`. A packet comes from anybody who is on the way to the internet, so its program has no way to anything but its answer.
+    fn packet(words: &[String]) {
+        if words.last().map(String::as_str) != Some(TAKES_OVER) {
+            return net_reader::run(words, WITH_SIGNALS).expect("the answer");
+        }
+        let net_reader::Begun {
+            packet, mut line, ..
+        } = net_reader::begin(words, WITH_SIGNALS).expect("the locks");
+        let what = std::io::read_to_string(packet).expect("its own packet");
+        assert_eq!(what, "a packet");
+        refused("its own state", std::fs::read("/proc/self/status"));
+        refused("node.toml of init", std::fs::read(files::NODE_TOML));
+        refused("the data disks", std::fs::read_dir(disks::DATA_ROOT));
+        refused("a file", std::fs::write("/tmp/of-the-packet", "1"));
+        refused(
+            "a connection",
+            std::net::TcpStream::connect(("127.0.0.1", 9)),
+        );
+        refused("another socket", std::net::UdpSocket::bind("127.0.0.1:0"));
+        refused("a line of its own", UnixStream::pair());
+        no_program_starts();
+        let shut = rustix::net::shutdown(&line, rustix::net::Shutdown::Read);
+        refused("its line, shut", shut.map_err(std::io::Error::from));
+        let much = Vec::<u8>::new().try_reserve_exact(512 << 20);
+        assert!(much.is_err(), "half a gigabyte of memory");
+        let me = rustix::process::getuid().as_raw();
+        write!(line, "{TRIED}{me}").expect("init listens");
+    }
+
     // ---- init ----
 
     /// What became of a child.
@@ -400,6 +439,21 @@ mod linux {
             supervise(keys.for_a_test(&self.this))
         }
 
+        /// What the program says that reads `packet` for the question `words`.
+        fn packet(&self, words: [&str; 2], packet: &[u8]) -> std::io::Result<String> {
+            let is_root = rustix::process::getuid().is_root();
+            let reader = net_reader::Reader {
+                exe: &self.this,
+                starts_as: if is_root {
+                    RunAs::User(net_reader::USER)
+                } else {
+                    RunAs::WhoStartsIt
+                },
+            };
+            let said = reader.bytes(&words.map(String::from), packet)?;
+            Ok(String::from_utf8(said).expect("text"))
+        }
+
         fn log_shipper(&self, part: Part) -> Seen {
             supervise(Supervisor::logship(&self.node(part, "")).for_a_test(&self.this))
         }
@@ -445,6 +499,30 @@ mod linux {
         case("the_store_beside_a_door_opens_no_port_for_it", || {
             at.store(Part::OnlyTakesItsLines, DOOR).served_and_done();
         });
+        case("a_packet_is_read_by_a_program_of_its_own", || {
+            let mut answer = [0u8; 48];
+            answer[0] = 0x24;
+            answer[1] = 2;
+            answer[31] = 7;
+            answer[47] = 9;
+            let said = at.packet(["time", "7"], &answer).expect("an answer");
+            assert_eq!(said, r#"{"time":{"received":0,"transmit":9}}"#);
+            let said = at.packet(["time", "8"], &answer).expect("an answer");
+            assert!(said.starts_with(r#"{"not-this":""#), "{said}");
+            let long = at.packet(["time", "7"], &[0; 2_000]);
+            long.expect_err("no packet is as long as that");
+        });
+        case(
+            "whoever_takes_over_the_reader_of_a_packet_finds_nothing",
+            || {
+                let said = at.packet(["time", TAKES_OVER], b"a packet");
+                let who = match rustix::process::getuid() {
+                    root if root.is_root() => net_reader::USER,
+                    other => other.as_raw(),
+                };
+                assert_eq!(said.expect("it ends"), format!("{TRIED}{who}"));
+            },
+        );
         // the folders that the log shipper names are not on this computer, so its lock does not close
         case("without_its_locks_the_real_program_does_not_start", || {
             let node = at.node(Part::TriesEverything, "");

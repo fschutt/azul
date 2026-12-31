@@ -5,7 +5,11 @@
 //! A server name can resolve to many addresses (a pool), so at most [`MAX_ADDRS`] of them are asked
 //! in turn. An answer counts only if it comes from the address we asked (the socket is connected)
 //! and echoes the random transmit timestamp of our request, which makes a spoofed answer hard
-//! (`parse::sntp_reply` checks that and the rest of the packet).
+//! (`parse::sntp_stamps` checks that and the rest of the packet).
+//!
+//! init does not read the packets: a program without rights does, one for each packet ([`super::net_reader`]). It says when the server got the question and when it
+//! answered, and init judges these two numbers against its own clock ([`parse::Stamps::judged`]). The names of the servers are looked up in the same way
+//! ([`super::lookup`]).
 //!
 //! One answer is not trusted to move the clock (REVIEW28 B7-7: the clock followed the first server
 //! that answered, so an on-path attacker or one falseticker of a pool could walk it a year at a
@@ -18,14 +22,21 @@
 //! most an hour (`parse::Step`), and a refused step is said (`time_step_refused`) and leaves the
 //! sync failing, which pauses the leader's retention and opens the `time-sync` alert
 //! (X-DELTA-NODE-INIT-16).
+//!
+//! A server that has not joined a cluster yet has nothing that a wrong clock could call old, so its clock may move by any time (`Step::BeforeTheJoin`, S0674). An
+//! example: a new computer whose clock stands three days ahead. Two time servers agree, and the clock follows them. That they agree is no proof: whoever sits on
+//! the way to the internet answers for all of them. That is why it is only done before the join, and why [`time_status`] says by how much the clock was moved: a
+//! person sees that and looks at the computer.
 
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use azlin_proto::units::{NodeClock, UnixSecs};
 
-use super::parse::{self, SntpReject, Step};
+use super::data_disk::Joined;
+use super::parse::{self, SntpReject, Stamps, Step};
+use super::status::Phase;
 use crate::{initlog, initwarn};
 
 /// The most addresses of one server name that are asked.
@@ -41,13 +52,15 @@ const LONE_ANSWER_STEP: azlin_proto::units::Secs = azlin_proto::units::Secs::new
 /// The first sync of a boot tries this long; s3d does not start before the clock is set or this is
 /// over, and nothing else waits for it.
 pub const FIRST_SYNC: Duration = Duration::from_secs(90);
+/// Whether this server has joined a cluster stands on its disks, so the first sync waits for the first look at them, and this long at most.
+const DISKS_FIRST: Duration = Duration::from_secs(20);
 /// Until SNTP has set the clock once in this boot, the thread tries again this often.
 const RETRY_UNSET: Duration = Duration::from_secs(60);
 /// Once it is set, the thread syncs again this often, so the clock does not drift.
 const RESYNC: Duration = Duration::from_secs(1800);
 
 /// 64 unpredictable bits for the request's transmit timestamp (the answer must echo them).
-fn cookie() -> u64 {
+pub(super) fn cookie() -> u64 {
     let mut b = [0u8; 8];
     if getrandom::fill(&mut b).is_ok() {
         return u64::from_ne_bytes(b);
@@ -68,31 +81,27 @@ enum Failure {
     Refused(SntpReject),
 }
 
-/// The time (Unix nanoseconds, [`parse::answer_time`]) `addr` gives, judged by `step` against
-/// `local`.
-fn query_addr(
-    addr: SocketAddr,
-    timeout: Duration,
-    step: Step,
-    local: i64,
-) -> Result<i128, Failure> {
+/// The time that `addr` gives, judged by `step` against the clock.
+fn query_addr(env: &Env<'_>, addr: SocketAddr, step: Step) -> Result<Answer, Failure> {
     let silent = |e: std::io::Error| Failure::Silent(e.to_string());
-    let bind = if addr.is_ipv6() {
-        "[::]:0"
-    } else {
-        "0.0.0.0:0"
-    };
-    let sock = UdpSocket::bind(bind).map_err(silent)?;
-    sock.connect(addr).map_err(silent)?;
-    sock.set_read_timeout(Some(timeout)).map_err(silent)?;
+    let sock = super::lookup::socket_to(addr).map_err(silent)?;
+    sock.set_read_timeout(Some(env.answer_within))
+        .map_err(silent)?;
     let sent = cookie();
     let start = Instant::now();
     sock.send(&parse::sntp_request(sent)).map_err(silent)?;
     let mut buf = [0u8; 64];
     let n = sock.recv(&mut buf).map_err(silent)?;
-    let rtt = start.elapsed();
-    match parse::sntp_reply_times(buf.get(..n).unwrap_or(&[]), sent, local, step) {
-        Ok((received, transmit)) => Ok(parse::answer_time(received, transmit, rtt)),
+    // the time in the packet is that of this moment, and not of the one at which the program has read it
+    let (taken, local) = (Instant::now(), (env.now)());
+    let packet = buf.get(..n).unwrap_or(&[]);
+    let stamps = (env.read)(packet, sent).map_err(Failure::Silent)?;
+    match stamps.judged(local, step) {
+        Ok((received, transmit)) => Ok(Answer {
+            addr,
+            time: parse::answer_time(received, transmit, taken.duration_since(start)),
+            taken,
+        }),
         Err(too_far @ SntpReject::TooFar { .. }) => Err(Failure::Refused(too_far)),
         Err(bad) => Err(Failure::Silent(bad.to_string())),
     }
@@ -168,13 +177,17 @@ fn lone_may_set(answer: i128, local: i64) -> bool {
     off.saturating_abs() <= limit
 }
 
-/// What a sync remembers: since when it fails, and whether it set the clock in this boot.
+/// What a sync remembers: since when it fails, whether it set the clock in this boot, and how far the clock was away.
 pub struct SyncState {
     /// Since when no server gave a time the clock may follow (unix seconds by the clock of that
     /// moment; 0 while the last sync worked or before the first).
     failing_since: AtomicI64,
     /// SNTP set the clock in this boot ([`Step::Running`] from then on).
     set_this_boot: AtomicBool,
+    /// By how many seconds a sync of this boot moved the clock, the last time that it was more than an hour. 0: it never was.
+    moved_by: AtomicI64,
+    /// How many seconds the time servers were ahead of the clock when the last sync refused to follow them. 0: it did not refuse.
+    refused_by: AtomicI64,
 }
 
 impl SyncState {
@@ -182,14 +195,41 @@ impl SyncState {
         SyncState {
             failing_since: AtomicI64::new(0),
             set_this_boot: AtomicBool::new(false),
+            moved_by: AtomicI64::new(0),
+            refused_by: AtomicI64::new(0),
         }
     }
 
-    fn step(&self) -> Step {
-        if self.set_this_boot.load(Ordering::Relaxed) {
-            Step::Running
-        } else {
-            Step::Boot
+    fn step(&self, joined: Joined) -> Step {
+        match joined {
+            // also after a first sync of this boot: a server may wait for days until somebody names it in a map
+            Joined::NotYet => Step::BeforeTheJoin,
+            Joined::Yes | Joined::NotKnown => {
+                if self.set_this_boot.load(Ordering::Relaxed) {
+                    Step::Running
+                } else {
+                    Step::Boot
+                }
+            }
+        }
+    }
+
+    /// The clock was moved by `secs`. A step of less than an hour is what every clock needs now and then.
+    fn note_move(&self, secs: i64) {
+        self.set_this_boot.store(true, Ordering::Relaxed);
+        self.refused_by.store(0, Ordering::Relaxed);
+        if secs.unsigned_abs() > parse::MAX_RUNNING_STEP.get() {
+            self.moved_by.store(secs, Ordering::Relaxed);
+        }
+    }
+
+    /// What s3d and the app are told.
+    fn status(&self) -> azlin_proto::admin_doc::TimeStatus {
+        let secs = |of: &AtomicI64| Some(of.load(Ordering::Relaxed)).filter(|secs| *secs != 0);
+        azlin_proto::admin_doc::TimeStatus {
+            sync_failed_since: self.failing_since().map(UnixSecs::get),
+            moved_by: secs(&self.moved_by),
+            refused_by: secs(&self.refused_by),
         }
     }
 
@@ -217,6 +257,10 @@ pub fn failing_since() -> Option<i64> {
 pub struct Env<'a> {
     /// The addresses of a server name, or why there are none.
     pub resolve: &'a dyn Fn(&str) -> Result<Vec<SocketAddr>, String>,
+    /// The two times in an answer to the request with this number, or why it is none.
+    pub read: &'a dyn Fn(&[u8], u64) -> Result<Stamps, String>,
+    /// Whether this server has joined a cluster before.
+    pub joined: &'a dyn Fn() -> Joined,
     /// Sets the clock to Unix nanoseconds.
     pub set_time: &'a dyn Fn(i128) -> std::io::Result<()>,
     /// The clock, Unix seconds.
@@ -230,10 +274,12 @@ pub struct Env<'a> {
 /// The addresses of `server`, port 123 (at most [`MAX_ADDRS`]); a name that does not resolve is
 /// said, not an empty list (a node without DNS asked nobody and was silent about it).
 fn resolve(server: &str) -> Result<Vec<SocketAddr>, String> {
-    (server, 123u16)
-        .to_socket_addrs()
-        .map(|it| it.take(MAX_ADDRS).collect())
-        .map_err(|e| format!("{server}: {e}"))
+    let all = match server.trim().parse::<IpAddr>() {
+        Ok(address) => vec![address],
+        Err(_) => super::lookup::addresses(server.trim())?,
+    };
+    let all = all.into_iter().take(MAX_ADDRS);
+    Ok(all.map(|address| SocketAddr::new(address, 123)).collect())
 }
 
 /// One good answer: whose it is, the time it gave (Unix nanoseconds, delay-corrected) and when this
@@ -301,12 +347,8 @@ fn collect(env: &Env<'_>, servers: &[String], step: Step) -> Round {
                 continue;
             }
             asked.push(addr.ip());
-            match query_addr(addr, env.answer_within, step, (env.now)()) {
-                Ok(time) => round.answers.push(Answer {
-                    addr,
-                    time,
-                    taken: Instant::now(),
-                }),
+            match query_addr(env, addr, step) {
+                Ok(answer) => round.answers.push(answer),
                 Err(Failure::Refused(SntpReject::TooFar { theirs })) => {
                     round.refused.push((addr, theirs));
                 }
@@ -321,14 +363,17 @@ fn collect(env: &Env<'_>, servers: &[String], step: Step) -> Round {
 /// What is said of the answers a step rule refused (`step`'s window is the rule's own: the text
 /// printed the running window for the first sync's rule too, X-DELTA-NODE-INIT-16).
 fn refusal_words(refused: &[(SocketAddr, i64)], ours: i64, step: Step) -> String {
+    let window = match step.window() {
+        Some(window) => format!("more than {} s away, ", window.get()),
+        None => String::new(),
+    };
     format!(
-        "time_step_refused: {} while this clock says {ours}: more than {} s away, the clock stays",
+        "time_step_refused: {} while this clock says {ours}: {window}the clock stays",
         refused
             .iter()
             .map(|(a, theirs)| format!("{a} says {theirs}"))
             .collect::<Vec<_>>()
             .join(", "),
-        step.window().get()
     )
 }
 
@@ -340,11 +385,12 @@ pub fn sync_in(env: &Env<'_>, state: &SyncState, servers: &[String], timeout: Du
     let deadline = Instant::now() + timeout;
     let mut round_no = 0;
     let (mut told_refusal, mut told_disagreement) = (false, false);
+    let mut refused_by = 0;
     while Instant::now() < deadline {
         // A heartbeat while the boot waits for SNTP. From the periodic thread it does nothing,
         // because only the main thread's heartbeats count.
         super::watchdog::alive();
-        let step = state.step();
+        let step = state.step((env.joined)());
         let round = collect(env, servers, step);
         // every answer as of this moment (the clock is set to the agreed time now)
         let decided = Instant::now();
@@ -360,8 +406,8 @@ pub fn sync_in(env: &Env<'_>, state: &SyncState, servers: &[String], timeout: Du
                     initwarn!("sntp: set time: {e}");
                     return false;
                 }
-                state.set_this_boot.store(true, Ordering::Relaxed);
                 let secs = i64::try_from(t.div_euclid(parse::NANOS)).unwrap_or(0);
+                state.note_move(secs.saturating_sub(before));
                 initlog!(
                     "sntp: {} server(s) agree: {secs} (was {before}, {:+} s)",
                     round.answers.len(),
@@ -389,6 +435,9 @@ pub fn sync_in(env: &Env<'_>, state: &SyncState, servers: &[String], timeout: Du
             }
             Verdict::Disagree | Verdict::TooFew => {}
         }
+        if let Some((_, theirs)) = round.refused.first() {
+            refused_by = theirs.saturating_sub((env.now)());
+        }
         if !told_refusal && !round.refused.is_empty() {
             told_refusal = true;
             let said = refusal_words(&round.refused, (env.now)(), step);
@@ -403,6 +452,7 @@ pub fn sync_in(env: &Env<'_>, state: &SyncState, servers: &[String], timeout: Du
         round_no += 1;
         (env.pause)();
     }
+    state.refused_by.store(refused_by, Ordering::Relaxed);
     false
 }
 
@@ -430,10 +480,12 @@ pub fn sync_noting(
     ok
 }
 
-/// [`sync_noting`] on this machine and this run's state.
-pub fn sync(servers: &[String], timeout: Duration) -> bool {
+/// [`sync_noting`] on this machine, which is server `me` when there is a node.toml, and this run's state.
+fn sync(servers: &[String], me: Option<u64>, timeout: Duration) -> bool {
     let env = Env {
         resolve: &resolve,
+        read: &|packet, sent| super::net_reader::time(packet, sent).map_err(|e| e.to_string()),
+        joined: &|| me.map_or(Joined::NotKnown, super::data_disk::joined),
         set_time: &super::sys::set_time,
         now: &crate::util::now,
         pause: &|| std::thread::sleep(Duration::from_secs(2)),
@@ -443,38 +495,59 @@ pub fn sync(servers: &[String], timeout: Duration) -> bool {
 }
 
 /// The `time` object of init's status file for s3d: since when the sync fails, None while it
-/// works.
+/// works, and how far the clock was away.
 pub fn time_status(failing_since: Option<i64>) -> azlin_proto::admin_doc::TimeStatus {
     azlin_proto::admin_doc::TimeStatus {
         sync_failed_since: failing_since,
+        ..STATE.status()
     }
+}
+
+/// Whether init has looked at the disks in this boot.
+fn has_looked_at_the_disks(phase: Phase) -> bool {
+    match phase {
+        Phase::Kernel | Phase::Config | Phase::Net | Phase::Time => false,
+        Phase::Disks | Phase::S3dStarted | Phase::Serving | Phase::Stopping => true,
+    }
+}
+
+/// Waits for that, and says how long it took.
+fn after_the_disks() -> Duration {
+    let since = Instant::now();
+    while !has_looked_at_the_disks(super::status::phase()) && since.elapsed() < DISKS_FIRST {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    since.elapsed()
 }
 
 /// Sets the clock on a thread of its own, so the boot does not wait for it (REVIEW28 X-AR4-30: the
 /// first sync held the main thread for up to 90 s, before the disks, s3d and the firewall's
 /// retries): the first sync tries for [`FIRST_SYNC`]; until SNTP has set the clock once, the thread
-/// tries again every [`RETRY_UNSET`]; then every [`RESYNC`], so the clock does not drift.
-pub fn start(servers: Vec<String>) {
+/// tries again every [`RETRY_UNSET`]; then every [`RESYNC`], so the clock does not drift. `me` is
+/// the number of this server.
+pub fn start(servers: Vec<String>, me: Option<u64>) {
     let spawned = std::thread::Builder::new()
         .name("sntp".into())
-        .spawn(move || loop {
-            let first = !STATE.set_this_boot.load(Ordering::Relaxed);
-            let ok = sync(
-                &servers,
-                if first {
-                    FIRST_SYNC
+        .spawn(move || {
+            // what the disks took is part of the time of the first sync: s3d waits no longer
+            let mut waited = after_the_disks();
+            loop {
+                let first = !STATE.set_this_boot.load(Ordering::Relaxed);
+                let within = if first {
+                    FIRST_SYNC.saturating_sub(std::mem::take(&mut waited))
                 } else {
                     Duration::from_secs(30)
-                },
-            );
-            if !ok && !first {
-                initwarn!("sntp: no server answered the periodic sync; the clock runs free");
+                };
+                let ok = sync(&servers, me, within);
+                if !ok && !first {
+                    initwarn!("sntp: no server answered the periodic sync; the clock runs free");
+                }
+                std::thread::sleep(if STATE.set_this_boot.load(Ordering::Relaxed) {
+                    RESYNC
+                } else {
+                    RETRY_UNSET
+                });
             }
-            std::thread::sleep(if STATE.set_this_boot.load(Ordering::Relaxed) {
-                RESYNC
-            } else {
-                RETRY_UNSET
-            });
         });
     if let Err(e) = spawned {
         initwarn!("sntp: no sync thread: {e}");
@@ -484,8 +557,14 @@ pub fn start(servers: Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::UdpSocket;
     use std::sync::atomic::{AtomicI64, AtomicU32};
     use std::sync::{Arc, Mutex, OnceLock};
+
+    /// Reads in this process. That a program does it on a server is a matter of `tests/locks.rs`.
+    fn read_here(packet: &[u8], sent: u64) -> Result<Stamps, String> {
+        parse::sntp_stamps(packet, sent).map_err(|e| e.to_string())
+    }
 
     /// A UDP socket on a loopback address of its own (127.0.0.2 and up). The sync asks each IP
     /// address once - it keeps one answer per address - so fakes that all sat on 127.0.0.1, each on a
@@ -627,6 +706,18 @@ mod tests {
         timeout: Duration,
         answer_within: Duration,
     ) -> (bool, Vec<i128>) {
+        run_as(Joined::Yes, fakes, state, clock, timeout, answer_within)
+    }
+
+    /// [`run_within`] on a server of which its disks say `joined`.
+    fn run_as(
+        joined: Joined,
+        fakes: &[&Fake],
+        state: &SyncState,
+        clock: &AtomicI64,
+        timeout: Duration,
+        answer_within: Duration,
+    ) -> (bool, Vec<i128>) {
         let names: Vec<String> = (0..fakes.len()).map(|i| format!("s{i}")).collect();
         let addrs: Vec<SocketAddr> = fakes.iter().map(|f| f.addr).collect();
         let resolve = move |name: &str| -> Result<Vec<SocketAddr>, String> {
@@ -648,6 +739,8 @@ mod tests {
         let now = || clock.load(Ordering::Relaxed);
         let env = Env {
             resolve: &resolve,
+            read: &read_here,
+            joined: &|| joined,
             set_time: &set_time,
             now: &now,
             pause: &|| std::thread::sleep(Duration::from_millis(10)),
@@ -669,6 +762,8 @@ mod tests {
         let now = || 1_790_000_000i64;
         let env = Env {
             resolve: &resolve,
+            read: &read_here,
+            joined: &|| Joined::Yes,
             set_time: &set_time,
             now: &now,
             pause: &|| {},
@@ -695,6 +790,8 @@ mod tests {
         let now = || 1_790_000_000i64;
         let env = Env {
             resolve: &resolve,
+            read: &read_here,
+            joined: &|| Joined::Yes,
             set_time: &set_time,
             now: &now,
             pause: &|| {},
@@ -730,29 +827,18 @@ mod tests {
         assert!(asking_order(&[]).is_empty());
     }
 
-    /// X-DELTA-NODE-INIT-15: the test above hands `collect` a closure and never enters `resolve()`, the
-    /// function ec177e89 changed (a name that does not resolve is an error with its name, not an
-    /// empty list). The real `resolve` of a name that cannot exist (`.invalid` is reserved for it, so
-    /// it fails with or without DNS) is an `Err` that carries the name, and through `collect` it is
-    /// a silent server with those words; the empty name is an error too.
+    /// X-DELTA-NODE-INIT-15: the real `resolve`, as far as it needs no name server. An address is itself, and what cannot be a name is an error with its words.
+    /// What a name server answers is tested in `lookup_test.rs`.
     #[test]
-    fn x_delta_node_init_15_the_real_resolve_of_a_name_that_does_not_exist_names_it() {
-        let name = "no-such-ntp-server.invalid";
-        let why = resolve(name).expect_err("a reserved name resolves to nothing");
-        assert!(why.starts_with(&format!("{name}: ")), "{why}");
-        assert!(resolve("").is_err(), "the empty name");
-        let set_time = |_: i128| Ok(());
-        let now = || 1_790_000_000i64;
-        let env = Env {
-            resolve: &resolve,
-            set_time: &set_time,
-            now: &now,
-            pause: &|| {},
-            answer_within: Duration::from_millis(10),
-        };
-        let round = collect(&env, &[name.to_string()], Step::Boot);
-        assert!(round.answers.is_empty());
-        assert_eq!(round.silent, [why]);
+    fn x_delta_node_init_15_the_real_resolve_takes_an_address_and_names_what_it_cannot_take() {
+        for address in ["192.0.2.7", " 192.0.2.7 ", "2001:db8::1"] {
+            let ip: IpAddr = address.trim().parse().unwrap();
+            assert_eq!(resolve(address), Ok(vec![SocketAddr::new(ip, 123)]));
+        }
+        for bad in ["", "a b"] {
+            let why = resolve(bad).expect_err("this is no name");
+            assert!(why.starts_with(&format!("{bad}: ")), "{why}");
+        }
     }
 
     /// A clock that reads what the honest fakes agree on ([`base`]), so a server `off_by(n)` is n
@@ -822,7 +908,7 @@ mod tests {
         let secs = i64::try_from(set[0].div_euclid(parse::NANOS)).unwrap();
         assert!((secs - (base() + 5)).abs() <= 2, "{secs}");
         assert_eq!(
-            state.step(),
+            state.step(Joined::Yes),
             Step::Running,
             "the next sync is a running one"
         );
@@ -836,7 +922,11 @@ mod tests {
         let (ok, set) = run(&[&a, &b], &state, &clock, Duration::from_millis(600));
         assert!(!ok);
         assert!(set.is_empty(), "the clock was set to {set:?}");
-        assert_eq!(state.step(), Step::Boot, "still the first sync of the boot");
+        assert_eq!(
+            state.step(Joined::Yes),
+            Step::Boot,
+            "still the first sync of the boot"
+        );
         assert!(state.failing_since().is_some(), "the sync fails");
     }
 
@@ -878,7 +968,7 @@ mod tests {
         let (state, dead) = (SyncState::new(), AtomicI64::new(12));
         let (ok, set) = run(&[&minute], &state, &dead, Duration::from_secs(3));
         assert!(ok && set.len() == 1, "the clock knows no better: {set:?}");
-        assert_eq!(state.step(), Step::Running);
+        assert_eq!(state.step(Joined::Yes), Step::Running);
         // a clock SNTP set in this boot: seconds again, not the hour it used to be
         let running = SyncState::new();
         running.set_this_boot.store(true, Ordering::Relaxed);
@@ -1071,7 +1161,93 @@ mod tests {
             !ok && set.is_empty(),
             "three days at the first sync: {set:?}"
         );
-        assert_eq!(state.step(), Step::Boot);
+        assert_eq!(state.step(Joined::Yes), Step::Boot);
+    }
+
+    /// S0674: a new computer whose clock is three days wrong. RED when it has to join with that clock, for then its certificates are not valid yet or not any
+    /// more. On a server that has joined, two servers that agree move the clock no further than before: whoever sits on the way answers for both. The app is told
+    /// in both cases.
+    #[test]
+    fn a_clock_that_is_three_days_wrong_is_corrected_before_the_join() {
+        let within = Duration::from_millis(150);
+        let (a, b) = (Fake::off_by(0), Fake::off_by(0));
+        let right = |clock: &AtomicI64| (clock.load(Ordering::Relaxed) - base()).abs() <= 3;
+        for off in [3 * DAY, -3 * DAY, 400 * DAY] {
+            let (state, clock) = (SyncState::new(), AtomicI64::new(base() + off));
+            let timeout = Duration::from_secs(3);
+            let sync = |joined| run_as(joined, &[&a, &b], &state, &clock, timeout, within);
+            assert!(sync(Joined::NotYet).0, "{off} s");
+            assert!(right(&clock), "{off} s");
+            let moved = state.status().moved_by.expect("the app says so");
+            assert!((moved + off).abs() <= 3, "{moved} for {off}");
+            assert_eq!(state.status().refused_by, None);
+            // it stays unnamed, and somebody sets the clock wrong again
+            clock.store(base() + off, Ordering::Relaxed);
+            assert!(sync(Joined::NotYet).0 && right(&clock), "{off} s");
+            // then a map names it, and the next good sync moves nothing. What the first one did is still said
+            assert!(sync(Joined::Yes).0);
+            assert!(state.status().moved_by.is_some());
+        }
+        for joined in [Joined::Yes, Joined::NotKnown] {
+            let (state, clock) = (SyncState::new(), AtomicI64::new(base() - 3 * DAY));
+            let timeout = Duration::from_millis(400);
+            let (ok, set) = run_as(joined, &[&a, &b], &state, &clock, timeout, within);
+            assert!(!ok && set.is_empty(), "{joined:?}: {set:?}");
+            let status = state.status();
+            assert_eq!((status.moved_by, status.refused_by), (None, Some(3 * DAY)));
+            assert!(status.sync_failed_since.is_some());
+            // somebody sets the clock by hand
+            clock.store(base(), Ordering::Relaxed);
+            assert!(run(&[&a, &b], &state, &clock, Duration::from_secs(3)).0);
+            assert_eq!(state.status(), Default::default());
+        }
+    }
+
+    /// Before the join the clock follows two servers too, and not one: a wrong server of a pool would move it by years.
+    #[test]
+    fn before_the_join_one_server_alone_moves_the_clock_by_seconds_too() {
+        let within = Duration::from_millis(150);
+        let (a, b) = (Fake::off_by(3 * DAY), Fake::off_by(9 * DAY));
+        for fakes in [&[&a][..], &[&a, &b]] {
+            let (state, clock) = (SyncState::new(), real_clock());
+            let timeout = Duration::from_millis(400);
+            let (ok, set) = run_as(Joined::NotYet, fakes, &state, &clock, timeout, within);
+            assert!(!ok && set.is_empty(), "{set:?}");
+            assert_eq!(state.status().moved_by, None);
+        }
+    }
+
+    /// The program that reads an answer needs time. RED when the clock is set by that time behind.
+    #[test]
+    fn the_time_that_the_reading_takes_does_not_count() {
+        let server = Fake::off_by(0);
+        let slow = |packet: &[u8], sent: u64| {
+            std::thread::sleep(Duration::from_millis(400));
+            read_here(packet, sent)
+        };
+        let env = Env {
+            resolve: &|_| Err("nobody asks".into()),
+            read: &slow,
+            joined: &|| Joined::Yes,
+            set_time: &|_| Ok(()),
+            now: &base,
+            pause: &|| {},
+            answer_within: Duration::from_secs(1),
+        };
+        let answer = query_addr(&env, server.addr, Step::Boot).expect("an answer");
+        assert!(answer.taken.elapsed() >= Duration::from_millis(400));
+        let late = answer.time - i128::from(base()) * parse::NANOS;
+        assert!((0..200_000_000).contains(&late), "{late} ns of delay");
+    }
+
+    #[test]
+    fn the_first_sync_begins_after_the_first_look_at_the_disks() {
+        use Phase::{Config, Disks, Kernel, Net, S3dStarted, Serving, Stopping, Time};
+        let before = [Kernel, Config, Net, Time];
+        assert!(!before.into_iter().any(has_looked_at_the_disks));
+        let after = [Disks, S3dStarted, Serving, Stopping];
+        assert!(after.into_iter().all(has_looked_at_the_disks));
+        assert!(DISKS_FIRST < FIRST_SYNC);
     }
 
     /// A refused step leaves the sync failing (the leader's retention pauses and the `time-sync`
@@ -1080,7 +1256,7 @@ mod tests {
     fn b7_7_a_refused_step_pauses_retention() {
         use crate::s3d::netops::time_sync_failed_since;
         let status = |state: &SyncState| azlin_proto::admin_doc::NetStatus {
-            time: time_status(state.failing_since().map(UnixSecs::get)),
+            time: state.status(),
             ..Default::default()
         };
         let state = SyncState::new();
@@ -1120,13 +1296,16 @@ mod tests {
             other[40] ^= 0xff; // A spoofer that guessed the port, but not the cookie.
             server.send_to(&reply(&other, t), from).unwrap();
         });
-        assert!(query_addr(
-            at,
-            Duration::from_millis(500),
-            Step::Boot,
-            crate::util::now()
-        )
-        .is_err());
+        let env = Env {
+            resolve: &|_| Err("nobody asks".into()),
+            read: &read_here,
+            joined: &|| Joined::Yes,
+            set_time: &|_| Ok(()),
+            now: &crate::util::now,
+            pause: &|| {},
+            answer_within: Duration::from_millis(500),
+        };
+        assert!(query_addr(&env, at, Step::Boot).is_err());
         h.join().unwrap();
     }
 }
