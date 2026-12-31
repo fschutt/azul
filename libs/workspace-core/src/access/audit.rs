@@ -42,6 +42,8 @@ pub enum Act {
     SaidDone,
     /// All places were read after the last thing was taken away, and none has a way in for the person.
     Out,
+    /// The same for the places that can still be asked. The others left the workspace, and nobody looked there.
+    OutExcept,
     /// It ended by itself.
     RanOut,
     /// Something that was taken away was there again.

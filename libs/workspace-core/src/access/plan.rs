@@ -4,10 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     access::{
-        model::{AccountUse, Book, Cause, Entry, Hand, Job, Passwords, Place, Ref, RefKind, Seen, Sessions, Work, MAX_STEPS},
+        judge::{self, Found},
+        model::{AccountUse, Book, Cause, Entry, Hand, Job, Place, Ref, RefKind, Seen, Work, MAX_DECIDED},
         seam::Off,
+        way::{Decided, WayIn, Whose, Word},
+        work::New,
     },
-    admin_model::{Action, Mailbox, Person, Role, ServerRole, Who, Workspace},
+    admin_model::{Action, Id, Person, Role, ServerRole, Who, Workspace},
     group_policy::PolicyField,
     groups::{Closure, GroupRole},
     networks::NetworkKind,
@@ -29,9 +32,26 @@ pub fn mail_server(ws: &Workspace, domain: &str) -> Option<String> {
     named.filter(|id| ws.server(id).is_some()).or_else(|| ws.servers.iter().find(|s| s.roles.contains(&ServerRole::Mail)).map(|s| s.id.clone()))
 }
 
-/// Every place of the workspace that lets people in. `drives` are the drives this computer has.
+/// The list of the drives that this computer has.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Drives {
+    /// The file could not be read, or nobody read it yet.
+    #[default]
+    NotRead,
+    Of(Vec<String>),
+}
+
+/// The places of a workspace.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Places {
+    pub list: Vec<Place>,
+    /// Whether a drive that is not in `list` is none of this computer's.
+    pub knows_drives: bool,
+}
+
+/// Every place of the workspace that lets people in.
 #[must_use]
-pub fn places(ws: &Workspace, book: &Book, drives: &[String]) -> Vec<Place> {
+pub fn places(ws: &Workspace, book: &Book, drives: &Drives) -> Places {
     let mut out: BTreeSet<Place> = BTreeSet::new();
     let mail: BTreeSet<String> = ws.domains.iter().filter_map(|d| mail_server(ws, &d.name)).collect();
     for server in &ws.servers {
@@ -55,10 +75,56 @@ pub fn places(ws: &Workspace, book: &Book, drives: &[String]) -> Vec<Place> {
     if ws.servers.iter().any(|s| s.roles.contains(&ServerRole::Runner)) {
         out.insert(Place::Mesh);
     }
-    out.extend(drives.iter().map(|id| Place::Drive { id: id.clone() }));
-    // a place somebody is known to be at counts even when nothing else names it any more
-    out.extend(book.holdings.iter().map(|h| h.place.clone()));
-    out.into_iter().collect()
+    if ws.people.iter().any(|person| person.member.is_some()) {
+        out.insert(Place::Shared);
+    }
+    let knows_drives = match drives {
+        Drives::NotRead => false,
+        Drives::Of(ids) => {
+            out.extend(ids.iter().map(|id| Place::Drive { id: id.clone() }));
+            true
+        }
+    };
+    let listed = Places { list: out.iter().cloned().collect(), knows_drives };
+    // a place somebody is known to be at counts, except when nobody can ask it any more
+    out.extend(book.holdings.iter().map(|h| h.place.clone()).filter(|place| !is_gone(ws, place, &listed)));
+    Places { list: out.into_iter().collect(), knows_drives }
+}
+
+/// Whether the place left the workspace, so that nobody can ask it: a server or a page that was removed, a drive that this computer does not have any more.
+#[must_use]
+pub fn is_gone(ws: &Workspace, place: &Place, all: &Places) -> bool {
+    match place {
+        Place::Mail { server } | Place::MailAdmin { server } | Place::Shell { server } => ws.server(server).is_none(),
+        Place::Site { .. } | Place::Previews { .. } | Place::DeployKeys { .. } => !all.list.contains(place),
+        Place::Drive { .. } => all.knows_drives && !all.list.contains(place),
+        // there is one of each, and it is asked wherever the workspace is
+        Place::Mesh | Place::Pages | Place::Shared => false,
+    }
+}
+
+/// The places that the removal of a person reads: all that there are now, without the ones where only somebody who ran the servers can have something.
+#[must_use]
+pub(crate) fn removal_places(ws: &Workspace, who: &Who, admin: bool, member: Option<&str>, all: &Places) -> Vec<Place> {
+    let had_account = ws.person(&who.id).is_some_and(|person| person.account.is_some()) || ws.access.left_accounts.iter().any(|left| left.person == who.id);
+    let concerns = |place: &&Place| match place {
+        Place::MailAdmin { .. } | Place::Previews { .. } => admin,
+        // the list of the keys names accounts: whoever never opened the workspace made none
+        Place::DeployKeys { .. } => had_account,
+        Place::Mail { .. } | Place::Site { .. } | Place::Shell { .. } | Place::Mesh | Place::Drive { .. } | Place::Pages | Place::Shared => true,
+    };
+    let mut out: Vec<Place> = all.list.iter().filter(concerns).cloned().collect();
+    // they can have been the last member that this workspace has in its list
+    if member.is_some() && !out.contains(&Place::Shared) {
+        out.push(Place::Shared);
+    }
+    out
+}
+
+/// Whether the person runs the servers.
+#[must_use]
+pub fn is_admin(ws: &Workspace, person: &str) -> bool {
+    ws.person(person).is_some_and(|found| found.role.allows(Action::ManageServers))
 }
 
 /// Whether the person should have access at the place, by the lists alone.
@@ -73,7 +139,7 @@ pub fn wanted(ws: &Workspace, book: &Book, person: &str, place: &Place, today: u
         // a page is sent through the shared drive
         Place::Pages => found.role.allows(Action::Write),
         // a key belongs to its CI job and not to a role: who made it is asked when the person leaves
-        Place::Mail { .. } | Place::Site { .. } | Place::Mesh | Place::Drive { .. } | Place::DeployKeys { .. } => true,
+        Place::Mail { .. } | Place::Site { .. } | Place::Mesh | Place::Drive { .. } | Place::DeployKeys { .. } | Place::Shared => true,
     }
 }
 
@@ -84,7 +150,7 @@ pub fn wanted(ws: &Workspace, book: &Book, person: &str, place: &Place, today: u
 pub fn wanted_who(ws: &Workspace, book: &Book, who: &Who, place: &Place, today: u32) -> bool {
     let person = match place {
         Place::Mail { .. } | Place::Site { .. } | Place::Pages | Place::Drive { .. } => ws.person_who(who),
-        Place::Shell { .. } | Place::MailAdmin { .. } | Place::Previews { .. } | Place::Mesh | Place::DeployKeys { .. } => ws.person(&who.id),
+        Place::Shell { .. } | Place::MailAdmin { .. } | Place::Previews { .. } | Place::Mesh | Place::DeployKeys { .. } | Place::Shared => ws.person(&who.id),
     };
     person.is_some_and(|person| wanted(ws, book, &person.id, place, today))
 }
@@ -102,45 +168,80 @@ pub fn is_nobodys(ws: &Workspace, book: &Book, place: &Place, entry: &Entry) -> 
         RefKind::SshKey | RefKind::OrderKey | RefKind::Machine | RefKind::DriveMember | RefKind::PageSender => owner.is_none(),
         RefKind::SiteMember => owner.is_none_or(|o| ws.person(&o).is_none()),
         RefKind::Mailbox => !entry.item.id.starts_with(POSTMASTER) && book.kept(&entry.item.id).is_none() && owner.is_none_or(|o| ws.person(&o).is_none()),
-        RefKind::AppPassword | RefKind::ApiKey | RefKind::MailApp | RefKind::MailGrant | RefKind::AdminPassword | RefKind::PreviewLinks | RefKind::DeployKey | RefKind::ServerAccount => false,
+        // The place of these says how they are asked about ([`judge`]).
+        RefKind::AppPassword
+        | RefKind::ApiKey
+        | RefKind::Passkey
+        | RefKind::MailApp
+        | RefKind::MailGrant
+        | RefKind::MailSends
+        | RefKind::MailRights
+        | RefKind::AdminPassword
+        | RefKind::Preview
+        | RefKind::DeployKey
+        | RefKind::ServerAccount
+        | RefKind::Session
+        | RefKind::Starts
+        | RefKind::KeySource
+        | RefKind::PasswordSignIn
+        | RefKind::Member
+        | RefKind::Computer
+        | RefKind::Invitation => false,
     }
 }
 
-/// What a job will do, for the sheet and for the job.
+/// What a job will do, for the sheet: what the last looks say, by the same rules as the job ([`judge::ways_in`]).
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Plan {
-    /// In the order of the work.
-    pub steps: Vec<Work>,
-    /// Keys and apps on other people's mailboxes that a leaving admin may have made. The mail server does not
-    /// say who made them. Sign-ins of apps are not listed: a new administrator's password ends them all. They are in the steps too, unless they were spared.
-    pub foreign: Vec<(Place, Entry)>,
-    /// The places that gave no answer: their steps are tried again until they do.
+    /// The places that the job reads.
+    pub places: Vec<Place>,
+    /// What is there now, by place: what goes, and what is asked about.
+    pub ways: Vec<(Place, Found)>,
+    /// What a person does at systems that the workspace cannot read.
+    pub tasks: Vec<Hand>,
+    /// The places that gave no answer or showed only a part. They are read until they do.
     pub off: Vec<(Place, Words)>,
-    /// Shared accounts, such as `deploy`, that a removed key could sign in to. The sessions of the key are ended there. Accounts that are also in
-    /// [`Choice::everything`] have all their programs ended.
+    /// The person ran the servers and does not any more.
+    pub admin: bool,
+    /// Shared accounts, such as `deploy`, that a removed key could sign in to. Everybody is signed out there. Its services keep running, unless a person says
+    /// that all its programs end.
     pub shared: Vec<(Place, Ref)>,
 }
 
-/// What was chosen on the sheet.
+impl Plan {
+    /// Whether there is nothing to do.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.places.is_empty() && self.tasks.is_empty()
+    }
+
+    /// The things that a person decides about before the job begins ([`RefKind::is_asked_first`]).
+    pub fn asked_first(&self) -> impl Iterator<Item = (&Place, &Found)> {
+        self.ways.iter().filter(|(_, found)| found.whose == Whose::Nobodys && found.item.kind.is_asked_first()).map(|(place, found)| (place, found))
+    }
+}
+
+/// What was answered on the sheet.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Choice {
-    /// Things of [`Plan::foreign`] that stay.
-    pub spare: Vec<Ref>,
-    /// Accounts of [`Plan::shared`] for which "Ends all programs" was chosen.
-    pub everything: Vec<(Place, Ref)>,
+    pub answers: Vec<(WayIn, Word)>,
 }
 
-fn is_foreign(entry: &Entry) -> bool {
-    matches!(entry.item.kind, RefKind::AppPassword | RefKind::ApiKey | RefKind::MailApp)
-}
+impl Choice {
+    #[must_use]
+    pub fn of(&self, place: &Place, item: &Ref) -> Option<Word> {
+        self.answers.iter().find(|(way, _)| way.is(place, item)).map(|(_, word)| *word)
+    }
 
-/// Everything about a person who leaves that the plan of a place needs. The person may be out of the lists
-/// already, when a place answers later.
-#[derive(Clone, Copy)]
-pub struct Leaver<'a> {
-    pub who: &'a Who,
-    /// They ran the servers.
-    pub admin: bool,
+    /// The newest answer counts.
+    pub fn set(&mut self, way: WayIn, word: Word) {
+        self.answers.retain(|(known, _)| !known.same(&way));
+        self.answers.push((way, word));
+    }
+
+    fn decided(&self, by: &str, now: u64) -> Vec<Decided> {
+        self.answers.iter().take(MAX_DECIDED).map(|(way, word)| Decided { way: way.clone(), word: *word, by: by.to_string(), at: now }).collect()
+    }
 }
 
 /// The mailboxes a person takes care of besides their own: shared ones that were assigned to them, and those
@@ -154,274 +255,82 @@ pub fn cared_for(book: &Book, who: &Who, server: &str) -> Vec<Ref> {
     all.into_iter().filter(|a| !who.is(a)).map(|a| Ref::new(RefKind::Mailbox, a, "")).collect()
 }
 
-/// What is to be done at one place that said what is there. `known` is known to be theirs already. The second
-/// list is what a leaving admin may have made for others there.
-#[must_use]
-pub fn at_place(ws: &Workspace, book: &Book, place: &Place, seen: &Seen, leaver: Leaver<'_>, known: &[Ref]) -> (Vec<Work>, Vec<Entry>) {
-    let Leaver { who, admin } = leaver;
-    if let Place::DeployKeys { .. } = place {
-        // a CI job goes on with it: whether a new key takes its place is decided by a person, never by this list
-        let theirs = |e: &&Entry| book.owner_of(place, e).is_some_and(|o| who.is(&o));
-        return (Vec::new(), seen.entries.iter().filter(theirs).cloned().collect());
-    }
-    let mut out = Vec::new();
-    let mut items: Vec<Ref> = known.to_vec();
-    let owned = seen.entries.iter().filter(|e| book.owner_of(place, e).is_some_and(|o| who.is(&o))).map(|e| e.item.clone());
-    let cared = if let Place::Mail { server } = place { cared_for(book, who, server) } else { Vec::new() };
-    for item in owned.chain(cared) {
-        if !items.iter().any(|i| i.same(&item)) {
-            items.push(item);
-        }
-    }
-    let foreign: Vec<Entry> = if admin && matches!(place, Place::Mail { .. }) { seen.entries.iter().filter(|e| is_foreign(e) && !items.iter().any(|i| i.same(&e.item))).cloned().collect() } else { Vec::new() };
-    // a list that was cut may hide more
-    if !items.is_empty() || seen.cut {
-        out.push(Work::Take { place: place.clone(), items, whole: true });
-        if let Place::Drive { id } = place {
-            out.push(Work::Hand(Hand::DriveKey { id: id.clone() }));
-        }
-    }
-    // a member makes no mailboxes: only somebody who ran the server may have a second one
-    if admin || !matches!(place, Place::Mail { .. }) {
-        let count = seen.entries.iter().filter(|e| is_nobodys(ws, book, place, e) && !matches!(&out[..], [Work::Take { items, .. }, ..] if items.iter().any(|i| i.same(&e.item)))).count();
-        if count > 0 {
-            out.push(Work::Hand(Hand::Unassigned { place: place.clone(), count }));
-        }
-    }
-    match place {
-        Place::Site { host, .. } => out.extend(seen.open_mode.iter().map(|mode| Work::Hand(Hand::SiteSignIn { host: host.clone(), mode: mode.clone() }))),
-        Place::Mail { server } if admin => out.push(Work::Hand(Hand::MailForwarding { server: server.clone(), found: seen.outside.clone() })),
-        Place::Shell { server } if admin => {
-            match seen.passwords {
-                Passwords::Taken => out.push(Work::Hand(Hand::ServerPassword { server: server.clone() })),
-                Passwords::NotKnown => out.push(Work::Hand(Hand::ServerSettings { server: server.clone() })),
-                Passwords::KeysOnly | Passwords::NotAsked => {}
-            }
-            if seen.partial {
-                out.push(Work::Hand(Hand::ServerPartial { server: server.clone() }));
-            }
-            if !seen.outside.is_empty() {
-                out.push(Work::Hand(Hand::ServerWays { server: server.clone(), found: seen.outside.clone() }));
-            }
-        }
-        _ => {}
-    }
-    (out, foreign)
-}
-
-/// Whether the place is at a server that is not in the workspace any more: nobody can ask it.
-#[must_use]
-pub fn is_server_gone(ws: &Workspace, place: &Place) -> bool {
-    match place {
-        Place::Mail { server } | Place::MailAdmin { server } | Place::Shell { server } => ws.server(server).is_none(),
-        Place::Site { .. } | Place::Previews { .. } | Place::Mesh | Place::Drive { .. } | Place::Pages | Place::DeployKeys { .. } => false,
-    }
-}
-
-/// The places that the last reading of a job reads: every place of the workspace when the person left, otherwise the ones where the job took something
-/// away. `places` are all of the workspace ([`places`]).
-#[must_use]
-pub fn reading_places(ws: &Workspace, job: &Job, places: &[Place], today: u32) -> Vec<Place> {
-    let who = job.who();
-    let taken = job.steps.iter().filter_map(|step| match &step.work {
-        Work::Take { place, .. } | Work::Look { place, .. } => Some(place),
-        Work::Hours { .. } | Work::Hand(_) => None,
-    });
-    let all: BTreeSet<&Place> = match job.cause {
-        Cause::Removed => taken.chain(places).collect(),
-        Cause::Device(_) | Cause::CameBack => taken.collect(),
-        // whoever is in the group again may be there
-        Cause::Changed => taken.filter(|place| !wanted_who(ws, &ws.access, &who, place, today)).collect(),
-    };
-    // the password of an administrator and the links of a preview are in no list: they are closed by a new one
-    let is_listed = |place: &&Place| !matches!(place, Place::MailAdmin { .. } | Place::Previews { .. });
-    all.into_iter().filter(is_listed).filter(|place| !is_server_gone(ws, place)).cloned().collect()
-}
-
-/// Whether the mailbox has the mark that the last lock wrote into it. The mark of a kept mailbox counts first: its next owner may have left too, and then
-/// it was locked again.
-fn is_locked(book: &Book, job: &Job, mailbox: &Ref) -> bool {
-    let kept = book.kept(&mailbox.id).map(|kept| kept.mark.as_str());
-    let mark = kept.or_else(|| job.locked.iter().rev().find(|(address, _)| address.eq_ignore_ascii_case(&mailbox.id)).map(|(_, mark)| mark.as_str()));
-    mark.is_some_and(|mark| !mark.is_empty() && mark == mailbox.label)
-}
-
-/// What a place still has of the person of `job`, by a look that began after everything was taken away. For example the key of somebody who left, which a
-/// backup put back into the file of the server.
-#[must_use]
-pub fn still_there(ws: &Workspace, job: &Job, place: &Place, seen: &Seen, today: u32) -> Vec<Ref> {
-    let (book, who) = (&ws.access, job.who());
-    let is_wanted = wanted_who(ws, book, &who, place, today);
-    // with a lost device only its own things went: the person has the rest
-    let everything = !is_wanted && matches!(job.cause, Cause::Removed | Cause::Changed);
-    let asked: Vec<&Ref> = job.steps.iter().filter_map(|step| if let Work::Take { place: at, items, .. } = &step.work { (at == place).then_some(items) } else { None }).flatten().collect();
-    let was_taken = |item: &Ref, owner: Option<&String>| {
-        let is_his = |owner: &String| who.is(owner);
-        book.gone.iter().any(|gone| gone.place == *place && gone.item.same(item) && gone.person == job.person && owner.is_none_or(is_his) && (gone.lost || !is_wanted))
-    };
-    // the successor got a password for the mailbox: what is new in it is the successor's, unless the whole server is an old copy
-    let is_handed_over = |address: &str| {
-        let mailbox = seen.entries.iter().find(|entry| entry.item.kind == RefKind::Mailbox && entry.item.id.eq_ignore_ascii_case(address));
-        book.kept(address).is_some_and(|kept| kept.is_handed_over) && mailbox.is_some_and(|entry| is_locked(book, job, &entry.item))
-    };
-    let is_left = |entry: &Entry| {
-        let (item, owner) = (&entry.item, book.owner_of(place, entry));
-        let is_theirs = everything && owner.as_ref().is_some_and(|owner| who.is(owner));
-        match item.kind {
-            // it stays where it is, locked
-            RefKind::Mailbox => (is_theirs || asked.iter().any(|one| one.same(item))) && !is_locked(book, job, item),
-            // somebody decided for each key whether it goes
-            RefKind::DeployKey => asked.iter().any(|one| one.same(item)),
-            // a mail server gives the number of one that went to a new one, which has another name
-            RefKind::AppPassword | RefKind::ApiKey | RefKind::MailApp | RefKind::MailGrant => {
-                (is_theirs && !entry.person.as_deref().is_some_and(is_handed_over)) || asked.contains(&item)
-            }
-            RefKind::SshKey | RefKind::OrderKey | RefKind::SiteMember | RefKind::Machine | RefKind::DriveMember | RefKind::PageSender => is_theirs || was_taken(item, owner.as_ref()),
-            // no place lists these
-            RefKind::AdminPassword | RefKind::PreviewLinks | RefKind::ServerAccount => false,
-        }
-    };
-    let mut left: Vec<Ref> = seen.entries.iter().filter(|entry| is_left(entry)).map(|entry| entry.item.clone()).collect();
-    // a key that is in no file any more can still have a session that it opened
-    if let Sessions::Of(open) = &seen.sessions {
-        let of_theirs = book.gone.iter().filter(|gone| gone.place == *place && gone.item.kind == RefKind::SshKey && open.contains(&gone.item.id) && was_taken(&gone.item, None));
-        for gone in of_theirs {
-            if !left.iter().any(|item| item.same(&gone.item)) {
-                left.push(gone.item.clone());
-            }
-        }
-    }
-    left
-}
-
-struct Builder<'a> {
-    ws: &'a Workspace,
-    book: &'a Book,
-    looks: &'a Looks,
-    person: &'a Person,
-    who: Who,
-    plan: Plan,
-}
-
-impl Builder<'_> {
-    /// What is known to be theirs at a place that did not answer.
-    fn known_at(&self, place: &Place) -> Vec<Ref> {
-        let mut items: Vec<Ref> = self.book.held_by(&self.who.id).filter(|h| h.place == *place).map(|h| h.item.clone()).collect();
-        if let Place::Mail { server } = place {
-            items.extend(cared_for(self.book, &self.who, server).into_iter().filter(|c| !items.iter().any(|i| i.same(c))).collect::<Vec<_>>());
-        }
-        items
-    }
-
-    /// Whether the person could be at a place that did not answer.
-    fn may_be_at(&self, place: &Place) -> bool {
-        match place {
-            // whoever ran the server may have left something at any mailbox of it
-            Place::Mail { server } => self.person.role.allows(Action::ManageServers) || self.person.mail.as_ref().is_some_and(|mail| mail.mailbox != Mailbox::No && mail.domain.name().and_then(|domain| mail_server(self.ws, domain)).as_deref() == Some(server)),
-            // the list of the keys names accounts: whoever never opened the workspace made none
-            Place::DeployKeys { .. } => self.person.account.is_some(),
-            _ => true,
-        }
-    }
-
-    fn place(&mut self, place: &Place, choice: &Choice) {
-        let admin = self.person.role.allows(Action::ManageServers);
-        // these two name nobody: whoever ran the servers may know them
-        let item = match place {
-            Place::MailAdmin { .. } => Some(Ref::new(RefKind::AdminPassword, "", "")),
-            Place::Previews { .. } => Some(Ref::new(RefKind::PreviewLinks, "", "")),
-            _ => None,
-        };
-        if let Some(item) = item {
-            if admin {
-                self.plan.steps.push(Work::Take { place: place.clone(), items: vec![item], whole: false });
-            }
-            return;
-        }
-        let seen = match self.looks.get(place) {
+/// What the looks say about the person of `job`, which nobody has begun yet.
+fn read(ws: &Workspace, job: &Job, looks: &Looks, today: u32) -> Plan {
+    let mut plan = Plan { places: job.places.iter().map(|at| at.place.clone()).collect(), admin: job.admin, ..Plan::default() };
+    plan.tasks.extend(job.steps.iter().filter_map(|step| if let Work::Hand(hand) = &step.work { Some(hand.clone()) } else { None }));
+    for place in &plan.places.clone() {
+        let seen = match looks.get(place) {
             Some(Ok(seen)) => seen,
-            other => {
-                let known = self.known_at(place);
-                if self.may_be_at(place) || !known.is_empty() {
-                    self.plan.steps.push(Work::Look { place: place.clone(), items: known });
-                    if let Some(Err(off)) = other {
-                        self.plan.off.push((place.clone(), off.why.clone()));
-                    }
-                }
-                return;
+            Some(Err(off)) => {
+                plan.off.push((place.clone(), off.why.clone()));
+                continue;
             }
+            None => continue,
         };
-        let (mut works, foreign) = at_place(self.ws, self.book, place, seen, Leaver { who: &self.who, admin }, &[]);
-        let goes: Vec<Ref> = foreign.iter().filter(|e| !choice.spare.iter().any(|s| s.same(&e.item))).map(|e| e.item.clone()).collect();
-        if !goes.is_empty() {
-            match works.first_mut() {
-                Some(Work::Take { items, .. }) => items.extend(goes),
-                _ => works.insert(0, Work::Take { place: place.clone(), items: goes, whole: true }),
+        let judged = judge::ways_in(ws, job, place, seen, today);
+        plan.off.extend(judged.part.into_iter().map(|why| (place.clone(), why)));
+        plan.tasks.extend(judged.tasks);
+        for account in seen.accounts.iter().filter(|account| account.usage == AccountUse::Shared) {
+            let opens = |found: &Found| found.whose == Whose::Theirs && found.item.kind == RefKind::SshKey && account.keys.contains(&found.item.id);
+            if let (true, Some(everything)) = (judged.ways.iter().any(opens), account.everything()) {
+                plan.shared.push((place.clone(), everything));
             }
         }
-        self.plan.foreign.extend(foreign.into_iter().map(|e| (place.clone(), e)));
-        if let Some(Work::Take { items, .. }) = works.first_mut() {
-            self.accounts(place, seen, choice, items);
-        }
-        self.plan.steps.extend(works);
+        plan.ways.extend(judged.ways.into_iter().filter(|found| found.whose != Whose::WithAnother).map(|found| (place.clone(), found)));
     }
-
-    /// Decides what happens to each account the person's keys can sign in to. An account used only by this person has all its programs ended.
-    /// A shared account goes into [`Plan::shared`], and its services keep running unless ending everything was chosen.
-    fn accounts(&mut self, place: &Place, seen: &Seen, choice: &Choice, items: &mut Vec<Ref>) {
-        for account in &seen.accounts {
-            let theirs = account.keys.iter().any(|key| items.iter().any(|i| i.kind == RefKind::SshKey && i.id == *key));
-            let Some(everything) = account.everything().filter(|_| theirs) else { continue };
-            match account.usage {
-                AccountUse::OnePerson => items.push(everything),
-                AccountUse::Shared => {
-                    if choice.everything.iter().any(|(at, one)| at == place && one.same(&everything)) {
-                        items.push(everything.clone());
-                    }
-                    self.plan.shared.push((place.clone(), everything));
-                }
-                AccountUse::Ours => {}
-            }
-        }
-    }
-
-    /// What the person may know and no program can change.
-    fn known(&mut self, now: u64) {
-        let ws = self.ws;
-        let shared_files = !ws.drive.bucket.is_empty() || self.looks.keys().any(|p| matches!(p, Place::Drive { .. }));
-        if !ws.drive.bucket.is_empty() {
-            self.plan.steps.push(Work::Hand(Hand::BucketKey { bucket: ws.drive.bucket.clone() }));
-        }
-        if shared_files {
-            self.plan.steps.push(Work::Hand(Hand::FileLinks { until: now.saturating_add(FILE_LINK_SECONDS) }));
-        }
-        self.plan.steps.push(Work::Hand(Hand::Rooms));
-        if self.person.member.is_some() {
-            self.plan.steps.push(Work::Hand(Hand::SharedPlace));
-        }
-        if self.person.role.allows(Action::ManageServers) {
-            self.plan.steps.extend(admin_knows(ws));
-        }
-    }
+    plan.ways.sort_by_key(|(_, found)| found.item.kind.phase());
+    plan.tasks.sort_by_key(|hand| Work::Hand(hand.clone()).phase());
+    plan
 }
 
-/// What somebody who ran the servers may know and keep.
-fn admin_knows(ws: &Workspace) -> Vec<Work> {
+/// What the person who leaves may know and no program can change.
+fn knows(ws: &Workspace, person: &Person, all: &Places, now: u64) -> Vec<Hand> {
     let mut out = Vec::new();
-    if ws.pages.list.iter().any(|p| p.mode == PageMode::Proxy) {
-        out.push(Work::Hand(Hand::SigningKeys));
+    if !ws.drive.bucket.is_empty() {
+        out.push(Hand::BucketKey { bucket: ws.drive.bucket.clone() });
     }
-    let providers: BTreeSet<&str> = ws.domains.iter().filter_map(|d| d.provider.as_deref()).filter(|p| !p.is_empty()).collect();
-    out.extend(providers.into_iter().map(|name| Work::Hand(Hand::Provider { name: name.to_string() })));
-    out.extend(ws.databases.list.iter().map(|d| Work::Hand(Hand::Database { name: d.name.clone() })));
-    out.extend(ws.runners.secrets.iter().map(|secret| Work::Hand(Hand::RunnerSecret { name: secret.name.clone() })));
+    if !ws.drive.bucket.is_empty() || all.list.iter().any(|place| matches!(place, Place::Drive { .. })) {
+        out.push(Hand::FileLinks { until: now.saturating_add(FILE_LINK_SECONDS) });
+    }
+    out.push(Hand::Rooms);
+    if person.role.allows(Action::ManageServers) {
+        out.extend(admin_knows(ws));
+    }
     out
 }
 
-fn in_order(mut plan: Plan) -> Plan {
-    plan.steps.sort_by_key(Work::phase);
-    plan.steps.truncate(MAX_STEPS);
-    plan
+/// What somebody who ran the servers may know and keep.
+fn admin_knows(ws: &Workspace) -> Vec<Hand> {
+    let mut out = Vec::new();
+    if ws.pages.list.iter().any(|p| p.mode == PageMode::Proxy) {
+        out.push(Hand::SigningKeys);
+    }
+    let mail: BTreeSet<String> = ws.domains.iter().filter_map(|domain| mail_server(ws, &domain.name)).collect();
+    out.extend(mail.into_iter().map(|server| Hand::MailPasswords { server }));
+    let providers: BTreeSet<&str> = ws.domains.iter().filter_map(|d| d.provider.as_deref()).filter(|p| !p.is_empty()).collect();
+    out.extend(providers.into_iter().map(|name| Hand::Provider { name: name.to_string() }));
+    out.extend(ws.databases.list.iter().map(|d| Hand::Database { name: d.name.clone() }));
+    out.extend(ws.runners.secrets.iter().map(|secret| Hand::RunnerSecret { name: secret.name.clone() }));
+    out
+}
+
+/// The job for a person who leaves, before anything was read.
+pub(crate) fn removal_of(ws: &Workspace, person: &Person, choice: &Choice, all: &Places, by: &str, now: u64) -> New {
+    let (who, admin) = (person.who(), person.role.allows(Action::ManageServers));
+    let at_server = |server: &str| {
+        let place = Place::Mail { server: server.to_string() };
+        cared_for(&ws.access, &who, server).into_iter().map(move |mailbox| WayIn::new(&place, mailbox)).collect::<Vec<WayIn>>()
+    };
+    New {
+        member: person.member.clone(),
+        admin,
+        about: ws.servers.iter().flat_map(|server| at_server(&server.id)).collect(),
+        decided: choice.decided(by, now),
+        places: removal_places(ws, &who, admin, person.member.as_deref(), all),
+        works: knows(ws, person, all, now).into_iter().map(Work::Hand).collect(),
+        ..New::of(Cause::Removed, who.clone(), &person.name, by)
+    }
 }
 
 /// What is taken away when a person leaves.
@@ -429,41 +338,13 @@ fn in_order(mut plan: Plan) -> Plan {
 /// # Errors
 ///
 /// The person is unknown.
-pub fn plan_removal(ws: &Workspace, book: &Book, looks: &Looks, places: &[Place], person: &str, choice: &Choice, now: u64) -> Outcome<Plan> {
+pub fn plan_removal(ws: &Workspace, looks: &Looks, places: &Places, person: &str, choice: &Choice, now: u64) -> Outcome<Plan> {
     let person = ws.person(person).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", person))?;
-    let mut builder = Builder { ws, book, looks, person, who: person.who(), plan: Plan::default() };
-    for place in places {
-        builder.place(place, choice);
-    }
-    builder.known(now);
-    Ok(in_order(builder.plan))
+    Ok(read(ws, &removal_of(ws, person, choice, places, "", now).job(Id::new(), now), looks, ws.access.day))
 }
 
-/// What is taken away when one device of a person is lost: the things on that device and nothing
-/// else. The person keeps the rest.
-///
-/// A mail server does not say on which device a sign-in is: with a mailbox there is one step for a person.
-#[must_use]
-pub fn plan_device(ws: &Workspace, person: &str, device: &str) -> Plan {
-    let book = &ws.access;
-    let mut by_place: BTreeMap<Place, Vec<Ref>> = BTreeMap::new();
-    for held in book.held_by(&ws.key_of(person)).filter(|h| !device.is_empty() && h.device.eq_ignore_ascii_case(device)) {
-        by_place.entry(held.place.clone()).or_default().push(held.item.clone());
-    }
-    let mut plan = Plan::default();
-    for (place, items) in by_place {
-        if let Place::Drive { id } = &place {
-            plan.steps.push(Work::Hand(Hand::DriveKey { id: id.clone() }));
-        }
-        plan.steps.push(Work::Take { place, items, whole: false });
-    }
-    if let Some(address) = ws.person(person).filter(|p| p.may_have_mailbox()).and_then(Person::address) {
-        plan.steps.push(Work::Hand(Hand::DeviceMail { address }));
-    }
-    in_order(plan)
-}
-
-/// What is at the sites and concerns a lost device: the deploy keys that the person made. No list says on which device a copy is.
+/// What the systems say about a lost device: the deploy keys that the person made, and their computers in the shared workspace. No list says on which device a
+/// copy of a deploy key is.
 #[derive(Clone, Copy)]
 pub struct Sites<'a> {
     pub looks: &'a Looks,
@@ -471,91 +352,97 @@ pub struct Sites<'a> {
     pub choice: &'a Choice,
 }
 
-/// [`plan_device`], and the deploy keys that the person made: they are decided on, as when the person leaves.
+/// The job for a lost device: the things on that device and nothing else. The person keeps the rest.
+///
+/// A mail server does not say on which device a sign-in is: with a mailbox there is one step for a person.
+pub(crate) fn lost_of(ws: &Workspace, person: &Person, device: &str, sites: Sites<'_>, by: &str, now: u64) -> New {
+    let about: Vec<WayIn> = ws.access.held_by(&person.id).filter(|h| !device.is_empty() && h.device.eq_ignore_ascii_case(device)).map(|held| WayIn::new(&held.place, held.item.clone())).collect();
+    let mut places: BTreeSet<Place> = about.iter().map(|way| way.place.clone()).collect();
+    let of_them = |entry: &Entry| entry.person.as_deref().is_some_and(|named| person.is(named) || person.member.as_deref() == Some(named));
+    // a place that shows nothing of the person has nothing on the device either
+    let may_have = |place: &Place| match (place, sites.looks.get(place)) {
+        (Place::DeployKeys { .. }, _) if person.account.is_none() => false,
+        (Place::Shared, _) if person.member.is_none() => false,
+        (Place::DeployKeys { .. }, Some(Ok(seen))) => seen.entries.iter().any(|entry| ws.access.owner_of(place, entry).is_some_and(|owner| person.is(&owner))),
+        (Place::Shared, Some(Ok(seen))) => seen.entries.iter().any(|entry| entry.item.kind == RefKind::Computer && of_them(entry)),
+        (Place::DeployKeys { .. } | Place::Shared, Some(Err(_)) | None) => true,
+        _ => false,
+    };
+    places.extend(sites.places.iter().filter(|place| may_have(place)).cloned());
+    let mailbox = person.may_have_mailbox().then(|| person.address()).flatten();
+    New {
+        member: person.member.clone(),
+        about,
+        decided: sites.choice.decided(by, now),
+        places: places.into_iter().collect(),
+        works: mailbox.into_iter().map(|address| Work::Hand(Hand::DeviceMail { address })).collect(),
+        ..New::of(Cause::Device(device.to_string()), person.who(), &person.name, by)
+    }
+}
+
+/// What is taken away when one device of a person is lost.
 #[must_use]
 pub fn plan_lost(ws: &Workspace, person: &str, device: &str, sites: Sites<'_>) -> Plan {
-    let mut plan = plan_device(ws, person, device);
-    let Some(who) = ws.person(person).filter(|person| person.account.is_some()).map(Person::who) else {
-        return plan;
-    };
-    for place in sites.places.iter().filter(|place| matches!(place, Place::DeployKeys { .. })) {
-        let Some(Ok(seen)) = sites.looks.get(place) else {
-            plan.steps.push(Work::Look { place: place.clone(), items: Vec::new() });
-            continue;
-        };
-        let (_, theirs) = at_place(ws, &ws.access, place, seen, Leaver { who: &who, admin: false }, &[]);
-        let goes: Vec<Ref> = theirs.iter().filter(|e| !sites.choice.spare.iter().any(|s| s.same(&e.item))).map(|e| e.item.clone()).collect();
-        if !goes.is_empty() {
-            plan.steps.push(Work::Take { place: place.clone(), items: goes, whole: false });
-        }
-        plan.foreign.extend(theirs.into_iter().map(|e| (place.clone(), e)));
-    }
-    in_order(plan)
+    let Some(person) = ws.person(person) else { return Plan::default() };
+    read(ws, &lost_of(ws, person, device, sites, "", 0).job(Id::new(), 0), sites.looks, ws.access.day)
 }
 
 /// What a change of the lists (a group, a role, a rule) takes away: per person, the places they
 /// had access to before and do not have after. Nothing for a change that only gives access. The same
 /// lists on two days are a change too: a membership may end on a day.
+///
+/// Whoever does not run the servers any more loses what an administrator loses who leaves: the password of the mail server is made new, the preview links end,
+/// and what an administrator can leave behind on other mailboxes is asked about.
 #[must_use]
 pub fn plan_change(before: (&Workspace, u32), after: (&Workspace, u32), looks: &Looks, places: &[Place]) -> Vec<(String, Plan)> {
     let ((before, day), (after, today)) = (before, after);
     let book = &before.access;
-    let mut found: BTreeMap<String, Plan> = BTreeMap::new();
     let lost = |person: &str, place: &Place| wanted(before, book, person, place, day) && !wanted(after, &after.access, person, place, today);
+    let mut found: BTreeMap<String, BTreeSet<Place>> = BTreeMap::new();
     for place in places {
-        let mut items: BTreeMap<String, Vec<Ref>> = BTreeMap::new();
+        let mut there: BTreeSet<String> = BTreeSet::new();
         if let Some(Ok(seen)) = looks.get(place) {
-            for entry in &seen.entries {
-                if let Some(owner) = book.owner_of(place, entry) {
-                    items.entry(before.key_of(&owner)).or_default().push(entry.item.clone());
-                }
-            }
+            there.extend(seen.entries.iter().filter_map(|entry| book.owner_of(place, entry)).map(|owner| before.key_of(&owner)));
         } else {
-            for held in book.holdings.iter().filter(|h| h.place == *place) {
-                items.entry(held.person.clone()).or_default().push(held.item.clone());
-            }
+            there.extend(book.holdings.iter().filter(|h| h.place == *place).map(|held| held.person.clone()));
         }
         // the look may be from before they came in: everybody who leaves the group of a place is tried there
         if let Some(group) = book.group_of(place).or_else(|| after.access.group_of(place)) {
-            for member in before.members_of(group, Closure::Effective, day) {
-                items.entry(member.person).or_default();
-            }
+            there.extend(before.members_of(group, Closure::Effective, day).into_iter().map(|member| member.person));
         }
-        for (person, refs) in items {
+        for person in there {
             // a mailbox belongs to the person, not to a group
-            if matches!(place, Place::Mail { .. }) || !lost(&person, place) {
-                continue;
-            }
-            let plan = found.entry(person).or_default();
-            plan.steps.push(if refs.is_empty() || !matches!(looks.get(place), Some(Ok(_))) { Work::Look { place: place.clone(), items: refs } } else { Work::Take { place: place.clone(), items: refs, whole: true } });
-            if let Place::Drive { id } = place {
-                plan.steps.push(Work::Hand(Hand::DriveKey { id: id.clone() }));
-            }
-            if let Some(Err(off)) = looks.get(place) {
-                plan.off.push((place.clone(), off.why.clone()));
-            }
-        }
-        // a person who may not run servers any more knows what an admin knows
-        if matches!(place, Place::MailAdmin { .. } | Place::Previews { .. }) {
-            let kind = if matches!(place, Place::MailAdmin { .. }) { RefKind::AdminPassword } else { RefKind::PreviewLinks };
-            for person in before.people.iter().filter(|p| p.role.allows(Action::ManageServers)).map(|p| p.id.clone()) {
-                if lost(&person, place) {
-                    found.entry(person).or_default().steps.push(Work::Take { place: place.clone(), items: vec![Ref::new(kind, "", "")], whole: false });
-                }
+            if !matches!(place, Place::Mail { .. }) && lost(&person, place) {
+                found.entry(person).or_default().insert(place.clone());
             }
         }
     }
-    let runs = |ws: &Workspace, person: &str| ws.person(person).is_some_and(|p| p.role.allows(Action::ManageServers));
-    for person in before.people.iter().map(|p| p.id.clone()).filter(|p| runs(before, p) && !runs(after, p)) {
-        let knows = admin_knows(before);
-        if !knows.is_empty() {
-            found.entry(person).or_default().steps.extend(knows);
-        }
+    let was_admin: BTreeSet<String> = before.people.iter().map(|p| p.id.clone()).filter(|p| is_admin(before, p) && !is_admin(after, p)).collect();
+    for person in &was_admin {
+        let theirs = found.entry(person.clone()).or_default();
+        // on the mailboxes of others and at the servers they can have left something that no list names
+        theirs.extend(places.iter().filter(|place| matches!(place, Place::Mail { .. }) || lost(person, place)).cloned());
     }
-    for (person, work) in stricter_rules((before, day), (after, today), looks) {
-        found.entry(person).or_default().steps.push(work);
+    let mut tasks: BTreeMap<String, Vec<Hand>> = BTreeMap::new();
+    for person in &was_admin {
+        tasks.entry(person.clone()).or_default().extend(admin_knows(before));
     }
-    found.into_iter().map(|(person, plan)| (person, in_order(plan))).collect()
+    for (person, hand) in stricter_rules((before, day), (after, today), looks) {
+        tasks.entry(person).or_default().push(hand);
+    }
+    let people: BTreeSet<String> = found.keys().chain(tasks.keys()).cloned().collect();
+    let plan_of = |person: String| {
+        let who = before.person(&person).map_or_else(|| Who { id: person.clone(), address: None }, Person::who);
+        let new = New {
+            admin: was_admin.contains(&person),
+            places: found.get(&person).into_iter().flatten().cloned().collect(),
+            works: tasks.get(&person).into_iter().flatten().cloned().map(Work::Hand).collect(),
+            ..New::of(Cause::Changed, who, "", "")
+        };
+        let plan = read(after, &new.job(Id::new(), 0), looks, today);
+        (person, plan)
+    };
+    people.into_iter().map(plan_of).filter(|(_, plan)| !plan.is_empty()).collect()
 }
 
 /// The rules that come to something at a system today: the length of a sign-in is set at the sites, the
@@ -565,7 +452,7 @@ pub static RULES_AT_WORK: [PolicyField; 3] = [PolicyField::CredentialHours, Poli
 /// What stricter rules ask of the people they newly hold for. No system can do these by itself: which of
 /// the devices goes is the person's choice, and the company's login is set up at the site. Only a rule or
 /// the tree of the groups that changed asks: a person who joins a group is not asked about.
-fn stricter_rules((before, day): (&Workspace, u32), (after, today): (&Workspace, u32), looks: &Looks) -> Vec<(String, Work)> {
+fn stricter_rules((before, day): (&Workspace, u32), (after, today): (&Workspace, u32), looks: &Looks) -> Vec<(String, Hand)> {
     let book = &after.access;
     let rules = |person: &str| (before.policy_of_person(person, day), after.policy_of_person(person, today));
     let here = |person: &str| before.person(person).is_some() && after.person(person).is_some();
@@ -578,7 +465,7 @@ fn stricter_rules((before, day): (&Workspace, u32), (after, today): (&Workspace,
     for person in holders.into_iter().filter(|p| here(p)) {
         let ((was, is), count) = (rules(&person), book.devices_of(&person).len());
         if is.max_devices < was.max_devices && count > usize::from(is.max_devices) {
-            out.push((person, Work::Hand(Hand::Devices { count, max: is.max_devices })));
+            out.push((person, Hand::Devices { count, max: is.max_devices }));
         }
     }
     for (place, look) in looks {
@@ -587,7 +474,7 @@ fn stricter_rules((before, day): (&Workspace, u32), (after, today): (&Workspace,
         for person in members.into_iter().filter(|p| here(p)) {
             let (was, is) = rules(&person);
             if is.sso_required && !was.sso_required {
-                out.push((person, Work::Hand(Hand::CompanyLogin { host: host.clone() })));
+                out.push((person, Hand::CompanyLogin { host: host.clone() }));
             }
         }
     }
@@ -619,20 +506,13 @@ pub fn plan_hours(ws: &Workspace, book: &Book, looks: &Looks, today: u32) -> Vec
 /// Who is at a place that is for one group and is not in that group: found by a look, whenever they came in.
 /// They may be there on purpose, so nothing goes by itself: the screen names them and asks.
 #[must_use]
-pub fn strangers(ws: &Workspace, book: &Book, looks: &Looks, today: u32) -> Vec<(String, Vec<Work>)> {
+pub fn strangers(ws: &Workspace, book: &Book, looks: &Looks, today: u32) -> Vec<(String, Place)> {
     let mut out = Vec::new();
     for (place, look) in looks {
         let (Some(_), Ok(seen)) = (book.group_of(place).filter(|g| ws.groups.get(g).is_some()), look) else { continue };
-        let mut theirs: BTreeMap<String, Vec<Ref>> = BTreeMap::new();
-        for entry in &seen.entries {
-            if let Some(owner) = book.owner_of(place, entry).filter(|o| ws.person(o).is_some() && !wanted(ws, book, o, place, today)) {
-                theirs.entry(ws.key_of(&owner)).or_default().push(entry.item.clone());
-            }
-        }
-        out.extend(theirs.into_iter().map(|(person, items)| {
-            let key = if let Place::Drive { id } = place { Some(Work::Hand(Hand::DriveKey { id: id.clone() })) } else { None };
-            (person, std::iter::once(Work::Take { place: place.clone(), items, whole: true }).chain(key).collect())
-        }));
+        let is_stranger = |owner: &String| ws.person(owner).is_some() && !wanted(ws, book, owner, place, today);
+        let there: BTreeSet<String> = seen.entries.iter().filter_map(|entry| book.owner_of(place, entry)).filter(is_stranger).map(|owner| ws.key_of(&owner)).collect();
+        out.extend(there.into_iter().map(|person| (person, place.clone())));
     }
     out
 }

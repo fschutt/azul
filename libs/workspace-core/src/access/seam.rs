@@ -36,12 +36,12 @@ impl Off {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Take {
     pub place: Place,
-    /// The person: a system finds what is theirs by the mail address, when they have one.
+    /// Whose they are, for the notes that a system keeps.
     pub person: Who,
-    /// The things that are known to be theirs.
+    /// The things to take away, all of one kind. Nothing else is touched: what another person has there stays, also when it is new.
     pub items: Vec<Ref>,
-    /// Also everything the place itself says is theirs when the work runs.
-    pub whole: bool,
+    /// The accounts of a server whose programs all end too: before the keys of `items` go, because a program can write a key back, and once more after it.
+    pub accounts: Vec<String>,
 }
 
 /// Things that could not be taken away, and why.
@@ -54,23 +54,18 @@ pub struct Stuck {
 
 /// What came of it, as a second look at the place says.
 ///
-/// Every thing is taken away by itself. When a server does not take the change of who may give it orders, the SSH keys of the person go all the same, and
-/// the keys for orders are in `stuck` with the reason.
+/// Whether the person is out is not said here. Only the next reading of the place says it, also about the machines that did not answer.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Taken {
     /// What is gone.
     pub gone: Vec<Ref>,
     /// What is still there.
     pub left: Vec<Ref>,
-    /// What could not be taken away, or not be looked at again. The step stays open while something is here.
+    /// What could not be taken away, or not be looked at again.
     pub stuck: Vec<Stuck>,
-    /// The machines that did not take it, by name: access is still open there.
-    pub missed: Vec<String>,
-    /// Why access may still be open although nothing of `left` is there: the step stays open with it.
-    pub open: Option<Words>,
     /// What the person left behind that lets nobody in, for example versions of a page: a person is asked whether it stays.
     pub left_behind: Option<Words>,
-    /// The accounts on a server where a removed key was back in the file when it was read again. The step then stays open.
+    /// The accounts on a server where a removed key was back in the file when it was read again.
     pub back: Vec<Account>,
     /// What was stopped with the accounts that ended.
     pub kept: Vec<Aside>,
@@ -86,11 +81,6 @@ impl Taken {
             None => self.stuck.push(Stuck { items: items.into_iter().collect(), off }),
         }
     }
-
-    /// Everything that is not gone, for the names on the page.
-    pub fn not_gone(&self) -> impl Iterator<Item = &Ref> {
-        self.left.iter().chain(self.stuck.iter().flat_map(|stuck| &stuck.items))
-    }
 }
 
 /// The systems of a workspace.
@@ -102,12 +92,11 @@ pub trait AccessSystems: Send + Sync {
     /// The place cannot be reached, or cannot say.
     fn look(&self, place: &Place) -> Result<Seen, Off>;
 
-    /// Takes away what [`Take`] says, ends the sessions that came of it, and looks again. Doing it
-    /// twice is the same as doing it once: what is gone already counts as gone.
+    /// Takes away what [`Take`] names, and nothing beside it. Doing it twice is the same as doing it once: what is gone already counts as gone.
     ///
     /// # Errors
     ///
-    /// The place cannot be reached or refused. Part of it may have happened: the step stays open.
+    /// The place cannot be reached or refused. Part of it may have happened: the place is read again.
     fn take(&self, take: &Take) -> Result<Taken, Off>;
 
     /// Lets a sign-in at `place` last at most `hours`. Returns the machines that did not take it.

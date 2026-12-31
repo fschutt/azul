@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::access::way::Job;
 use crate::{
     admin_model::{Id, Who},
     words::Words,
@@ -10,21 +11,27 @@ use crate::{
 
 /// The most finished jobs that are kept. The log has all of them.
 pub const MAX_FINISHED: usize = 300;
-/// The most steps that are open at the same time, in all jobs together. An open one is never dropped: a change
+/// The most ways in, places and steps that are open at the same time, in all jobs together. An open one is never dropped: a change
 /// that needs more is refused. With this many the saved file stays below its limit
 /// ([`crate::limits::Limits::saved_file_bytes`]), else nothing could be saved any more.
 pub const MAX_OPEN: usize = 10_000;
 /// The most steps of one job.
 pub const MAX_STEPS: usize = 2_000;
+/// The most ways in of one job. When a place shows more, the job says that it was not read as a whole, and shows the next ones when these are gone.
+pub const MAX_WAYS: usize = 2_000;
+/// The most marks of locked mailboxes. The oldest go first: an old copy of such a mailbox is then not noticed.
+pub const MAX_MARKS: usize = 5_000;
+/// The most answers that were given on the sheet and wait for the first reading.
+pub const MAX_DECIDED: usize = MAX_WAYS;
 /// The most things people are known to hold.
 pub const MAX_HOLDINGS: usize = 20_000;
 /// The most things taken away that are remembered, so that one that comes back is noticed.
 pub const MAX_GONE: usize = 5_000;
 /// The most accounts with stopped programs that are remembered. The oldest is dropped first, and its server still has the list.
 pub const MAX_STOPPED: usize = 100;
-/// The most things of [`Seen::outside`] that are named.
+/// The most names in one list of names.
 pub const MAX_OUTSIDE: usize = 100;
-/// The most things one look reports. A system with more is [`Seen::cut`], and nothing is proven by it.
+/// The most things one look reports. A system with more was read only in part ([`Seen::part`]), and nothing is proven by it.
 pub const MAX_REFS: usize = 20_000;
 
 /// A place that lets people in.
@@ -48,6 +55,8 @@ pub enum Place {
     Pages,
     /// The keys that a CI job deploys a site with. Whoever made one may have a copy of it.
     DeployKeys { host: String, network: String },
+    /// The shared workspace: its members, their computers and the open invitations.
+    Shared,
 }
 
 impl Place {
@@ -57,8 +66,8 @@ impl Place {
     pub fn phase(&self) -> Phase {
         match self {
             Place::MailAdmin { .. } => Phase::Administration,
-            // a version that is on its way goes live at any minute
-            Place::Mail { .. } | Place::Site { .. } | Place::Previews { .. } | Place::Pages => Phase::Sessions,
+            // a version that is on its way goes live at any minute, and a member of the shared workspace can change what all the others see
+            Place::Mail { .. } | Place::Site { .. } | Place::Previews { .. } | Place::Pages | Place::Shared => Phase::Sessions,
             Place::Shell { .. } | Place::DeployKeys { .. } => Phase::Keys,
             Place::Mesh | Place::Drive { .. } => Phase::Memberships,
         }
@@ -77,6 +86,7 @@ impl Place {
             Place::Drive { .. } => "azworkspace-access-place-drive",
             Place::Pages => "azworkspace-access-place-pages",
             Place::DeployKeys { .. } => "azworkspace-site-keys-title",
+            Place::Shared => "azworkspace-access-place-shared",
         }
     }
 }
@@ -87,7 +97,11 @@ pub enum Phase {
     /// The administration of a server.
     Administration,
     Sessions,
+    /// The keys that may give orders to a server. They go before the SSH keys: an order puts an SSH key into the file of an account.
+    OrderKeys,
     Keys,
+    /// What is still open or runs at a server after the keys are gone.
+    Programs,
     Memberships,
     /// New keys for what is shared, after the person is out.
     Rekey,
@@ -100,20 +114,29 @@ pub enum Phase {
 pub enum RefKind {
     /// A mailbox. The id is the address.
     Mailbox,
-    /// An app password on a mailbox. The id is `account/credential`.
+    /// An app password on a mailbox. The id is `account/credential/made`, for example `c7/2/2026-12-01T10:00:00Z`, or `c7/2/-` when the mail server does not
+    /// say when it was made.
     AppPassword,
-    /// An API key on a mailbox. The id is `account/credential`.
+    /// An API key on a mailbox. The id is `account/credential/made`.
     ApiKey,
-    /// An app that somebody registered at the mail server. The id is the server's.
+    /// The fingerprint reader of a laptop or a security key that opens a mailbox. The id is `account/credential/made`.
+    Passkey,
+    /// An app that somebody registered at the mail server. The id is `app/made`.
     MailApp,
-    /// A sign-in of an app or a device on a mailbox (an OAuth grant). The id is `account/grant`.
+    /// A sign-in of an app or a device on a mailbox (an OAuth grant). The id is `account/grant/made`.
     MailGrant,
-    /// The administrator's password, and with it every token of the server. The id is empty.
+    /// What sends mail elsewhere: a rule of a mailbox, a relay, a mailing list with an address of another domain. The id is the hash of all that the mail
+    /// server says about it, so a changed one is another one.
+    MailSends,
+    /// What a mailbox may do that not every one may, for example administer the mail server. The id is the address and the hash of the rights.
+    MailRights,
+    /// The administrator's password, and with it every token of the server. The id has 16 digits that are others for each password.
     AdminPassword,
     /// A member of the team of a site. The id is the member's.
     SiteMember,
-    /// The preview links of a site.
-    PreviewLinks,
+    /// A preview link of a site. The id is `version/end`.
+    #[serde(alias = "PreviewLinks")]
+    Preview,
     /// A public key that may sign in. The id is its fingerprint.
     SshKey,
     /// A machine of the runners. The id is its name.
@@ -124,43 +147,178 @@ pub enum RefKind {
     PageSender,
     /// A deploy key of a site. The id is the one on the list of the servers, the label its name and its last use.
     DeployKey,
-    /// All programs and services of an account on a server ([`Ends::EverythingOf`]). The id is the account name, for example `deploy`.
-    /// It is listed next to the ssh keys that are removed.
+    /// All programs and services of an account on a server. The id is the account name, for example `deploy`. No place lists it: a person says that
+    /// everything of this account ends.
     ServerAccount,
     /// A key that may give orders to a server: to the program there that runs as root. The id is the short form of the key, the label the name that the
     /// computer with the key gave itself, for example `Clara, laptop`.
     OrderKey,
+    /// An open SSH session of a server. The id is `account/start of the server/name`, for example `deploy/8c1f.../session-12.scope`.
+    Session,
+    /// Something of an account of a server that runs or starts by itself, also when nobody signs in: a service, a crontab. The id is `account/kind/name`,
+    /// for example `deploy/job/var/spool/cron/crontabs/deploy`.
+    Starts,
+    /// A way into a server without a line in a key file, for example certificates of an authority, or a line that this program cannot read. The id is a
+    /// hash of it.
+    KeySource,
+    /// A server takes passwords. The id is empty.
+    PasswordSignIn,
+    /// A member of the shared workspace. The id is the member's.
+    Member,
+    /// A computer of a member of the shared workspace. The id is the computer's, the label its name.
+    Computer,
+    /// An open invitation into the shared workspace. The id is the invitation's.
+    Invitation,
 }
 
-/// What is ended on a server when an ssh key is removed from the `authorized_keys` file of an account.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Ends {
-    /// The ssh sessions that were opened with this key. Services of the account and sessions of other keys keep running.
-    SessionsOfKey,
-    /// All programs and services of the named account.
-    EverythingOf(String),
-}
-
-impl Ends {
-    /// The [`Ends`] of an item: an ssh key ends its sessions, a server account ends everything. `None` for all other kinds, such as mailboxes.
+impl RefKind {
+    /// When it is its turn. Whoever has the administration undoes the rest, so that goes first. The key for orders goes before the SSH key, because an order
+    /// puts an SSH key back. Sessions go after the keys, because somebody could sign in again with the key.
     #[must_use]
-    pub fn of(item: &Ref) -> Option<Ends> {
-        match item.kind {
-            RefKind::SshKey => Some(Ends::SessionsOfKey),
-            RefKind::ServerAccount => Some(Ends::EverythingOf(item.id.clone())),
+    pub fn phase(self) -> Phase {
+        match self {
+            RefKind::AdminPassword => Phase::Administration,
             RefKind::Mailbox
             | RefKind::AppPassword
             | RefKind::ApiKey
+            | RefKind::Passkey
             | RefKind::MailApp
             | RefKind::MailGrant
+            | RefKind::MailSends
+            | RefKind::MailRights
+            | RefKind::SiteMember
+            | RefKind::Preview
+            | RefKind::PageSender
+            | RefKind::Member
+            | RefKind::Computer
+            | RefKind::Invitation => Phase::Sessions,
+            RefKind::OrderKey => Phase::OrderKeys,
+            RefKind::SshKey | RefKind::DeployKey | RefKind::KeySource | RefKind::PasswordSignIn => Phase::Keys,
+            RefKind::Session | RefKind::Starts | RefKind::ServerAccount => Phase::Programs,
+            RefKind::Machine | RefKind::DriveMember => Phase::Memberships,
+        }
+    }
+
+    /// Whether another thing can have the same id later. A machine of the runners and a device of a drive are known by a name, and somebody else's can have it
+    /// by now. One that is there again is asked about and does not go by itself.
+    #[must_use]
+    pub fn comes_again(self) -> bool {
+        match self {
+            RefKind::Machine | RefKind::DriveMember => true,
+            RefKind::Mailbox
+            | RefKind::AppPassword
+            | RefKind::ApiKey
+            | RefKind::Passkey
+            | RefKind::MailApp
+            | RefKind::MailGrant
+            | RefKind::MailSends
+            | RefKind::MailRights
             | RefKind::AdminPassword
             | RefKind::SiteMember
-            | RefKind::PreviewLinks
+            | RefKind::Preview
+            | RefKind::SshKey
+            | RefKind::PageSender
+            | RefKind::DeployKey
+            | RefKind::ServerAccount
+            | RefKind::OrderKey
+            | RefKind::Session
+            | RefKind::Starts
+            | RefKind::KeySource
+            | RefKind::PasswordSignIn
+            | RefKind::Member
+            | RefKind::Computer
+            | RefKind::Invitation => false,
+        }
+    }
+
+    /// Whether several machines have it, for example the servers of a site. A list from which one of them is missing says nothing about that one, so the thing
+    /// is taken away again until all of them answer.
+    #[must_use]
+    pub fn is_on_many(self) -> bool {
+        match self {
+            RefKind::SiteMember | RefKind::Preview | RefKind::DeployKey | RefKind::PageSender | RefKind::Machine => true,
+            RefKind::Mailbox
+            | RefKind::AppPassword
+            | RefKind::ApiKey
+            | RefKind::Passkey
+            | RefKind::MailApp
+            | RefKind::MailGrant
+            | RefKind::MailSends
+            | RefKind::MailRights
+            | RefKind::AdminPassword
+            | RefKind::SshKey
+            | RefKind::DriveMember
+            | RefKind::ServerAccount
+            | RefKind::OrderKey
+            | RefKind::Session
+            | RefKind::Starts
+            | RefKind::KeySource
+            | RefKind::PasswordSignIn
+            | RefKind::Member
+            | RefKind::Computer
+            | RefKind::Invitation => false,
+        }
+    }
+
+    /// Whether it is remembered after it was taken away, so that one that is there again is noticed, for example because a server came back from an old copy.
+    /// A locked mailbox is known by its mark ([`Mark`]). The rest is made new and not taken away, or never has the same id again.
+    #[must_use]
+    pub fn is_remembered(self) -> bool {
+        match self {
+            RefKind::AppPassword
+            | RefKind::ApiKey
+            | RefKind::Passkey
+            | RefKind::MailApp
+            | RefKind::MailGrant
+            | RefKind::SiteMember
+            | RefKind::SshKey
             | RefKind::Machine
             | RefKind::DriveMember
             | RefKind::PageSender
+            | RefKind::OrderKey
+            | RefKind::Member
+            | RefKind::Computer => true,
+            RefKind::Mailbox
+            | RefKind::MailSends
+            | RefKind::MailRights
+            | RefKind::AdminPassword
+            | RefKind::Preview
             | RefKind::DeployKey
-            | RefKind::OrderKey => None,
+            | RefKind::ServerAccount
+            | RefKind::Session
+            | RefKind::Starts
+            | RefKind::KeySource
+            | RefKind::PasswordSignIn
+            | RefKind::Invitation => false,
+        }
+    }
+
+    /// Whether the sheet asks about it before the removal begins: something that may work for others, on a mailbox or in a CI job. The other questions come
+    /// when the person has no way in any more, because until then the answer could change.
+    #[must_use]
+    pub fn is_asked_first(self) -> bool {
+        match self {
+            RefKind::AppPassword | RefKind::ApiKey | RefKind::Passkey | RefKind::MailApp | RefKind::DeployKey => true,
+            RefKind::Mailbox
+            | RefKind::MailGrant
+            | RefKind::MailSends
+            | RefKind::MailRights
+            | RefKind::AdminPassword
+            | RefKind::SiteMember
+            | RefKind::Preview
+            | RefKind::SshKey
+            | RefKind::Machine
+            | RefKind::DriveMember
+            | RefKind::PageSender
+            | RefKind::ServerAccount
+            | RefKind::OrderKey
+            | RefKind::Session
+            | RefKind::Starts
+            | RefKind::KeySource
+            | RefKind::PasswordSignIn
+            | RefKind::Member
+            | RefKind::Computer
+            | RefKind::Invitation => false,
         }
     }
 }
@@ -186,7 +344,7 @@ pub enum Names {
     Of(Vec<String>),
 }
 
-/// What stops when all programs of an account are ended ([`Ends::EverythingOf`]), by name. The page shows it before the click.
+/// What stops when all programs of an account are ended, by name. The page shows it before the click.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Stops {
     /// Services, and the timers and sockets that start them: `site.service`, `site.timer`.
@@ -199,14 +357,28 @@ pub struct Stops {
     pub sites: Names,
 }
 
-/// An account on a server that has at least one key in its `authorized_keys` file.
+/// Things that a place listed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Refs {
+    #[default]
+    NotKnown,
+    Of(Vec<Ref>),
+}
+
+/// An account on a server that has a key in its `authorized_keys` file, or had one that was taken out.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Account {
     pub name: String,
     pub usage: AccountUse,
     /// The fingerprints of its keys.
     pub keys: Vec<String>,
+    /// The fingerprints of the keys that were taken out of it because somebody left. Whoever had one could leave something in the account.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub had: Vec<String>,
     pub stops: Stops,
+    /// What runs there or starts by itself ([`RefKind::Starts`]).
+    #[serde(skip)]
+    pub starts: Refs,
 }
 
 impl Account {
@@ -223,13 +395,39 @@ impl Account {
 /// The ssh sessions that are open at a server.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Sessions {
-    /// The place is not a server, or its ssh log could not be used to match sessions to keys.
+    /// The place is not a server.
     #[default]
+    NotAsked,
+    /// The server could not say which sessions there are.
     NotKnown,
-    /// One entry per open session: the fingerprint of its key, `by-password` for a password, `-` when the log has no entry for it.
-    /// The session of AzWorkspace itself is left out.
-    Of(Vec<String>),
+    /// Without the session of AzWorkspace itself.
+    Of(Vec<Session>),
 }
+
+/// An open ssh session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Session {
+    /// A [`RefKind::Session`].
+    pub item: Ref,
+    pub account: String,
+    pub by: SessionBy,
+}
+
+/// How a session was opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionBy {
+    /// With the key that has this fingerprint.
+    Key(String),
+    /// With a password.
+    Password,
+    /// The log of the server has no line about it, or it was a certificate: its name does not say whose it is.
+    NotKnown,
+    /// It began before these keys were taken out of its account, and should have ended with them.
+    Old(Vec<String>),
+}
+
+/// The most letters of a label. A label can be a whole line about a relay or a mailing list, with the addresses that get the mail.
+const LABEL_LETTERS: usize = 120;
 
 /// One thing that lets somebody in.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -246,7 +444,7 @@ impl Ref {
     #[must_use]
     pub fn new(kind: RefKind, id: impl Into<String>, label: impl Into<String>) -> Ref {
         let label: String = label.into();
-        Ref { kind, id: id.into(), label: crate::mesh::clean_text(&label, 80) }
+        Ref { kind, id: id.into(), label: crate::mesh::clean_text(&label, LABEL_LETTERS) }
     }
 
     /// The same key opens one more account of the server: `clara: ssh-ed25519 clara@laptop` becomes `clara, deploy: ssh-ed25519 clara@laptop`.
@@ -263,6 +461,23 @@ impl Ref {
     pub fn same(&self, other: &Ref) -> bool {
         self.kind == other.kind && self.id.eq_ignore_ascii_case(&other.id)
     }
+
+    /// Whether another thing can have the same id later. Besides the kinds that [`RefKind::comes_again`] names, this is a thing of a mail server that does not
+    /// say when it was made: the server gives the number of one that ended to a new one.
+    #[must_use]
+    pub fn comes_again(&self) -> bool {
+        self.kind.comes_again() || (matches!(self.kind, RefKind::AppPassword | RefKind::ApiKey | RefKind::Passkey | RefKind::MailApp | RefKind::MailGrant) && self.id.ends_with("/-"))
+    }
+
+    /// The account of a server that this belongs to: `deploy` for `deploy/unit/site.service`. `None` for a thing that belongs to no account.
+    #[must_use]
+    pub fn account(&self) -> Option<&str> {
+        match self.kind {
+            RefKind::Session | RefKind::Starts => self.id.split_once('/').map(|(account, _)| account),
+            RefKind::ServerAccount => Some(&self.id),
+            _ => None,
+        }
+    }
 }
 
 /// Something of a place, with what the place says about it.
@@ -273,52 +488,48 @@ pub struct Entry {
     pub person: Option<String>,
     /// When it was made (seconds since 1970), when the place knows.
     pub made_at: Option<u64>,
+    /// Who made it for somebody else: the one who wrote an invitation.
+    pub maker: Option<String>,
 }
 
-/// Whether sshd on a server accepts passwords.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Passwords {
-    /// The place is not a server.
-    #[default]
-    NotAsked,
-    Taken,
-    KeysOnly,
-    /// The settings of sshd could not be read. The paths of its key files are then unknown too.
-    NotKnown,
+impl Entry {
+    /// A thing of which the place says no more than what it is.
+    #[must_use]
+    pub fn of(item: Ref) -> Entry {
+        Entry { item, person: None, made_at: None, maker: None }
+    }
 }
 
 /// What a look at a place found.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Seen {
     pub entries: Vec<Entry>,
-    /// The list was cut: nothing may be proven with it.
-    pub cut: bool,
+    /// The keys of this computer. They are not in [`Seen::entries`], because no list of keys to take away may offer them.
+    pub own: Vec<Ref>,
+    /// Why this look does not show everybody who gets in here. Empty: it does. For example a server of a site that gave no answer, or a list with more
+    /// entries than one look reports. Nothing is proven to be gone by such a look.
+    pub part: Vec<Words>,
     /// How long a sign-in lasts here, in hours.
     pub hours: Option<u64>,
     /// People get in here in a way that no list of people names (a passkey, a company login).
     pub open_mode: Option<String>,
-    /// Whether the server accepts passwords besides keys.
-    pub passwords: Passwords,
-    /// Only a part of the place could be read: the keys of one login of a server, without the others.
-    pub partial: bool,
-    /// What else lets somebody in or sends something out, by name: a mailing list with an address of another
-    /// domain, a hook, a program that hands out keys. A person has to look at these.
-    pub outside: Vec<String>,
-    /// The accounts on a server that have at least one key.
+    /// The accounts on a server that have a key or had one.
     pub accounts: Vec<Account>,
     pub sessions: Sessions,
-    /// Machines of the place that gave no answer or have an older list, by name: a server of a site, a member of the runners. They may still let in
-    /// whoever is not in `entries`.
-    pub missed: Vec<String>,
 }
 
 impl Seen {
-    /// Why this look does not show everybody who gets in here. None: it does.
+    /// The machines of the place that gave no answer or have an older list, by name: a server of a site, a member of the runners. They may still let in
+    /// whoever is not in [`Seen::entries`].
     #[must_use]
-    pub fn unread(&self) -> Vec<Words> {
-        let part = (self.cut || self.partial).then(|| Words::new("azworkspace-access-read-part"));
-        let missed = (!self.missed.is_empty()).then(|| Words::new("azworkspace-access-open-missed").arg("names", outside_names(self.missed.clone()).join(", ")));
-        part.into_iter().chain(missed).collect()
+    pub fn missed(names: Vec<String>) -> Option<Words> {
+        (!names.is_empty()).then(|| Words::new("azworkspace-access-read-missed").arg("names", outside_names(names).join(", ")))
+    }
+
+    /// The place has more than one look reports, or a part of it could not be read.
+    #[must_use]
+    pub fn cut() -> Words {
+        Words::new("azworkspace-access-read-part")
     }
 }
 
@@ -367,11 +578,9 @@ impl Cause {
     }
 }
 
-/// What no program can take away.
+/// What is no way in at a place of the workspace, and what only a person can do.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Hand {
-    /// Things at a place that belong to nobody the workspace knows.
-    Unassigned { place: Place, count: usize },
     /// The keys that sign the pages.
     SigningKeys,
     /// The one access key of a bucket that everybody uses.
@@ -382,12 +591,8 @@ pub enum Hand {
     Database { name: String },
     /// A secret that runners may see.
     RunnerSecret { name: String },
-    /// The place of a shared workspace, where the person could write.
-    SharedPlace,
-    /// A server that takes passwords.
-    ServerPassword { server: Id },
-    /// A server on which the settings of sshd could not be read.
-    ServerSettings { server: Id },
+    /// The passwords of the other mailboxes of a server. Whoever ran it could give them, and nobody can read who knows one.
+    MailPasswords { server: Id },
     /// A site whose visitors are not in a list.
     SiteSignIn { host: String, mode: String },
     /// The links of meeting and chat rooms.
@@ -396,21 +601,10 @@ pub enum Hand {
     FileLinks { until: u64 },
     /// A new key for a drive, which gives every other device a new invitation.
     DriveKey { id: String },
-    /// Forwarding that somebody who ran a mail server may have set up for others.
-    MailForwarding { server: Id, found: Vec<String> },
-    /// Keys and apps on other people's mailboxes that were found after the person was removed.
-    Foreign { place: Place, items: Vec<Ref> },
-    /// Things that were taken away and are there again, where it is not sure that they should go: the person is
-    /// here, or somebody else has a machine of that name now.
-    Back { place: Place, items: Vec<Ref> },
     /// Something that the person left and that lets nobody in: the versions of a page that went live before a server knew that the person is out.
     LeftBehind { place: Place, what: Words },
-    /// Only one login of a server could be read.
-    ServerPartial { server: Id },
-    /// The mailbox on a device that is lost.
+    /// The mailbox on a device that is lost. A new password of the mailbox closes it.
     DeviceMail { address: String },
-    /// Other ways to sign in that are set up on a server, besides its lists of keys.
-    ServerWays { server: Id, found: Vec<String> },
     /// A rule allows fewer devices than the person has.
     Devices { count: usize, max: u8 },
     /// A rule asks for the company's login, and the site does not use it.
@@ -422,7 +616,7 @@ pub enum Hand {
 pub enum EndsBy {
     /// It is a way in, and a system shows whether it is closed. Nobody can say it by hand.
     System,
-    /// A person says whether named things stay. For example an entry that belongs to nobody: it is not the one who left who has it.
+    /// A person says whether it stays.
     Answer,
     /// A person did something at a system that this workspace cannot read, for example at the company that keeps the names of a domain.
     Task,
@@ -435,16 +629,14 @@ impl Hand {
     #[must_use]
     pub fn ends(&self) -> EndsBy {
         match self {
-            Hand::ServerPassword { .. } | Hand::ServerSettings { .. } | Hand::ServerPartial { .. } | Hand::DeviceMail { .. } => EndsBy::System,
-            // the server listed nothing by name, and somebody has to look there
-            Hand::MailForwarding { found, .. } if found.is_empty() => EndsBy::Task,
-            Hand::Unassigned { .. } | Hand::Foreign { .. } | Hand::Back { .. } | Hand::LeftBehind { .. } | Hand::MailForwarding { .. } | Hand::ServerWays { .. } => EndsBy::Answer,
+            Hand::DeviceMail { .. } => EndsBy::System,
+            Hand::LeftBehind { .. } => EndsBy::Answer,
             Hand::SigningKeys
             | Hand::BucketKey { .. }
             | Hand::Provider { .. }
             | Hand::Database { .. }
             | Hand::RunnerSecret { .. }
-            | Hand::SharedPlace
+            | Hand::MailPasswords { .. }
             | Hand::SiteSignIn { .. }
             | Hand::Rooms
             | Hand::DriveKey { .. }
@@ -454,49 +646,11 @@ impl Hand {
         }
     }
 
-    /// The place whose look shows it, so that the next look says how it stands.
-    #[must_use]
-    pub fn shown_at(&self) -> Option<Place> {
-        match self {
-            Hand::Unassigned { place, .. } => Some(place.clone()),
-            Hand::ServerPassword { server } | Hand::ServerSettings { server } | Hand::ServerPartial { server } | Hand::ServerWays { server, .. } => Some(Place::Shell { server: server.clone() }),
-            Hand::MailForwarding { server, .. } => Some(Place::Mail { server: server.clone() }),
-            Hand::SigningKeys
-            | Hand::BucketKey { .. }
-            | Hand::Provider { .. }
-            | Hand::Database { .. }
-            | Hand::RunnerSecret { .. }
-            | Hand::SharedPlace
-            | Hand::SiteSignIn { .. }
-            | Hand::Rooms
-            | Hand::FileLinks { .. }
-            | Hand::DriveKey { .. }
-            | Hand::Foreign { .. }
-            | Hand::Back { .. }
-            | Hand::LeftBehind { .. }
-            | Hand::DeviceMail { .. }
-            | Hand::Devices { .. }
-            | Hand::CompanyLogin { .. } => None,
-        }
-    }
-
-    /// Whether both say the same kind of thing of one place, for example what else lets somebody in at the server `web1`.
+    /// Whether both are the same question about one place, which can say something new now.
     #[must_use]
     pub fn is_about_the_same(&self, other: &Hand) -> bool {
         match (self, other) {
             (Hand::LeftBehind { place, .. }, Hand::LeftBehind { place: at, .. }) => place == at,
-            (one, other) => one.shown_at().is_some() && one.shown_at() == other.shown_at() && std::mem::discriminant(one) == std::mem::discriminant(other),
-        }
-    }
-
-    /// Whether the answer to this one is an answer to `new` too: it names nothing that this one did not.
-    #[must_use]
-    pub fn covers(&self, new: &Hand) -> bool {
-        match (self, new) {
-            (Hand::Unassigned { count, .. }, Hand::Unassigned { count: now, .. }) => self.is_about_the_same(new) && now <= count,
-            (Hand::ServerWays { found, .. }, Hand::ServerWays { found: now, .. }) | (Hand::MailForwarding { found, .. }, Hand::MailForwarding { found: now, .. }) => {
-                self.is_about_the_same(new) && now.iter().all(|name| found.contains(name))
-            }
             (one, other) => one == other,
         }
     }
@@ -505,26 +659,17 @@ impl Hand {
     #[must_use]
     pub fn words(&self) -> Words {
         match self {
-            Hand::Unassigned { count, .. } => Words::new("azworkspace-access-hand-unassigned").arg("count", count),
             Hand::SigningKeys => Words::new("azworkspace-access-hand-signing"),
             Hand::BucketKey { bucket } => Words::new("azworkspace-access-hand-bucket").arg("name", bucket),
             Hand::Provider { name } => Words::new("azworkspace-access-hand-provider").arg("name", name),
             Hand::Database { name } => Words::new("azworkspace-access-hand-database").arg("name", name),
             Hand::RunnerSecret { name } => Words::new("azworkspace-access-hand-runner-secret").arg("name", name),
-            Hand::SharedPlace => Words::new("azworkspace-access-hand-shared-place"),
-            Hand::ServerPassword { .. } => Words::new("azworkspace-access-hand-server-password"),
-            Hand::ServerSettings { .. } => Words::new("azworkspace-access-hand-server-settings"),
+            Hand::MailPasswords { server } => Words::new("azworkspace-access-hand-mail-passwords").arg("name", server),
             Hand::SiteSignIn { host, mode } => Words::new("azworkspace-access-hand-site").arg("host", host).arg("mode", mode),
             Hand::Rooms => Words::new("azworkspace-access-hand-rooms"),
             Hand::FileLinks { .. } => Words::new("azworkspace-access-hand-links"),
             Hand::DriveKey { id } => Words::new("azworkspace-access-hand-drive-key").arg("name", id),
-            Hand::MailForwarding { .. } => Words::new("azworkspace-access-hand-forwarding"),
-            Hand::ServerWays { .. } => Words::new("azworkspace-access-hand-ways"),
-            Hand::Foreign { place: Place::DeployKeys { .. }, .. } => Words::new("azworkspace-access-keys-ask"),
-            Hand::Foreign { items, .. } => Words::new("azworkspace-access-hand-foreign").arg("count", items.len()),
-            Hand::Back { items, .. } => Words::new("azworkspace-access-hand-back").arg("count", items.len()),
             Hand::LeftBehind { what, .. } => what.clone(),
-            Hand::ServerPartial { .. } => Words::new("azworkspace-access-hand-partial"),
             Hand::DeviceMail { address } => Words::new("azworkspace-access-hand-device-mail").arg("address", address),
             Hand::Devices { count, max } => Words::new("azworkspace-access-hand-devices").arg("count", count).arg("max", max),
             Hand::CompanyLogin { host } => Words::new("azworkspace-access-hand-company-login").arg("host", host),
@@ -532,15 +677,9 @@ impl Hand {
     }
 }
 
-/// What a step does.
+/// What a step does. The ways in are no steps: they are in [`Job::ways`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Work {
-    /// Takes `items` of the person away at `place`. `whole`: everything the place says is theirs,
-    /// also what the look before did not show.
-    Take { place: Place, items: Vec<Ref>, whole: bool },
-    /// Looks at a place that gave no answer when this was planned, and then plans it: what is there, and what
-    /// a person has to do there, is not known before. `items` are known to be theirs already.
-    Look { place: Place, items: Vec<Ref> },
     /// A sign-in at a site lasts at most this long.
     Hours { place: Place, hours: u64 },
     /// A person does it.
@@ -551,7 +690,7 @@ impl Work {
     #[must_use]
     pub fn phase(&self) -> Phase {
         match self {
-            Work::Take { place, .. } | Work::Look { place, .. } | Work::Hours { place, .. } => place.phase(),
+            Work::Hours { place, .. } => place.phase(),
             Work::Hand(Hand::DriveKey { .. }) => Phase::Rekey,
             Work::Hand(_) => Phase::ByHand,
         }
@@ -561,18 +700,18 @@ impl Work {
     #[must_use]
     pub fn place(&self) -> Option<&Place> {
         match self {
-            Work::Take { place, .. } | Work::Look { place, .. } | Work::Hours { place, .. } | Work::Hand(Hand::Unassigned { place, .. } | Hand::Foreign { place, .. } | Hand::Back { place, .. } | Hand::LeftBehind { place, .. }) => Some(place),
+            Work::Hours { place, .. } | Work::Hand(Hand::LeftBehind { place, .. }) => Some(place),
             Work::Hand(_) => None,
         }
     }
 }
 
-/// A name from another machine for [`Seen::outside`]: plain text, capped.
+/// A name from another machine: plain text, capped.
 pub(crate) fn outside_name(text: &str) -> String {
     crate::mesh::clean_text(text, 120)
 }
 
-/// The lines for [`Seen::outside`]. When there are too many, the last one says how many more there are.
+/// Names from other machines. When there are too many, the last one says how many more there are.
 pub(crate) fn outside_names(mut lines: Vec<String>) -> Vec<String> {
     if lines.len() > MAX_OUTSIDE {
         let more = lines.len() - MAX_OUTSIDE;
@@ -589,21 +728,9 @@ pub enum StepState {
     Waiting,
     /// A worker has it. After a restart it is waiting again.
     Running,
-    /// Tried, and access is still open. It is tried again at `next_at` (0: only when a person asks). It stays open until a try closes it: nobody can say
-    /// by hand that a way in is closed.
-    Open {
-        why: Words,
-        /// The other reasons, and what is still there by name.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        also: Vec<Words>,
-        next_at: u64,
-        /// The accounts of a server where a key was back in its file a few seconds after it was taken out, because a program of the account writes it
-        /// again. A person may end all programs of such an account.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        back: Vec<Account>,
-    },
-    /// Nothing is left. `proven`: a second look found nothing. Else a person answered a question or did a task, or it ended by itself, or its server is
-    /// not in the workspace any more.
+    /// Tried, and not done. It is tried again at `next_at` (0: only when a person asks).
+    Open { why: Words, next_at: u64 },
+    /// `proven`: a system says it. Else a person did a task, or it ended by itself.
     Done { at: u64, proven: bool },
 }
 
@@ -611,35 +738,6 @@ pub enum StepState {
 #[must_use]
 pub fn wrote_back(accounts: &[Account]) -> Words {
     Words::new("azworkspace-access-hand-wrote-back").arg("names", outside_name(&accounts.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")))
-}
-
-/// The end of a job that takes access away: one reading of all places, which begins after the last thing was taken away. The person is out when it shows
-/// nothing of theirs. Each step looks at its own place right after its work; only this says that nothing came back in the meantime, for example a key that
-/// a program puts into its file again every minute.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Reading {
-    /// Something was taken away since the last one, or there was none.
-    #[default]
-    Due,
-    /// A worker reads. `number` tells it from an earlier one whose answer comes late. `day`: the day by which the lists of the workspace are judged.
-    Runs { number: u32, day: u32 },
-    /// Something was there. What can be taken away is in the steps again. `unread` are the places where nobody can say who gets in: they count as open. It
-    /// is done again at `next_at` (0: only when a person asks).
-    Open {
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        unread: Vec<Unread>,
-        at: u64,
-        next_at: u64,
-    },
-    /// No place has a way in for the person.
-    Clean { at: u64 },
-}
-
-/// A place that a [`Reading`] could not read, or only in part.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Unread {
-    pub place: Place,
-    pub why: Words,
 }
 
 /// One step of a job.
@@ -650,9 +748,31 @@ pub struct Step {
     pub state: StepState,
     #[serde(default)]
     pub tries: u32,
-    /// More was added while a worker had it: it runs once more.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub more: bool,
+}
+
+impl Step {
+    #[must_use]
+    pub fn new(id: u32, work: Work) -> Step {
+        Step { id, work, state: StepState::Waiting, tries: 0 }
+    }
+
+    #[must_use]
+    pub fn is_done(&self) -> bool {
+        matches!(self.state, StepState::Done { .. })
+    }
+
+    /// Something for a person to do at a system that the workspace does not read, or a thing that stops working on a day. It says nothing about the ways
+    /// in at the places of the workspace.
+    #[must_use]
+    pub fn is_task(&self) -> bool {
+        matches!(&self.work, Work::Hand(hand) if matches!(hand.ends(), EndsBy::Task | EndsBy::Day))
+    }
+
+    /// Whether it says that somebody can still get in: the mailbox on a lost device.
+    #[must_use]
+    pub fn is_way_in(&self) -> bool {
+        matches!(&self.work, Work::Hand(hand) if hand.ends() == EndsBy::System)
+    }
 }
 
 /// What was stopped with an account of a server.
@@ -688,111 +808,6 @@ pub enum StoppedState {
     Starts,
 }
 
-impl Step {
-    #[must_use]
-    pub fn is_done(&self) -> bool {
-        matches!(self.state, StepState::Done { .. })
-    }
-
-    /// Whether it takes something away at a place, or looks there to do so.
-    #[must_use]
-    pub fn takes(&self) -> bool {
-        matches!(self.work, Work::Take { .. } | Work::Look { .. })
-    }
-
-    /// Something for a person to do at a system that the workspace does not read, or a thing that stops working on a day. It says nothing about the ways
-    /// in at the places of the workspace.
-    #[must_use]
-    pub fn is_task(&self) -> bool {
-        matches!(&self.work, Work::Hand(hand) if matches!(hand.ends(), EndsBy::Task | EndsBy::Day))
-    }
-}
-
-/// Access that is being taken away from one person.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Job {
-    pub id: Id,
-    pub cause: Cause,
-    /// The id. The person may be out of the lists already.
-    pub person: String,
-    /// The mail address they had: a mail server and a site name them by it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub address: Option<String>,
-    /// The name, kept for the screen.
-    pub name: String,
-    /// Who gets what the person owned.
-    #[serde(default)]
-    pub successor: Option<String>,
-    /// The person ran the servers: what an administrator can leave behind is asked about, also at a place that
-    /// answers later.
-    #[serde(default)]
-    pub admin: bool,
-    /// Who pressed.
-    pub by: String,
-    pub made_at: u64,
-    pub steps: Vec<Step>,
-    #[serde(default)]
-    pub reading: Reading,
-    /// How many readings were begun: the number of the next one.
-    #[serde(default)]
-    pub readings: u32,
-    /// The mailboxes that were locked, each with the mark of its lock. One without its mark is an old copy.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub locked: Vec<(String, String)>,
-}
-
-impl Job {
-    /// The person it is about, as the systems name them.
-    #[must_use]
-    pub fn who(&self) -> Who {
-        Who { id: self.person.clone(), address: self.address.clone() }
-    }
-
-    /// Whether it takes something away at a place: then the places are read at the end.
-    #[must_use]
-    pub fn takes(&self) -> bool {
-        self.steps.iter().any(Step::takes)
-    }
-
-    /// Whether the last reading showed nothing of the person. A job that only asks a person to do something has none.
-    #[must_use]
-    pub fn is_read(&self) -> bool {
-        !self.takes() || matches!(self.reading, Reading::Clean { .. })
-    }
-
-    #[must_use]
-    pub fn is_done(&self) -> bool {
-        self.steps.iter().all(Step::is_done) && self.is_read()
-    }
-
-    /// The places that the last reading could not read.
-    #[must_use]
-    pub fn unread(&self) -> &[Unread] {
-        match &self.reading {
-            Reading::Open { unread, .. } => unread,
-            Reading::Due | Reading::Runs { .. } | Reading::Clean { .. } => &[],
-        }
-    }
-
-    /// When the places are to be read (0: now). `None`: something is still to be taken away first, it runs, or nothing is left to read.
-    pub(crate) fn read_at(&self) -> Option<u64> {
-        if !self.takes() || self.steps.iter().any(|step| step.takes() && !step.is_done()) {
-            return None;
-        }
-        match self.reading {
-            Reading::Due => Some(0),
-            Reading::Open { next_at, .. } => (next_at > 0).then_some(next_at),
-            Reading::Runs { .. } | Reading::Clean { .. } => None,
-        }
-    }
-
-    /// The steps where access is still open.
-    #[must_use]
-    pub fn open(&self) -> Vec<&Step> {
-        self.steps.iter().filter(|s| !s.is_done()).collect()
-    }
-}
-
 /// A mailbox whose person left: locked, its mail kept, for the successor.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Kept {
@@ -801,17 +816,19 @@ pub struct Kept {
     pub server: Id,
     pub successor: String,
     pub since: u64,
-    /// What the lock wrote into the mailbox. A mailbox without it is an old copy that came back. Empty: it is not
-    /// locked yet.
-    #[serde(default)]
-    pub mark: String,
     /// The successor got a password for it. From then on what is made in it is the successor's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_handed_over: bool,
-    /// Keys and apps on other mailboxes that went with it. They come back with an old copy of the server, and
-    /// their ids say nothing by themselves: the server uses them again for new ones.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub with: Vec<Ref>,
+}
+
+/// What the last lock wrote into a mailbox. A mailbox that has another one is not locked, or it is an old copy that came back.
+///
+/// The marks belong to the whole workspace and not to one job: the mailbox of somebody who left long ago is still known when its next owner leaves.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mark {
+    pub server: Id,
+    pub address: String,
+    pub mark: String,
 }
 
 /// Something that was taken away. A look that finds it again opens a new job.
@@ -828,6 +845,9 @@ pub struct Gone {
     /// It was on a lost device: it goes again, also when the person should have access here.
     #[serde(default)]
     pub lost: bool,
+    /// How often it was there again.
+    #[serde(default)]
+    pub back: u32,
 }
 
 impl Gone {
@@ -849,6 +869,8 @@ pub struct Book {
     pub jobs: Vec<Job>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<Kept>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<Mark>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stopped: Vec<Stopped>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -976,6 +998,10 @@ impl Book {
         self.jobs.iter_mut().find(|j| j.id == job)?.steps.iter_mut().find(|s| s.id == step)
     }
 
+    pub(crate) fn job_mut(&mut self, id: &str) -> Option<&mut Job> {
+        self.jobs.iter_mut().find(|job| job.id == id)
+    }
+
     /// The jobs with something still open, the oldest first.
     #[must_use]
     pub fn open_jobs(&self) -> Vec<&Job> {
@@ -1029,6 +1055,24 @@ impl Book {
     #[must_use]
     pub fn kept(&self, address: &str) -> Option<&Kept> {
         self.kept.iter().find(|k| k.address.eq_ignore_ascii_case(address))
+    }
+
+    /// What the last lock wrote into this mailbox.
+    #[must_use]
+    pub fn mark(&self, server: &str, address: &str) -> Option<&str> {
+        self.marks.iter().find(|mark| mark.server == server && mark.address.eq_ignore_ascii_case(address)).map(|mark| mark.mark.as_str())
+    }
+
+    pub(crate) fn set_mark(&mut self, server: &str, address: &str, mark: &str) {
+        self.forget_mark(server, address);
+        self.marks.push(Mark { server: server.to_string(), address: address.to_string(), mark: mark.to_string() });
+        let over = self.marks.len().saturating_sub(MAX_MARKS);
+        self.marks.drain(..over);
+    }
+
+    /// The next reading takes the mailbox for one that is not locked.
+    pub(crate) fn forget_mark(&mut self, server: &str, address: &str) {
+        self.marks.retain(|mark| !(mark.server == server && mark.address.eq_ignore_ascii_case(address)));
     }
 }
 
