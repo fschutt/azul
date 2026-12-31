@@ -10,6 +10,7 @@ use azlin_seams::Span;
 use azlin_spaces::{HistoryDays, SpaceRow};
 
 use super::refused::NoSync;
+use crate::account::note;
 use crate::apply::{settles_to, Applied, ApplyCtx, Sure};
 use crate::check::{rows, NoRow};
 use crate::error::{ApplyError, Invariant, StoreError};
@@ -141,14 +142,34 @@ impl<'a, V: RegistryRead> Step<'a, V> {
     }
 
     /// The changes, with the answer.
-    pub fn end<R>(self, reply: R) -> Applied<R> {
-        Applied {
+    ///
+    /// # Errors
+    ///
+    /// How much the account has stored could not be read. Then the order does not happen.
+    pub fn end<R>(mut self, reply: R) -> Result<Applied<R>, StoreError> {
+        if let Some(account) = self.holds_less()? {
+            self.rows.push(&[Change::PutAccount(account)]);
+        }
+        Ok(Applied {
             changes: self.rows.into_changes(),
             // Who hears of it is read from the changes themselves.
             events: Vec::new(),
             effects: Vec::new(),
             reply,
+        })
+    }
+
+    /// The row of an account that takes no files, when it holds less after this step. `None`: the row stays as it is.
+    ///
+    /// Example: nobody has paid for an account with 400 GB, and its owner deletes 100 GB. From this step on it holds 300 GB. With the old number
+    /// somebody could fill the 100 GB again with entries and heads ([`crate::account::held`]).
+    fn holds_less(&self) -> Result<Option<AccountRow>, StoreError> {
+        if self.account.held.is_none() {
+            return Ok(None);
         }
+        let stored = self.rows.stored(&self.account.account)?;
+        let row = note(self.account.clone(), stored);
+        Ok((row != self.account).then_some(row))
     }
 
     // ---- times ----

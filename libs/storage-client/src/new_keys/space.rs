@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use azlin_chain::{LogRecordEnd, Signed, SignedEnds};
+use azlin_guest_proof::KeyNow;
 use azlin_keys::strong::{
     space::{
         make_missing, next_key_without_older, next_space_key, DedupChoice, NamedSpaceKey, OlderKey,
@@ -11,7 +12,7 @@ use azlin_keys::strong::{
     Signer,
 };
 use azlin_known::Read;
-use azlin_seams::{Entropy, Epoch, KeyId, SpaceId};
+use azlin_seams::{AccountId, Entropy, Epoch, KeyId, MemberId, SpaceId};
 use azlin_space_log::UpTo;
 use azlin_spaces::{
     chain_visible_to, write_entry, Due, DueReason, EntryText, Grant, GrantRole, Grantee,
@@ -23,8 +24,8 @@ use azlin_wire::{
     limits::ENVELOPES_MOST,
     values::{Envelope, List, Setting, Signatures, SpaceEntryBytes},
     verbs::{
-        KeyOf, MissingWrap, NewWraps, SpaceChange, SpaceEntry, SpaceKeyRotate, SpaceRow, WrapKind,
-        WrappedKey,
+        GuestPlace, GuestPlaces, KeyOf, MissingWrap, NewWraps, SpaceChange, SpaceEntry,
+        SpaceKeyRotate, SpaceRow, WrapKind, WrappedKey,
     },
 };
 use azul_crypto::{kem::KemPublic, policy::Policy};
@@ -42,7 +43,7 @@ use crate::{
 /// Why somebody makes the next key of a space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
-    /// The lists say so: the first of [`JustRead::space_key_due`].
+    /// The lists say so: the first of [`due_in_space`](super::due_in_space).
     Due(DueReason),
     /// A person asked for it, for example because he thinks that somebody has copied the key. Then the pieces of the files
     /// get new names as well, and each file is uploaded again when it changes the next time.
@@ -141,11 +142,17 @@ impl NextSpaceKey {
         ent: &mut dyn Entropy,
     ) -> Result<NextSpaceKey, NoNewKey> {
         let list = lists.who.list();
-        no_guest(list.state())?;
         let before = one_before(lists, keys)?;
         let ends = ends_of(lists, files)?;
         let table = match &ends {
             Setting::Is(ends) => Some(TableName::of(&ends.write().map_err(|_| NoNewKey::TooLong)?)),
+            Setting::Unset => None,
+        };
+        let guests = places_of_guests(lists)?;
+        let guests_table = match &guests {
+            Setting::Is(places) => Some(TableName::of(
+                &places.write().map_err(|_| NoNewKey::TooLong)?,
+            )),
             Setting::Unset => None,
         };
         let key = match &before {
@@ -166,7 +173,7 @@ impl NextSpaceKey {
                 reason: why.word(),
                 after: files.read.files,
                 ends: table,
-                guests: None,
+                guests: guests_table,
             },
         };
         let entry = signed(&text, lists.me, ent)?;
@@ -198,7 +205,7 @@ impl NextSpaceKey {
                 entry,
                 keys: List::new(wraps).ok_or(NoNewKey::TooLong)?,
                 ends,
-                guests: Setting::Unset,
+                guests,
             },
             later: in_parts(rest)?,
             key,
@@ -241,7 +248,8 @@ impl NextSpaceKey {
 }
 
 impl JustRead<'_> {
-    /// Why the space needs a new key now, the first reason first. Empty: it needs none.
+    /// Why the space needs a new key now by the lists of its own account, the first reason first. Empty: it needs none because of
+    /// these. A guest can have left his own account: [`due_in_space`](super::due_in_space).
     ///
     /// # Errors
     ///
@@ -378,6 +386,11 @@ fn one_before<'k>(lists: &JustRead<'_>, keys: &'k SpaceKeys) -> Result<OneBefore
 
 /// Everybody who can read in the space and to whom something may be sealed now. Whoever needs a new key of his own first
 /// is left out, and gets the key of the space afterwards.
+///
+/// So is a guest whose key the servers have not shown a moment ago ([`read_guest_keys`](crate::signed_in::read_guest_keys)).
+/// *Example.* Bob is out of "Plans", and Carol of another company is in it. The server says no word about Carol. If the laptop
+/// waited for one, whoever has that server could keep key 8 back for as long as he likes, and Bob would have the newest key all
+/// the time. So key 8 is made without her, and she gets it from the next device that hears which key is hers.
 fn readers(lists: &JustRead<'_>, list: &SpaceState) -> Result<Vec<(KeyId, KemPublic)>, NoNewKey> {
     let keys = lists.who.team().keys_now(lists.who.now());
     let keys = keys.map_err(|_| NoNewKey::ListsShort)?;
@@ -388,16 +401,31 @@ fn readers(lists: &JustRead<'_>, list: &SpaceState) -> Result<Vec<(KeyId, KemPub
     });
     let grants = grants.filter(|grant| reads_the_newest(list, grant));
     let readers = grants.filter_map(|grant| {
-        let whom = match grant.grantee {
-            Grantee::Member(member) => SealsTo::Member(member),
-            Grantee::Group(group) => SealsTo::Group(group),
+        let key = match grant.grantee {
+            Grantee::Member(member) => keys.public_key(SealsTo::Member(member))?,
+            Grantee::Group(group) => keys.public_key(SealsTo::Group(group))?,
+            Grantee::External { account, member } => key_of_guest(lists, &account, &member)?,
             // Whoever has a link has the key in the link.
-            Grantee::External { .. } | Grantee::Capability(_) => return None,
+            Grantee::Capability(_) => return None,
         };
-        let key = keys.public_key(whom)?;
         Some((KeyId::of_sealing(key.suite, &key.bytes), key))
     });
     Ok(readers.collect())
+}
+
+/// The key of a guest that a device of his own has signed. `None`: nobody may seal anything to him now.
+fn key_of_guest(lists: &JustRead<'_>, account: &AccountId, member: &MemberId) -> Option<KemPublic> {
+    match lists.who.key_of_guest(account, member, lists.now) {
+        Read::Known(KeyNow::Good { keys, from: _ }) => {
+            let keys = keys.columns();
+            Some(KemPublic {
+                suite: keys.suite(),
+                bytes: keys.kem_pub().to_vec(),
+            })
+        }
+        // Somebody else has the key that he has today, or his company has let him go, or nobody has shown him.
+        Read::Known(KeyNow::Due) | Read::NotThere | Read::NotKnown(_) => None,
+    }
 }
 
 /// Whether this person or group may have the newest key by the list. In a space where newcomers do not read what is older,
@@ -412,16 +440,27 @@ fn reads_the_newest(list: &SpaceState, grant: &Grant) -> bool {
     }
 }
 
-/// The key of somebody of another account stands in the log of that account, and it is not read here yet. Without this he
-/// would lose the space with the next key, and nobody would hear why.
-fn no_guest(list: &SpaceState) -> Result<(), NoNewKey> {
-    for grant in list.active_grants() {
-        match grant.grantee {
-            guest @ Grantee::External { .. } => return Err(NoNewKey::GuestNotRead { guest }),
-            Grantee::Member(_) | Grantee::Group(_) | Grantee::Capability(_) => {}
-        }
+/// How far this device knows the log of each guest's account. Whoever reads the entry of the key later sees by it who has left his
+/// account since ([`due_in_space`](super::due_in_space)).
+///
+/// The grant of a guest names a place too, so one is known also when no server has answered.
+fn places_of_guests(lists: &JustRead<'_>) -> Result<Setting<GuestPlaces>, NoNewKey> {
+    let known = lists.who.places_of_guests();
+    let grants = lists.who.list().state().active_grants();
+    let mut accounts = grants.filter_map(|grant| match grant.grantee {
+        Grantee::External { account, member: _ } => Some(account),
+        Grantee::Member(_) | Grantee::Group(_) | Grantee::Capability(_) => None,
+    });
+    if !accounts.all(|account| known.contains_key(&account)) {
+        return Err(NoNewKey::ListsShort);
     }
-    Ok(())
+    if known.is_empty() {
+        return Ok(Setting::Unset);
+    }
+    let places = known.into_iter();
+    let places = places.map(|(account, place)| GuestPlace { account, place });
+    let places = List::new(places.collect()).ok_or(NoNewKey::TooLong)?;
+    Ok(Setting::Is(GuestPlaces { places }))
 }
 
 /// The table with the ends of the logs, as it goes along with the key. This device puts its name under it, so each log that it

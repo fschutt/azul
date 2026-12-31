@@ -123,13 +123,13 @@ pub(crate) mod windows_code {
 }
 
 /// A webauthn.dll error as a status: by the DOMException name `WebAuthNGetErrorName` gives for
-/// it, else by the HRESULT (a cancel, a timeout or no authenticator is `NotAllowed`, as in a
-/// browser).
+/// it, else by the HRESULT. The name of a cancel, of a timeout and of a missing passkey is the same
+/// one (`NotAllowedError`), so there the HRESULT says which of them it was.
 #[must_use]
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn windows_status(name: &str, hresult: i32) -> PasskeyStatus {
     match name {
-        "NotAllowedError" => return PasskeyStatus::NotAllowed,
+        "NotAllowedError" => return windows_not_allowed(hresult).unwrap_or(PasskeyStatus::NotAllowed),
         "InvalidStateError" => return PasskeyStatus::InvalidState,
         "NotSupportedError" => return PasskeyStatus::NotSupported,
         "ConstraintError" => return PasskeyStatus::Constraint,
@@ -138,16 +138,24 @@ pub(crate) fn windows_status(name: &str, hresult: i32) -> PasskeyStatus {
         "TypeError" => return PasskeyStatus::Type,
         _ => {}
     }
+    if let Some(status) = windows_not_allowed(hresult) {
+        return status;
+    }
     match hresult {
-        windows_code::NTE_USER_CANCELLED
-        | windows_code::CANCELLED
-        | windows_code::TIMEOUT
-        | windows_code::NTE_NOT_FOUND
-        | windows_code::NTE_DEVICE_NOT_FOUND => PasskeyStatus::NotAllowed,
         windows_code::NTE_EXISTS => PasskeyStatus::InvalidState,
         windows_code::NTE_NOT_SUPPORTED => PasskeyStatus::NotSupported,
         windows_code::NTE_INVALID_PARAMETER | windows_code::E_INVALIDARG => PasskeyStatus::Type,
         _ => PasskeyStatus::Unknown,
+    }
+}
+
+/// Which of the cases it was that webauthn.dll calls `NotAllowedError`; `None`: another error.
+fn windows_not_allowed(hresult: i32) -> Option<PasskeyStatus> {
+    match hresult {
+        windows_code::NTE_USER_CANCELLED | windows_code::CANCELLED => Some(PasskeyStatus::NotAllowed),
+        windows_code::TIMEOUT => Some(PasskeyStatus::TimedOut),
+        windows_code::NTE_NOT_FOUND | windows_code::NTE_DEVICE_NOT_FOUND => Some(PasskeyStatus::NoPasskey),
+        _ => None,
     }
 }
 

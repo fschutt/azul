@@ -18,6 +18,7 @@
         ["0x000b", "member_assert", "0x00 session", "11"],
         ["0x000c", "push_register", "0x00 session", "12"],
         ["0x000d", "node_order", "0x00 session", "13"],
+        ["0x000e", "restore_get", "0x00 session", "14"],
         ["0x0101", "pack_put", "0x01 data", "1"],
         ["0x0102", "shard_put", "0x01 data", "2"],
         ["0x0103", "shard_forward", "0x01 data", "3"],

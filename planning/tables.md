@@ -217,7 +217,7 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 
 | Range | Verbs |
 |---|---|
-| 0x00 session | `hello`, `ping`, `map_get`, `price_list`, `session_refresh`, `watch`, `device_enroll_begin`, `device_remove`, `member_assert`, `push_register`, `node_order` |
+| 0x00 session | `hello`, `ping`, `map_get`, `price_list`, `session_refresh`, `watch`, `device_enroll_begin`, `device_remove`, `member_assert`, `push_register`, `node_order`, `restore_get` |
 | 0x01 data | `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get` (ranged), `object_locate` (direct shard reads), `object_delete`, `pack_cancel` (D30), `object_list`, `object_restore` |
 | 0x02 space | `head_get`, `head_set`, `head_list`, `restore_as_of`, `space_key_get`, `space_create`, `space_key_rotate`, `log_append`, `log_get`, `retention_set`, `space_chain_get`, `space_history_set`, `keys_add`, `space_list` |
 | 0x03 sharing | `link_create`, `link_update`, `link_revoke`, `link_list`, `link_resolve`, `link_login`, `grant_set`, `grant_revoke`, `request_create`, `request_upload`, `request_revoke`, `inbox_list` |
@@ -241,15 +241,16 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | `member_assert` | `Own` | - |
 | `push_register` | `Own` | - |
 | `node_order` | `Service` | anybody with an order that the operator signed; its file is read only after the signature was checked |
+| `restore_get` | `Anybody` | the row of a team log only for a member of that account |
 | `pack_put` | `Change` | - |
 | `shard_put` | `OwnUpload` | - |
 | `shard_forward` | `OwnUpload` | - |
 | `pack_commit` | `Change` | and `OwnUpload` for the upload that it names |
-| `object_get` | `Open` | - |
-| `object_locate` | `Read` | never a link |
+| `object_get` | `Open` | a file of a request: `Change`, as for `inbox_list` |
+| `object_locate` | `Read` | never a link; a file of a request: `Change` |
 | `object_delete` | `Change` | with a signed record (5.8) |
 | `pack_cancel` | `OwnUpload` | - |
-| `object_list` | `Read` | never a link |
+| `object_list` | `Read` | never a link; the files of requests: `Change` |
 | `object_restore` | `Change` | with a signed record (5.8) |
 | `head_get` | `Read` | never a link |
 | `head_set` | `Change` | - |
@@ -328,6 +329,7 @@ What the metadata group counts for each person of an account:
 |---|---|---|
 | bytes in the logs | no more than is free afterwards, so 1 GiB for a person who is alone | `quota_exceeded`, and the answer says that it is his share |
 | new heads | 10,000 at once, then one every 30 seconds | `retry_after` |
+| spaces that somebody makes, archived ones too | 10,000 for a person, 100,000 for all people of the account | `quota_exceeded`, and the answer says which of the two it is |
 
 ### 2.5 table: the fields of every header and body
 
@@ -352,6 +354,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | Forbidden | `forbidden` refusal | 1 why: (1 Stranger / 2 Role / 3 Operator / 4 Refresh / 5 NotProven / 6 Expired / 7 Unpaid / 8 ReadOnly / 9 Ended: how (1 ByEntry: place {1 seq: number; 2 hash: 48 bytes; 3 restores: number} / 2 OnDay: time 0 to 253402300799) / 10 Quorum / 11 EntrySignature / 12 Policy / 13 Plan / 14 NoPerson / 15 NotYet / 16 NewAccount: why (1 NobodyPaid / 2 InvitationUnknown / 3 InvitationUsed / 4 InvitationOver / 5 SofterRules: kind (1 Personal / 2 Family / 3 Team / 4 Business)) / 17 NewerThanThis: most [0 to 65535, 0 to 65535, 0 to 65535]) | 78 |
 | GrantRevoke | `grant_revoke` question | 1 space: 16 bytes | 19 |
 | GrantSet | `grant_set` question | 1 space: 16 bytes | 19 |
+| GuestPlaces | `log_get` body | 1 places: 1 to 1024 times [{1 account: 16 bytes; 2 place: {1 seq: number; 2 hash: 48 bytes; 3 restores: number}}] | 94213 |
 | HeadGet | `head_get` question | 1 space: 16 bytes; 2 newest: (1 Never / 2 Head: number number from 1) | 31 |
 | HeadGetAnswer | `head_get` answer | 1 head: (1 Never: restores number / 2 At: number number from 1, hash 48 bytes, restores number); 2 seen: (1 Leader / 2 MaybeOld); 3 signed: (1 Unset / 2 Is: value {1 account: 16 bytes; 2 space: 16 bytes; 3 place: {1 seq: number; 2 hash: 48 bytes; 3 restores: number}; 4 times: 48 bytes; 5 log: (1 Never: restores number / 2 At: entry {1 number: number from 1; 2 hash: 48 bytes}, restores number); 6 signed: 0 to 253402300799; 7 signer: 48 bytes; 8 signatures: 1 to 7168 bytes}) | 7545 |
 | HeadList | `head_list` question | 1 space: 16 bytes; 2 from: number from 1; 3 most: 1 to 256 | 33 |
@@ -395,8 +398,8 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | Locked | `locked` refusal | 1 held: (1 Until: time 0 to 253402300799 / 2 LegalHold) | 13 |
 | LogAppend | `log_append` question | 1 space: 16 bytes; 2 log: 16 bytes; 3 kind: (1 Message / 2 TidyUp) | 39 |
 | LogAppendAnswer | `log_append` answer | 1 number: number from 1; 2 time: 0 to 253402300799; 3 running: 48 bytes; 4 again: (1 Now / 2 Already) | 74 |
-| LogGet | `log_get` question | 1 space: 16 bytes; 2 what: (1 Records: of (1 Named: log 16 bytes / 2 Comments: log 16 bytes / 3 Orders), from number from 1, most 1 to 256 / 2 Ends / 3 SignedEnds: key_epoch 1 to 4294967295) | 53 |
-| LogGetAnswer | `log_get` answer | 1 page: (1 Records: rest (1 End / 2 More) / 2 InPacks: through number from 1 / 3 Ends / 4 NoEnds) | 13 |
+| LogGet | `log_get` question | 1 space: 16 bytes; 2 what: (1 Records: of (1 Named: log 16 bytes / 2 Comments: log 16 bytes / 3 Orders), from number from 1, most 1 to 256 / 2 Ends / 3 SignedEnds: key_epoch 1 to 4294967295 / 4 GuestsOfKey: key_epoch 1 to 4294967295) | 53 |
+| LogGetAnswer | `log_get` answer | 1 page: (1 Records: rest (1 End / 2 More) / 2 InPacks: through number from 1 / 3 Ends / 4 NoEnds / 5 Guests / 6 NoGuests) | 13 |
 | LogNames | `conflict` body | 1 logs: 1 to 1000 times [16 bytes] | 17005 |
 | MapGet | `map_get` question | 1 has: (1 Never / 2 Map: map {1 number: number from 1; 2 hash: 48 bytes}) | 66 |
 | MapGetAnswer | `map_get` answer | 1 map: {1 number: number from 1; 2 hash: 48 bytes}; 2 body: (1 Same / 2 Map / 3 Seeds) | 66 |
@@ -463,6 +466,8 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | RequestUploadAnswer | `request_upload` answer | 1 outcome: (1 Now: pieces (1 Home: may_lose (1 NoServer / 2 OneServer / 3 TwoServers / 4 ThreeServers) / 2 NotHome: may_lose (1 NoServer / 2 OneServer / 3 TwoServers / 4 ThreeServers)) / 2 Already: pieces (1 Home: may_lose (1 NoServer / 2 OneServer / 3 TwoServers / 4 ThreeServers) / 2 NotHome: may_lose (1 NoServer / 2 OneServer / 3 TwoServers / 4 ThreeServers)) / 3 IdTaken / 4 Over / 5 TooManyFiles / 6 TooManyBytes / 7 OtherSender / 8 NoFirst / 9 TakenOut) | 7 |
 | RestoreAsOf | `restore_as_of` question | 1 space: 16 bytes; 2 what: (1 SetBack: now number from 1, hash 48 bytes, from number from 1, without_the_gone (1 Off / 2 On) / 2 SignAgain) | 91 |
 | RestoreAsOfAnswer | `restore_as_of` answer | 1 outcome: (1 SetBack: again (1 Now / 2 Already), number number from 1, hash 48 bytes, time 0 to 253402300799 / 2 Signed: again (1 Now / 2 Already) / 3 Missing: count number) | 73 |
+| RestoreGet | `restore_get` question | 1 number: (1 Unset / 2 Is: value number) | 13 |
+| RestoreGetAnswer | `restore_get` answer | 1 found: (1 Here / 2 NotThere) | 3 |
 | RetentionSet | `retention_set` question | 1 space: 16 bytes | 19 |
 | RetryAfter | `retry_after` refusal | 1 wait: 1 to 3600000; 2 why: (1 Uploads / 2 Questions / 3 Node / 4 TooFew / 5 NoRoomWhileAway / 6 Time / 7 SetBack) | 9 |
 | Returns | `object_restore` body | 1 outcomes: 1 to 1000 times [(1 There / 2 Erased / 3 NotThere / 4 NotKnown: why (1 Refused / 2 TooLong / 3 Unreadable / 4 Failed / 5 NoAnswer))] | 3005 |
@@ -476,10 +481,10 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | ShardPutAnswer | `shard_put` answer | 1 kept: (1 Stored / 2 NotHere / 3 Full / 4 AnotherIsThere) | 4 |
 | \1 | `log_get` body | 1 account: 16 bytes; 2 space: 16 bytes; 3 at: 0 to 253402300799; 4 ends: 0 to 20000 times [{1 log: 16 bytes; 2 end: {1 number: number from 1; 2 running: 48 bytes}}]; 5 signer: 48 bytes; 6 signatures: 1 to 7168 bytes | 1647274 |
 | SignedPromote | `space_promote` body | 1 order: {1 space: 16 bytes; 2 home: 0 to 65535; 3 to: 0 to 65535; 4 head: (1 Never / 2 Head: number number from 1, hash 48 bytes); 5 by: (1 Admin: device 16 bytes / 2 Operator); 6 team: {1 seq: number; 2 hash: 48 bytes; 3 restores: number}; 7 time: 0 to 253402300799}; 2 signatures: 1 to 7168 bytes; 3 passkeys: 0 to 16 times [{1 passkey: 1 to 1023 bytes; 2 client_data: 1 to 16384 bytes; 3 authenticator_data: 1 to 16384 bytes; 4 signature: 1 to 1024 bytes}] | 564680 |
-| SignedRestore | `object_get` body, `restore_as_of` body | 1 number: number; 2 time: 0 to 253402300799; 3 of: (1 Storage / 2 Space: space 16 bytes); 4 rows: 0 to 4294967296; 5 root: 48 bytes; 6 signed: 1 to 4 times [{1 key: 48 bytes; 2 signatures: 1 to 7168 bytes}]; 7 shown: 0 to 3 times [{1 row: (1 TeamLog: account 16 bytes, seq number, hash 48 bytes / 2 SpaceChain: space 16 bytes, seq number, hash 48 bytes / 3 SpaceLog: space 16 bytes, number number from 1, hash 48 bytes / 4 EmptyLog: space 16 bytes); 2 place: 0 to 4294967295; 3 path: 0 to 64 times [48 bytes]; 4 before: number}] | 38899 |
+| SignedRestore | `object_get` body, `restore_as_of` body, `restore_get` body | 1 number: number; 2 time: 0 to 253402300799; 3 of: (1 Storage / 2 Space: space 16 bytes); 4 rows: 0 to 4294967296; 5 root: 48 bytes; 6 signed: 1 to 4 times [{1 key: 48 bytes; 2 signatures: 1 to 7168 bytes}]; 7 shown: 0 to 3 times [{1 row: (1 TeamLog: account 16 bytes, seq number, hash 48 bytes / 2 SpaceChain: space 16 bytes, seq number, hash 48 bytes / 3 SpaceLog: space 16 bytes, number number from 1, hash 48 bytes / 4 EmptyLog: space 16 bytes); 2 place: 0 to 4294967295; 3 path: 0 to 64 times [48 bytes]; 4 before: number}] | 38899 |
 | SpaceChainGet | `space_chain_get` question | 1 space: 16 bytes; 2 from: number; 3 most: 1 to 256 | 33 |
 | SpaceChainGetAnswer | `space_chain_get` answer | 1 head: {1 account: 16 bytes; 2 space: 16 bytes; 3 place: {1 seq: number; 2 hash: 48 bytes; 3 restores: number}; 4 times: 48 bytes; 5 log: (1 Never: restores number / 2 At: entry {1 number: number from 1; 2 hash: 48 bytes}, restores number); 6 signed: 0 to 253402300799; 7 signer: 48 bytes; 8 signatures: 1 to 7168 bytes}; 2 rows: 0 to 1000; 3 rest: (1 End / 2 More) | 7476 |
-| SpaceChange | `grant_revoke` body, `grant_set` body, `request_create` body, `request_revoke` body, `retention_set` body, `space_create` body, `space_history_set` body, `space_key_rotate` body | 1 entry: {1 entry: 1 to 16384 bytes; 2 signatures: 1 to 7168 bytes; 3 cosigners: 0 to 16 times [{1 by: (1 Device: device 16 bytes / 2 Recovery: member 16 bytes, way (1 Code / 2 Contacts)); 2 signatures: 1 to 7168 bytes}]; 4 passkeys: 0 to 16 times [{1 passkey: 1 to 1023 bytes; 2 client_data: 1 to 16384 bytes; 3 authenticator_data: 1 to 16384 bytes; 4 signature: 1 to 1024 bytes}]}; 2 keys: 0 to 1000 times [{1 kind: (1 MemberKey / 2 GroupKey / 3 SpaceKey / 4 Escrow / 5 Older / 6 Names / 7 Recovery); 2 epoch: 1 to 4294967295; 3 recipient: 32 bytes; 4 of: (1 Member: member 16 bytes / 2 Group: group 16 bytes / 3 Space: space 16 bytes / 4 Names); 5 envelope: 1 to 10240 bytes}]; 3 ends: (1 Unset / 2 Is: value {1 account: 16 bytes; 2 space: 16 bytes; 3 at: 0 to 253402300799; 4 ends: 0 to 20000 times [{1 log: 16 bytes; 2 end: {1 number: number from 1; 2 running: 48 bytes}}]; 5 signer: 48 bytes; 6 signatures: 1 to 7168 bytes}); 4 guests: (1 Unset / 2 Is: value 1 to 1024 times [{1 account: 16 bytes; 2 place: {1 seq: number; 2 hash: 48 bytes; 3 restores: number}}]) | 12745478 |
+| SpaceChange | `grant_revoke` body, `grant_set` body, `request_create` body, `request_revoke` body, `retention_set` body, `space_create` body, `space_history_set` body, `space_key_rotate` body | 1 entry: {1 entry: 1 to 16384 bytes; 2 signatures: 1 to 7168 bytes; 3 cosigners: 0 to 16 times [{1 by: (1 Device: device 16 bytes / 2 Recovery: member 16 bytes, way (1 Code / 2 Contacts)); 2 signatures: 1 to 7168 bytes}]; 4 passkeys: 0 to 16 times [{1 passkey: 1 to 1023 bytes; 2 client_data: 1 to 16384 bytes; 3 authenticator_data: 1 to 16384 bytes; 4 signature: 1 to 1024 bytes}]}; 2 keys: 0 to 1000 times [{1 kind: (1 MemberKey / 2 GroupKey / 3 SpaceKey / 4 Escrow / 5 Older / 6 Names / 7 Recovery); 2 epoch: 1 to 4294967295; 3 recipient: 32 bytes; 4 of: (1 Member: member 16 bytes / 2 Group: group 16 bytes / 3 Space: space 16 bytes / 4 Names); 5 envelope: 1 to 10240 bytes}]; 3 ends: (1 Unset / 2 Is: value {1 account: 16 bytes; 2 space: 16 bytes; 3 at: 0 to 253402300799; 4 ends: 0 to 20000 times [{1 log: 16 bytes; 2 end: {1 number: number from 1; 2 running: 48 bytes}}]; 5 signer: 48 bytes; 6 signatures: 1 to 7168 bytes}); 4 guests: (1 Unset / 2 Is: value {1 places: 1 to 1024 times [{1 account: 16 bytes; 2 place: {1 seq: number; 2 hash: 48 bytes; 3 restores: number}}]}) | 12745480 |
 | SpaceCreate | `space_create` question | 1 space: 16 bytes | 19 |
 | SpaceHistorySet | `space_history_set` question | 1 space: 16 bytes | 19 |
 | SpaceKeyGet | `space_key_get` question | 1 of: (1 Owner / 2 Space: space 16 bytes / 3 Group: group 16 bytes / 4 Note / 5 Missing: of (1 Member: member 16 bytes / 2 Group: group 16 bytes / 3 Space: space 16 bytes / 4 Names) / 6 Request: space 16 bytes, request 16 bytes); 2 from: 1 to 4294967295; 3 after: (1 Unset / 2 Is: value {1 epoch: 1 to 4294967295; 2 kind: (1 MemberKey / 2 GroupKey / 3 SpaceKey / 4 Escrow / 5 Older / 6 Names / 7 Recovery); 3 recipient: 32 bytes}) | 91 |

@@ -14,7 +14,7 @@
 //!
 //! For the order of [`keep`](super::orders::keep) the question comes from [`PasskeyAsked::question`].
 
-use azlin_regbase::Place;
+use azlin_regbase::{Fits, Place, ReadList};
 use azlin_seams::{Entropy, Hash48, Stamp};
 use azlin_spaces::{entry_hash, EntryText, SpaceOp, SpaceRefusal, Takes};
 use azlin_webauthn::PasskeyAnswer;
@@ -56,23 +56,26 @@ impl RightChange {
     ///
     /// # Errors
     ///
-    /// See [`NoOrder`].
+    /// [`SpaceRefusal::NeedsAPasskey`]: the right is one that this function does not know, so nobody is told that it counts at once. Otherwise
+    /// see [`NoOrder`].
     pub fn to_confirm(
         &self,
         lists: &JustRead<'_>,
         ent: &mut dyn Entropy,
     ) -> Result<Option<RightToConfirm>, NoOrder> {
+        let not_here = || {
+            let op = self.op.name();
+            NoOrder::Refused(SpaceRefusal::NeedsAPasskey { op })
+        };
         let until = match self.needs {
+            Takes::AtOnce => return Ok(None),
             Takes::PasskeyOrWait { until } => until,
-            // No right in a space takes a passkey and a wait.
-            Takes::AtOnce | Takes::PasskeyAndWait { .. } => return Ok(None),
+            Takes::PasskeyAndWait { .. } => return Err(not_here()),
         };
         let SpaceOp::Grant { to, .. } = &self.op else {
-            return Ok(None);
+            return Err(not_here());
         };
-        let Some(whom) = SharedWith::of(to.grantee()) else {
-            return Ok(None);
-        };
+        let whom = SharedWith::of(to.grantee()).ok_or_else(not_here)?;
         let text = next_entry(lists, self.op.clone())?;
         let bytes = text.preimage().map_err(|_| NoNewKey::TooLong)?;
         Ok(Some(RightToConfirm {
@@ -120,6 +123,18 @@ impl RightToConfirm {
     #[must_use]
     pub const fn until(&self) -> Stamp {
         self.until
+    }
+
+    /// Whether the entry stands in this list. The caller asks that before [`RightToConfirm::answered`]: when only the answer of the servers got
+    /// lost, the list has moved by this very entry, and nobody has to be asked again.
+    #[must_use]
+    pub fn is_in(&self, list: &impl ReadList) -> bool {
+        let place = Place {
+            seq: self.text.seq,
+            hash: self.hash,
+            restores: self.text.epoch,
+        };
+        place.fits(list) == Fits::Same
     }
 
     /// The person has said yes. `lists` were read again since then.

@@ -587,6 +587,7 @@ mod period {
             IssueRefusal::NotPaid,
             IssueRefusal::MandateStopped,
             IssueRefusal::AlreadyIssued,
+            IssueRefusal::NobodyFetched,
             IssueRefusal::NotDue {
                 schedule: IssueSchedule {
                     months: 3,

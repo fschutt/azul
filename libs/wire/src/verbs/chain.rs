@@ -303,6 +303,29 @@ header! {
 }
 
 header! {
+    /// The places in the team logs of all guests of a space, each account once and in order. It comes with a new key, in [`SpaceChange`], and goes back to a
+    /// device as the body of `log_get` ([`crate::verbs::LogWanted::GuestsOfKey`]). Both times it is the same bytes, and the entry of the key names their
+    /// hash.
+    ///
+    /// Example: Carol left her company with entry 40 of its team log. The newest key of the space "plans" was made when its author had read 38 entries of
+    /// that log, so Carol has the key, and the space needs a new one.
+    GuestPlaces {
+        1 must places: List<GuestPlace, 1, GUESTS_MOST>,
+    }
+}
+
+impl Body for GuestPlaces {
+    fn check(&self) -> Result<(), Bad> {
+        let places = self.places.as_slice();
+        if places.is_sorted_by(|one, next| one.account < next.account) {
+            Ok(())
+        } else {
+            Err(Bad::NotAllowed { field: "places" })
+        }
+    }
+}
+
+header! {
     /// The one body of all verbs that add an entry to the chain of a space: `space_create`, `space_key_rotate`, `space_history_set`, `grant_set`,
     /// `grant_revoke`, `retention_set`, `request_create`, `request_revoke`. Everything in it counts together or not at all.
     ///
@@ -313,9 +336,8 @@ header! {
         2 must keys: List<WrappedKey, 0, ENVELOPES_MOST>,
         /// How far each log of the space went when the key was made. The entry of a new key names the hash of this.
         3 must ends: Setting<Signed<SignedEnds>>,
-        /// For a new key of a space with guests, each account once and in order. The entry names the hash of this too. A space without guests has
-        /// `Unset`, so there is one way to say it.
-        4 must guests: Setting<List<GuestPlace, 1, GUESTS_MOST>>,
+        /// For a new key of a space with guests. The entry names the hash of this too. A space without guests has `Unset`, so there is one way to say it.
+        4 must guests: Setting<GuestPlaces>,
     }
 }
 
@@ -326,14 +348,8 @@ impl Body for SpaceChange {
             Body::check(ends)?;
         }
         match &self.guests {
-            Setting::Is(guests)
-                if !guests
-                    .as_slice()
-                    .is_sorted_by(|one, next| one.account < next.account) =>
-            {
-                Err(Bad::NotAllowed { field: "guests" })
-            }
-            Setting::Is(_) | Setting::Unset => Ok(()),
+            Setting::Is(guests) => guests.check(),
+            Setting::Unset => Ok(()),
         }
     }
 }
@@ -509,6 +525,9 @@ choice! {
         /// Who should have this key and has no wrap of it yet, for somebody who may have the key himself. The body is a [`MissingWraps`]. `from` names the
         /// key, and when a newer one is there the answer is `conflict`. Example: a group has a new key, and nobody has wrapped it to Anna's new
         /// phone yet. It is the word of the server, so the device wraps only for people whom its own lists name.
+        ///
+        /// A wrap that somebody called damaged is missing too. It is named only to a device that may bring the next one ([`WrapAdded::AlreadyThere`]), so
+        /// no other device tries it again and again.
         5 Missing { of: KeyOf },
         /// The key of a file request, with the proof that somebody who manages the space has made it. It is for those who may only send files to it and
         /// cannot read the list of the space. The body is a [`crate::verbs::RightProof`] of at most [`PROOF_MOST`] bytes, and its last entry of the space is the
@@ -786,6 +805,11 @@ choice! {
         ///
         /// Example: Mallory may only read the space, through "sales". Her phone calls the wrap for "sales" damaged, though it is good, and her
         /// laptop brings rubbish for it. It hears `AlreadyThere`. Otherwise nobody in "sales" could open the space any more.
+        ///
+        /// For a day whoever sealed the damaged one brings no other: on the day of the word and on the next one the new wrap comes from no device of
+        /// that person. When he had sealed it to himself, only the one device that did it waits. Example: Mallory's laptop seals rubbish to Anna, and
+        /// Anna's phone calls it damaged. Without the wait Mallory's laptop could be the first again. It does not wait for good, because Mallory may be the only
+        /// one who has this key, and a better version of the program can then bring a good wrap.
         2 AlreadyThere,
         /// No signed entry names this key, or there is a newer one.
         3 NotNewest,

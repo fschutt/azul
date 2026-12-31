@@ -96,6 +96,8 @@ miniz_oxide = "0.8"
 libc = "0.2"
 
 [dev-dependencies]
+# The tests of the storage client, which tests/space.rs takes too, sign the tree of a group.
+azlin-merkle = { path = "../merkle" }
 # tests/space.rs: the test storage of the client, over real QUIC.
 azlin-cluster-map = { path = "../cluster-map", features = ["fixtures"] }
 # A storage with one link in memory (devices/links_test.rs, devices/link_visit_test.rs).

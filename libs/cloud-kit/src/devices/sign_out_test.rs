@@ -6,6 +6,7 @@ use azlin_client::{
 };
 use azlin_session::{Closed, Said};
 use azul_storage::footprint::Allow;
+use azul_testroom::Room;
 
 use super::*;
 use crate::state::StateDir;
@@ -26,8 +27,8 @@ fn address() -> AccountAddress {
 /// word of a server alone: one that was broken into would throw everybody out with it.
 #[test]
 fn an_account_that_is_gone_can_be_removed_from_this_computer() {
-    let name = format!("azlin-sign-out-closed-{}", std::process::id());
-    let state = StateDir::open(&std::env::temp_dir().join(name)).unwrap();
+    let room = Room::new("sign-out-closed");
+    let state = StateDir::open(&room).unwrap();
     let state = state.allowing_plain_secrets(Allow::PlainSecrets);
     let folder = AccountFolder::of(&state);
     let own = OwnDevice::draw(&mut OsEntropy).unwrap();
@@ -58,5 +59,4 @@ fn an_account_that_is_gone_can_be_removed_from_this_computer() {
     assert_eq!(came, Ok(SignedOut::LeftClosed));
     assert_eq!(here(&folder).unwrap(), Here::Nobody);
     assert!(folder.own_device(&address()).is_err());
-    std::fs::remove_dir_all(state.path()).unwrap();
 }

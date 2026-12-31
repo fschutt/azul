@@ -25,7 +25,7 @@ use serde::de::DeserializeOwned;
 use super::{
     bucket::Bucket,
     keys,
-    merge::{merge_base, merge_trees, Conflict, Resolution, Side},
+    merge::{merge_base, merge_drives, Conflict, Resolution, Side},
     objects::{Commit, ObjectId, Objects, Signature},
     pack::PackWriter,
     repo::{is_ancestor, remote_head, unpublished, MAIN},
@@ -290,7 +290,7 @@ fn head_of_both(
     };
     let (my_tree, their_tree) = (objects.commit(&mine)?.tree, objects.commit(&theirs)?.tree);
     let before = objects.clone();
-    let merged = merge_trees(objects, base.as_ref(), &my_tree, &their_tree, device, &mut |conflict: &Conflict| {
+    let merged = merge_drives(objects, base.as_ref(), &my_tree, &their_tree, device, &mut |conflict: &Conflict| {
         decide(&before, conflict)
     })?;
     let by = Signature {

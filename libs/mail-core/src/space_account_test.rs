@@ -70,6 +70,7 @@ fn an_account_that_somebody_has_begun_here_stays() {
         assert_eq!(Coming::begin(&state, &keys, PROGRAM).unwrap_err(), Fault::HasAccount, "{stage}");
         for if_closed in [IfClosed::Ask, IfClosed::RemoveAnyway] {
             assert!(leave(&state, &keys, PROGRAM, if_closed).is_err(), "{stage}, {if_closed:?}");
+            assert!(leaves_if_out(&state, &keys, PROGRAM).is_err(), "{stage}");
         }
         assert_eq!(record(&dir), an_account(stage));
     }
@@ -87,6 +88,7 @@ fn a_program_that_waits_shows_no_other_code_and_can_be_taken_out() {
     let free = || here(&PROGRAM.folder(&state, &keys)).unwrap();
     assert_eq!(free(), Here::Nobody);
     assert_eq!(leave(&state, &keys, PROGRAM, IfClosed::Ask), Ok(Left::Nothing), "there is no account any more");
+    assert_eq!(leaves_if_out(&state, &keys, PROGRAM), Ok(Stand::Out));
     assert!(Coming::begin(&state, &keys, PROGRAM).is_ok());
 }
 
@@ -128,4 +130,43 @@ fn a_program_names_its_version_and_an_odd_one_is_the_oldest() {
         ..PROGRAM
     };
     assert_eq!(odd.version(), ClientVersion::new(0, 0, 0));
+}
+
+/// Bob types his address and his password. The server comes from the log of the team, and AzMail shows it before the password goes there.
+#[test]
+fn the_mailbox_of_a_colleague_sends_through_the_server_of_the_team() {
+    use crate::{
+        account::{Account, AuthKind, AzlinLink, DriveAt, Protocol, Server},
+        send::{SendRoute, SendSettings, TlsPolicy},
+        server_settings::{adopt, Adopted},
+    };
+    let bob = Account {
+        id: String::from("bob"),
+        email: String::from("Bob@example.org"),
+        name: String::new(),
+        username: String::new(),
+        imap: Server { host: String::new(), port: 0 },
+        smtp: Server { host: String::new(), port: 0 },
+        security: crate::account::Security::Tls,
+        auth: AuthKind::Password,
+        protocol: Protocol::Imap,
+        folder: None,
+        azlin: Some(AzlinLink { at: DriveAt::Servers, token_url: String::new(), drive_id: String::new() }),
+    };
+    let of = |server: MailAddress| settings_from(AddressIs::At(server), &bob.email).unwrap();
+    let ours = of(MailAddress::of("example.org", None).unwrap()).unwrap();
+    let Adopted::Changed(changed) = adopt(&bob, &SendSettings::default(), &ours) else {
+        panic!("he still sends from his computer");
+    };
+    let (account, send) = *changed;
+    assert_eq!((account.smtp.host.as_str(), account.smtp.port), ("mail.example.org", 465));
+    assert!(send.route == SendRoute::Submission && send.azlin_submission && send.tls == TlsPolicy::Implicit);
+
+    // His password goes to no server that is not at his domain, also when an admin has written it.
+    let elsewhere = of(MailAddress::of("example.org", Some("mail.example.net")).unwrap()).unwrap();
+    assert!(matches!(adopt(&bob, &SendSettings::default(), &elsewhere), Adopted::ServerElsewhere(_)));
+    assert_eq!(of(MailAddress::of("example.com", None).unwrap()), None, "the server of other addresses");
+    assert_eq!(settings_from(AddressIs::Nowhere, &bob.email), Ok(None));
+    let newer = AddressIs::NotReadable(azcloud_kit::devices::BadAddress::Newer { format: 2 });
+    assert!(settings_from(newer, &bob.email).is_err());
 }

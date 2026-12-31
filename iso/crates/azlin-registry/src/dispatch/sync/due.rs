@@ -187,7 +187,7 @@ fn one<V: RegistryRead>(
         | SyncFact::OfTeam(_) => Err(OTHER_ROW.into()),
     };
     match step.unless_on_its_way(done) {
-        Ok(()) => Ok(step.end(())),
+        Ok(()) => Ok(step.end(())?),
         Err(Stop::Failed(why)) => Err(why),
         Err(Stop::No(why)) if *why == NoSync::OnTheWay => {
             *swept = so_far;

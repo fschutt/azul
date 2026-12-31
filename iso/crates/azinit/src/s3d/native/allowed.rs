@@ -13,7 +13,7 @@
 //! |---|---|
 //! | [`may::Read`] | read the objects of one space ([`objects`]) |
 //! | [`may::Open`] | read one object, the one in the header |
-//! | [`may::Change`] | read, write and delete in one space |
+//! | [`may::Change`] | read, write and delete in one space, and get the files that came in through its requests |
 //! | [`may::Drop`] | write into one file request, and read nothing |
 //! | [`may::Signed`] | [`Allowed::take`] an entry that somebody signed, and write nothing else |
 //! | the others | read rows of the registry, and give the orders that [`orders::Order`] lists for the right |
@@ -67,16 +67,20 @@ use azlin_proto::contract4::native::Verb;
 use azlin_proto::placement::sign::MapTrust;
 use azlin_proto::raft::{RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
-use azlin_regbase::{AccountId, AnchorSet, ClientVersion, LeaderTime, Place, SignerId, SpaceId};
+use azlin_regbase::{
+    AccountId, AnchorSet, ClientVersion, LeaderTime, MetaGroupId, Place, SignerId, SpaceId,
+};
 use azlin_registry::check::SignedWith;
 use azlin_registry::dispatch::Checks;
 use azlin_registry::keys::KeyStanding;
 use azlin_registry::{RegistryRead, StoreError};
+use azlin_seams::RestoreEpoch;
 use azlin_wire::question::Ask;
 use azlin_wire::refuse::{Leader, Missing, WhyForbidden, WhyNoAccount};
-use azlin_wire::verbs::Load;
+use azlin_wire::values::Setting;
+use azlin_wire::verbs::{Load, SignedRestore};
 
-use super::account::Account;
+use super::account::{Account, Whose};
 use super::answer::Refused;
 use super::between::ComesFrom;
 use super::limit::End;
@@ -84,11 +88,11 @@ use super::limits::Share;
 use super::names::Bucket;
 use super::operator::Desks;
 use super::pay::Prices;
+use super::restores::record_for;
 use super::session::Guest;
 use super::store::{Moves, Standing, Store, TooFast};
 use super::uploads::{Upload, Uploads};
 use super::verbs::{Inner, Rules};
-use crate::s3d::control::Looked;
 use crate::s3d::map::Signed;
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use crate::s3d::meta::registry::member::{AskedPaper, Paper};
@@ -290,10 +294,11 @@ pub struct Allowed<S: Store, R: Kind> {
     share: Option<Share>,
     /// The question counts until this is dropped.
     seat: Option<S::Seat>,
+    whose: Whose,
     right: PhantomData<R>,
 }
 
-/// What needs no right: the signed map, the clock, the state of an account for the check of a credential.
+/// What needs no right: the signed map, the clock, the keys and the groups for the check of a credential.
 pub struct Free<S: Store> {
     /// Nobody else reaches it.
     store: Arc<S>,
@@ -315,13 +320,9 @@ impl<S: Store> Free<S> {
         }
     }
 
-    #[must_use]
-    pub fn account(&self, bucket: &Bucket) -> Read<Account> {
-        self.store.account(bucket)
-    }
-
-    pub async fn look_again(&self) -> Looked {
-        self.store.look_again().await
+    /// The metadata group that has an account, for the check of its credentials.
+    pub async fn group_of(&self, account: &AccountId) -> Read<MetaGroupId> {
+        self.store.group_of(account).await
     }
 
     #[must_use]
@@ -440,16 +441,13 @@ impl<S: Store> Free<S> {
     }
 }
 
-/// What a question with a right does, for a server that is about to stop or has heard nothing from the control database
-/// for long.
+/// What a question with a right does, for a server that is about to stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Work {
     /// It only reads, or it goes on with an upload that was begun.
     GoesOn,
-    /// It writes objects.
-    NewObjects,
-    /// It changes who belongs to an account or a space. That does not wait for the rows of the control database.
-    People,
+    /// It writes objects, or changes who belongs to an account or a space.
+    Begins,
 }
 
 const fn work_of(right: Right) -> Work {
@@ -460,22 +458,22 @@ const fn work_of(right: Right) -> Work {
         | Right::Open
         | Right::OwnUpload
         | Right::OtherNode => Work::GoesOn,
-        Right::Change | Right::Append | Right::Drop | Right::Manage => Work::NewObjects,
-        Right::Own | Right::Signed | Right::Service | Right::Joining | Right::Recovering => {
-            Work::People
-        }
+        Right::Change
+        | Right::Append
+        | Right::Drop
+        | Right::Manage
+        | Right::Own
+        | Right::Signed
+        | Right::Service
+        | Right::Joining
+        | Right::Recovering => Work::Begins,
     }
 }
 
 fn stands_for(standing: Standing, work: Work) -> Result<(), Refused> {
     match (standing, work) {
-        (Standing::Works, _)
-        | (Standing::Draining, Work::GoesOn)
-        | (Standing::RowsTooOld, Work::GoesOn | Work::People) => Ok(()),
-        (Standing::Left, _) | (Standing::Draining, Work::NewObjects | Work::People) => {
-            Err(Refused::Busy)
-        }
-        (Standing::RowsTooOld, Work::NewObjects) => Err(Refused::NotNow),
+        (Standing::Works, _) | (Standing::Draining, Work::GoesOn) => Ok(()),
+        (Standing::Left, _) | (Standing::Draining, Work::Begins) => Err(Refused::Busy),
     }
 }
 
@@ -503,25 +501,21 @@ impl<S: Store> Inner<S> {
             right,
             about: ask.about(),
         };
+        let (yes, account) = self.look_up(&whether).await?;
         let Yes {
             owner,
             space: found,
             // the leader looks in newer lists than these
             places: _,
-        } = self.look_up(&whether).await?;
+        } = yes;
         let store = &self.free.store;
         stands_for(store.standing(), work_of(right))?;
         let bucket = owner.as_ref().map(Bucket::of);
-        let account = match &bucket {
-            Some(bucket) if R::Held::ASKS_THE_ACCOUNT => match store.account(bucket) {
-                Read::Known(account) => Some(account),
-                // this node has no row for it, for example because the account is on another cluster now. That it was
-                // closed is said only by its row
-                Read::NotThere => return Err(Refused::Busy),
-                Read::NotKnown(_) => return Err(Refused::NotReadable),
-            },
-            Some(_) | None => None,
-        };
+        let whose = whose(&whether.asker, owner.as_ref());
+        if R::Held::ASKS_THE_ACCOUNT && owner.is_some() && account.is_none() {
+            // The registry has just said yes, so there is one. That it is closed says only its row.
+            return Err(Refused::Busy);
+        }
         let space = match (whether.about.space(), found) {
             (Some(named), Some(found)) if named != found => {
                 log::error!(target: "azlin::native", "azlin/1: the registry was asked about one space and answered about another");
@@ -533,7 +527,7 @@ impl<S: Store> Inner<S> {
         let found = Found {
             owner,
             space,
-            account,
+            account: account.map(|account| account.seen_by(whose)),
         };
         let Some(held) = R::Held::of(found) else {
             log::error!(target: "azlin::native", "azlin/1: {} is about a space, and nothing says which one", Q::VERB.name());
@@ -551,19 +545,20 @@ impl<S: Store> Inner<S> {
             held,
             share,
             seat,
+            whose,
             right: PhantomData,
         })
     }
 
-    /// Whether the right is there at this moment.
-    async fn look_up(&self, whether: &Whether) -> Result<Yes, Refused> {
+    /// Whether the right is there at this moment, and the account that has what it is about.
+    async fn look_up(&self, whether: &Whether) -> Result<(Yes, Option<Account>), Refused> {
         in_time_of(whether, self.free.now())?;
         // no answer is no "you may not"
         let late = Read::NotKnown(Why::NoAnswer);
-        let looked = End::after(self.rules.answer).or(late, self.free.store.may(whether));
+        let looked = End::after(self.rules.answer).or(late, self.free.store.enters(whether));
         match looked.await {
-            Read::Known(May::Yes(yes)) => Ok(yes),
-            Read::Known(may_not) => Err(self.refused(whether, &may_not).await),
+            Read::Known((May::Yes(yes), account)) => Ok((yes, account)),
+            Read::Known((may_not, _)) => Err(self.refused(whether, &may_not).await),
             Read::NotThere | Read::NotKnown(_) => Err(Refused::NotReadable),
         }
     }
@@ -625,6 +620,14 @@ fn share_of(from: ComesFrom, whether: &Whether, owner: Option<Bucket>) -> Option
         (Asker::Known(_), HangsOn::SomethingElse) | (Asker::Stranger, _) => {
             Some(Share::Network(from))
         }
+    }
+}
+
+/// Whose the account `owner` is, for the one who asks. Somebody without an account of his own has nothing that could be confused with it.
+fn whose(asker: &Asker, owner: Option<&AccountId>) -> Whose {
+    match (asker, owner) {
+        (Asker::Known(known), Some(owner)) if known.who.account != *owner => Whose::SomebodyElses,
+        (Asker::Known(_) | Asker::Stranger | Asker::OtherNode, _) => Whose::Own,
     }
 }
 
@@ -856,6 +859,19 @@ impl<S: Store> Allowed<S, may::Anybody> {
     pub(super) async fn visit(&self, asked: AskedVisit) -> Result<Visited, Refused> {
         let said = self.inner.free.store.visit(asked).await;
         said.map_err(|why| Refused::by_store(&why, "opening a link"))
+    }
+
+    /// The signed record of a restore of the whole storage, as whoever asks may see it ([`record_for`]).
+    ///
+    /// # Errors
+    /// The rows cannot be read now.
+    pub(super) async fn restore(
+        &self,
+        number: Setting<RestoreEpoch>,
+    ) -> Result<Option<SignedRestore>, Refused> {
+        let (asker, now) = (self.whether.asker.clone(), self.free().now());
+        self.look_with(move |rows, checks| record_for(rows, checks.teams, &asker, number, now))
+            .await
     }
 }
 

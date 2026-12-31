@@ -67,6 +67,8 @@ pub enum What {
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub enum Answer {
     Done,
+    /// The version was in the copy already, and its part is gone ([`super::dav::Placed`]).
+    ThereAlready,
     Target(Capabilities),
     Names(Vec<String>),
     /// The bytes follow.

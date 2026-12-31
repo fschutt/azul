@@ -208,15 +208,12 @@ fn a_keyring_that_fails_is_not_an_empty_one() {
 
 #[test]
 fn a_service_reads_its_credential_file_and_no_keyring() {
-    let folder = std::env::temp_dir().join(format!("azlin-secret-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("turso-token"), "of-the-service\n").unwrap();
+    let folder = azul_testroom::Room::new("secret");
+    std::fs::write(folder.path().join("turso-token"), "of-the-service\n").unwrap();
     let (mut bed, mut stdin) = (bed(), &b""[..]);
     let mut ways = ways(&mut bed, &mut stdin);
-    ways.credentials = Some(folder.clone());
+    ways.credentials = Some(folder.path().to_path_buf());
     let read = value(ways.read(&name(), "the token", Said::NotSaid, Instant::now()));
-    std::fs::remove_file(folder.join("turso-token")).unwrap();
-    std::fs::remove_dir(&folder).unwrap();
     assert_eq!(
         read,
         Ok(("of-the-service".to_string(), Source::CredentialFile))

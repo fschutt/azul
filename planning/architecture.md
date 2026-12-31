@@ -882,13 +882,17 @@ transaction[^database-transaction] covers each applied batch. The work is split 
 
 **Verbs** (the only verb table; numbers per range). There are eight ranges:
 - **0x00 session**: `hello`, `ping`, `map_get`, `price_list`, `session_refresh`, `watch`, `device_enroll_begin`,
-  `device_remove`, `member_assert`, `push_register`, `node_order`. "Lock everything but this device" is a
+  `device_remove`, `member_assert`, `push_register`, `node_order`, `restore_get`. "Lock everything but this device" is a
   `device_remove` whose signed entry says `AllBut` (5.9).
   - **`node_order`** brings a server an order of its operator, signed by a map key that may sign orders. It counts for one
     desk of one server (the storage, or the small program that sets the firewall and the network) and once. Everybody
     may bring one, so the server reads at most 64 KiB, the order, and checks it before it reads the file behind it. The
     server tells a random salt, and the operator's program works out the number of the desk from the server's key in the
     signed map, the desk and the salt. So no server can pass for another one.
+  - **`restore_get`** reads the signed record of a restore of the whole storage, the newest one or the one with a number,
+    without naming a space. Example: the storage was set back to a copy in March. Whoever opens an account in April has
+    to write the number of that restore into the first entry, and has no space yet in which `object_get` could show it.
+    Everybody may ask. A member also gets the row of the team log of the account; a stranger gets no row.
 - **0x01 data**: `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get`
   (ranged), `object_locate` (direct shard reads), `object_delete`, `pack_cancel`, `object_list`,
   `object_restore`.
@@ -899,7 +903,8 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     and is never visible.
   - **`object_list`**: the objects of a space, a part of the list at a time. With it a device finds the packs that a
     broken upload left, and builds a lost chunk index again. It also shows the deleted ones, until when they are kept,
-    and what still needs an object.
+    and what still needs an object. The files that came in through requests are for whoever may change the space, in
+    this list as in `inbox_list`, and so are their bytes: everybody else reads a file after it was taken in.
   - **`object_restore`** brings deleted objects back as long as they are kept (5.8). Whoever may delete may do it.
 - **0x02 space**: `head_get`, `head_set`, `head_list`, `restore_as_of`, `space_key_get`, `space_create`,
   `space_key_rotate`, `log_append`, `log_get`, `retention_set`, `space_chain_get`, `space_history_set`, `keys_add`,
@@ -916,6 +921,10 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     minute later there are new heads again, and what was prepared is taken back.
   - `space_chain_get` returns the entries of the space's own chain and its signed head (5.9). It is a verb apart from
     `team_log_get`, because others may ask it: a guest or an app sees the chain of its space and never the team log.
+  - `log_get` also gives back what the author of a key said beside it: how far each log of the space went (5.13), and how
+    far he had read in the team log of each guest's account. Example: Carol leaves her company. A device in the space
+    sees that the newest key was made before that, and makes the next one. Without the list it would have to guess, and
+    would make a new key each time or none at all.
   - `space_history_set` says whether somebody who joins gets the older keys (5.4). It is no part of `space_key_rotate`:
     an app may be allowed to change the key of a space, and nothing else about it.
   - `keys_add` leaves wraps of keys that are there already, without an entry. Example: a group gets a new key while the
@@ -1071,8 +1080,8 @@ Every default is an estimate (est.). There are eleven limits, each with its own 
 
 (full table: tables.md, 2.5 limits)
 
-**What the people of one account share**: the metadata group counts two things for each person, over all servers and all
-spaces of the account. A second device brings no second share, and all visitors of one link count as one person. Both
+**What the people of one account share**: the metadata group counts three things for each person, over all servers and
+all spaces of the account. A second device brings no second share, and all visitors of one link count as one person. The
 numbers are estimates (est.).
 - **The room in the logs**, 2 GiB. Somebody adds a message only while he holds no more than is free afterwards. So a
   person who is alone gets up to 1 GiB, and whoever comes later still finds room.
@@ -1084,6 +1093,8 @@ numbers are estimates (est.).
 - **New heads**: 10,000 at once, and after that one every 30 seconds. Whoever is faster gets `retry_after` with the time
   to wait. No head is left out of the history to save room. Otherwise somebody who has overwritten every file could
   write heads until the good state is gone.
+- **Spaces**: a person makes 10,000 at most, and all people of an account 100,000. An archived space counts too, because
+  the list of its members stays. The answer is `quota_exceeded`, and it says which of the two numbers is reached.
 
 **What limits the number of connections** is noq's[^noq] memory, not the kernel's:
 - A node has one UDP socket per core (2.8) and no conntrack[^conntrack] on the QUIC port (3.4). A connection
@@ -4305,6 +4316,13 @@ of band (through another channel; exists: `azlin-contact:`).
   2. **He is still there**: his row and its path to the root in the signed head of that team log (5.9). "Not there" is
      proven by the two neighbours in the order. A row that is not shown is "not known".
 
+  When others have written into the log while an order still had to be signed, the device of one of its signers puts it
+  into an entry of its own (`order_carry`). The proof then has the signature of that device under the entry, and under
+  the order those of whoever gave it and of whoever put it in. Example: Anna has signed that Carol becomes an
+  administrator, and then she gives it up. Whoever has kept the text cannot put it in without her device or that of a
+  second administrator who signed it. An order counts once, and for a day. Whether something about its signers had
+  changed in between is asked by the servers and by everybody who reads the whole log.
+
   The other side learns keys and numbers of the people who write in the space, and no names and no list. An invitation
   also names the groups in it, by their numbers. That he was let in by the right people is proven. That he is still
   there today is the word of the metadata group, at most 10 minutes old. The grant also names how far the guest's own
@@ -4384,7 +4402,8 @@ of band (through another channel; exists: `azlin-contact:`).
 - **`head_changed`** carries the space and its version.
 - **`log_appended`** carries, for the team log, the op and the subject; for a space chain, the space.
 - **`revoked`** carries a device or a member.
-- **`key_epoch`** carries the space or group and the epoch[^epoch].
+- **`key_epoch`** carries the space or group and the epoch[^epoch]. Only whoever may read in the space, or is in the
+  group, hears it: a guest does not learn which groups an account has.
 - **`policy_changed`** carries the policy epoch.
 - **`inbox_item`** carries the request and a count.
 - **`objects_written`** carries the object keys before the commit (other devices prefetch them).
@@ -4428,8 +4447,8 @@ and a duplicate is recognized by its index.
     space not on this device). Only notices are delivered: `inbox_item`, and `log_appended` entries addressed to the
     member.
   - **none**: everything else. Nothing is delivered.
-- **Security events** (`revoked`, `key_epoch`, `policy_changed`) reach every device of the member,
-  whatever it asked for.
+- **Security events** (`revoked`, `policy_changed`, and `key_epoch` of his spaces and groups) reach every device of the
+  member, whatever it asked for.
 - **The home node checks each subscribed space against the registry**, so events never tell a device more than
   `head_get` would.
 - **Resume from a cursor.** A device's spaces can live in several metadata groups, and an account move changes the

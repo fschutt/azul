@@ -265,10 +265,15 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
         .ok_or_else(|| refused(IssueRefusal::NoSuchCheckout, "unknown checkout"))?;
     // not approved, or reversed after it (a refund, a chargeback): no more months
     if row.str("status") != "approved" {
-        return Err(refused(
-            IssueRefusal::NotPaid,
-            "the checkout is not approved",
-        ));
+        let left = crate::ending::nobody_fetched(&svc.dbs.biz, checkout);
+        return Err(if left.await.map_err(db_err)? {
+            refused(
+                IssueRefusal::NobodyFetched,
+                "no app fetched the month for 25 days, so the plan has ended",
+            )
+        } else {
+            refused(IssueRefusal::NotPaid, "the checkout is not approved")
+        });
     }
     let kept = row.opt_str("issue_key_hash");
     if !crate::payments::issue_key_ok(kept.as_deref(), Some(issue_key)) {
@@ -863,7 +868,12 @@ fn lapsed(f: &azlin_proto::rowsig::DriveFields, tomorrow: i64) -> bool {
 
 /// What a month of `a` and of `b` are worth against each other: their monthly prices in the
 /// active ladder's currency, else (no ladder, a tier it does not price) their sizes.
-pub(crate) async fn worths<H: HttpPost>(svc: &Service<H>, a: &str, b: &str, now: i64) -> (i64, i64) {
+pub(crate) async fn worths<H: HttpPost>(
+    svc: &Service<H>,
+    a: &str,
+    b: &str,
+    now: i64,
+) -> (i64, i64) {
     let view = tiers::view(svc, now).await;
     let priced = view.active(now).and_then(|l| {
         let worth = |t: &str| {

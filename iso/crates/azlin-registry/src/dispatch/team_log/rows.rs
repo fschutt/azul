@@ -988,6 +988,7 @@ enum Shows {
 fn what_the_rows_show(order: &Op) -> Shows {
     match order {
         Op::AccountDelete => Shows::Deleting,
+        Op::OrderCarry { order } => what_the_rows_show(&order.says().op),
         Op::Genesis { .. }
         | Op::DeviceAdd { .. }
         | Op::DeviceRemove { .. }

@@ -43,7 +43,7 @@ use super::{
     bucket::Bucket,
     join::{join_states, Joined},
     keys,
-    merge::{merge_base, merge_trees, Conflict, Resolution, Resolved},
+    merge::{merge_base, merge_drives, Conflict, Resolution, Resolved},
     objects::{Commit, Kind, Mode, ObjectId, Objects, Signature},
     pack::{PackIndex, PackWriter},
     seal::Sealer,
@@ -1193,7 +1193,7 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
                         None => None,
                     };
                     let theirs_tree = objects.commit(&remote)?.tree;
-                    let merged = merge_trees(
+                    let merged = merge_drives(
                         objects,
                         base_tree.as_ref(),
                         &tree,

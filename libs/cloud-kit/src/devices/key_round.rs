@@ -1,0 +1,309 @@
+//! One round of work for the keys of an account. Every program that has an account open for longer makes it: [`ThisDevice::key_round`].
+//!
+//! Example: Anna presses "Remove" beside a laptop that was stolen. The servers refuse the laptop from this moment on, and the same order gives her
+//! a new key of her own. The keys of her groups and of her four spaces are still those of yesterday, and the laptop has them. So AzDrive makes a
+//! round at once: the groups first, then one space after the other. Without it a server that somebody has broken into could give the thief the
+//! contract that Anna saves next week, and he could open it.
+//!
+//! A round is made
+//!
+//! | when | why |
+//! |---|---|
+//! | at once, when this program has taken somebody out | this computer knows it first |
+//! | soon after the account was opened, and every quarter of an hour ([`KeyClock`]) | somebody was taken out on another computer, somebody new waits for a key, or the round before did not go through |
+//!
+//! What is due stands in the signed lists and never in a program. When AzDrive is closed in the middle of a round, the next one begins where it
+//! has ended, here or on another computer.
+
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
+
+use azlin_client::{new_keys::wait_first, NotDone};
+use azlin_seams::{Entropy, SpaceId};
+use azul_storage::DriveError;
+
+use super::{
+    fault::Fault,
+    keep::{KeysNow, SpaceKeyNow},
+    this_device::{HowNew, ThisDevice},
+};
+
+/// How the keys stand after a round.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use = "a person has to hear of a key that is still due"]
+pub struct KeyRound {
+    /// The keys of the person, of the groups and of the names. When they cannot be looked at, `spaces` can be empty: nobody looked there.
+    pub account: Result<KeysNow, Fault>,
+    /// The spaces of the person. One that the servers do not show her any more is not in it.
+    pub spaces: BTreeMap<SpaceId, Result<SpaceKeyNow, Fault>>,
+}
+
+/// Why a program makes a round now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhyNow {
+    /// The [`KeyClock`] says so.
+    Clock,
+    /// This program has just taken somebody out, so keys are due.
+    TookOut,
+}
+
+/// What a person has to hear about the keys. The most important thing, when there are several.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeysLeft<'a> {
+    /// Whoever was taken out has no key of today.
+    Nothing,
+    /// A server showed something that cannot be right. She hears it each time.
+    Alarm(&'a Fault),
+    /// As [`KeysNow::NobodyHasHerKey`]: only she can help, with her paper or two cards.
+    HerKey,
+    /// Something could not be done. The next round tries it again.
+    Failed(&'a Fault),
+    /// The storage gave no answer. The next round tries it again. Whether a key is due, nobody can say, unless this program has just taken somebody
+    /// out.
+    NoAnswer(&'a Fault),
+    /// The servers sign no time now, so no key is made ([`KeysNow::NoSignedTime`]).
+    NoSignedTime,
+    /// A computer of a manager of this space makes the next key ([`SpaceKeyNow::OthersHaveIt`]).
+    AManager,
+}
+
+impl KeyRound {
+    /// What the person has to hear beside the files of `space`. A fault anywhere in the account is said beside each of its spaces: she may have no
+    /// window open for the one with the fault.
+    #[must_use]
+    pub fn left(&self, space: SpaceId) -> KeysLeft<'_> {
+        if let Some(alarm) = self.faults().find(|why| why.is_alarm()) {
+            return KeysLeft::Alarm(alarm);
+        }
+        if self.account == Ok(KeysNow::NobodyHasHerKey) {
+            return KeysLeft::HerKey;
+        }
+        if let Some(why) = self.faults().find(|why| !passes(why)) {
+            return KeysLeft::Failed(why);
+        }
+        if let Some(why) = self.faults().next() {
+            return KeysLeft::NoAnswer(why);
+        }
+        let no_time = |now: &Result<SpaceKeyNow, Fault>| *now == Ok(SpaceKeyNow::NoSignedTime);
+        if self.account == Ok(KeysNow::NoSignedTime) || self.spaces.values().any(no_time) {
+            return KeysLeft::NoSignedTime;
+        }
+        match self.spaces.get(&space) {
+            Some(Ok(SpaceKeyNow::OthersHaveIt)) => KeysLeft::AManager,
+            Some(
+                Ok(SpaceKeyNow::Good | SpaceKeyNow::NoSignedTime | SpaceKeyNow::OfAnotherAccount)
+                | Err(_),
+            )
+            | None => KeysLeft::Nothing,
+        }
+    }
+
+    fn faults(&self) -> impl Iterator<Item = &Fault> {
+        let of_spaces = self.spaces.values().filter_map(|now| now.as_ref().err());
+        self.account.as_ref().err().into_iter().chain(of_spaces)
+    }
+
+    /// What holds after this round: itself, or `before` when the storage gave no answer. Example: her laptop was offline for an hour. Nobody has
+    /// taken anybody out, so there is nothing to say. When she has pressed "Remove" at the beginning of that hour, this program knows that keys are
+    /// due, says it, and goes on saying it.
+    pub fn since(self, before: Option<KeyRound>, why: WhyNow) -> KeyRound {
+        let heard_nothing = self.account != Ok(KeysNow::NobodyHasHerKey)
+            && self.faults().next().is_some()
+            && self.faults().all(passes);
+        match (why, before) {
+            (WhyNow::Clock, Some(before)) if heard_nothing => before,
+            (WhyNow::Clock, None) if heard_nothing => KeyRound {
+                account: Ok(KeysNow::Good),
+                spaces: BTreeMap::new(),
+            },
+            (WhyNow::Clock | WhyNow::TookOut, Some(_) | None) => self,
+        }
+    }
+
+    /// Whether the next round comes sooner than usual.
+    fn is_done(&self) -> bool {
+        let good = |now: &Result<SpaceKeyNow, Fault>| match now {
+            Ok(SpaceKeyNow::Good | SpaceKeyNow::OthersHaveIt | SpaceKeyNow::OfAnotherAccount) => {
+                true
+            }
+            Ok(SpaceKeyNow::NoSignedTime) | Err(_) => false,
+        };
+        match self.account {
+            Ok(KeysNow::Good) => self.spaces.values().all(good),
+            // It waits for a person.
+            Ok(KeysNow::NobodyHasHerKey) => true,
+            Ok(KeysNow::NoSignedTime) | Err(_) => false,
+        }
+    }
+}
+
+/// Whether it is over by itself, for example when this computer is online again. A person can do nothing about it.
+fn passes(why: &Fault) -> bool {
+    match why {
+        Fault::NoAnswer(why) => !why.is_final(),
+        Fault::Drive(DriveError::Transport(_) | DriveError::Cancelled)
+        | Fault::Busy
+        | Fault::TooManyTries
+        | Fault::NoTime(_) => true,
+        Fault::BadList { why, .. } => !why.is_alarm(),
+        Fault::Drive(_)
+        | Fault::NoAccount
+        | Fault::HalfOpened
+        | Fault::HasAccount
+        | Fault::InUse
+        | Fault::SignedOut(_)
+        | Fault::Waits { .. }
+        | Fault::NoCredential(_)
+        | Fault::BadCredential(_)
+        | Fault::NoPersonKey(_)
+        | Fault::NotOpened(_)
+        | Fault::OtherKind { .. }
+        | Fault::NoRestore(_)
+        | Fault::Passkey(_)
+        | Fault::NotLetIn(_)
+        | Fault::NotTakenOut(_)
+        | Fault::NoSpace(_)
+        | Fault::NoSpaceKnown
+        | Fault::Paper(_)
+        | Fault::Invitation(_)
+        | Fault::NoNewKey(_)
+        | Fault::NoKeys(_)
+        | Fault::CodeTooOld
+        | Fault::OtherAccount
+        | Fault::BadNote(_)
+        | Fault::NotConfirmed
+        | Fault::PlainSecrets(_)
+        | Fault::Keychain(_)
+        | Fault::Computer(_) => false,
+    }
+}
+
+/// Whether every space would get the same answer as the account.
+fn goes_for_all(account: &Result<KeysNow, Fault>) -> bool {
+    match account {
+        // Nobody makes a key without a signed time. Without her own key this person opens none of the others.
+        Ok(KeysNow::NoSignedTime | KeysNow::NobodyHasHerKey)
+        | Err(Fault::SignedOut(_) | Fault::NoCredential(_)) => true,
+        Err(Fault::NoAnswer(why)) => !why.is_final(),
+        // An error can be about the key of one group, for example. The spaces can still go well.
+        Ok(KeysNow::Good) | Err(_) => false,
+    }
+}
+
+impl ThisDevice {
+    /// Does everything that is due for the keys: those of the account ([`ThisDevice::keep_keys`]), then those of each space of the person
+    /// ([`ThisDevice::keep_keys_of`]), also of the spaces that no window shows. It waits for the network, for a minute or longer in a large
+    /// account.
+    ///
+    /// `device_name` stands in the names of conflict copies, as for [`ThisDevice::drive`].
+    ///
+    /// A round that could not do something says so. It is made again by the [`KeyClock`], and the person hears what [`KeyRound::left`] says.
+    pub fn key_round(&self, device_name: &str) -> KeyRound {
+        let mut account = self.ready().and_then(|()| self.keep_keys());
+        let mut spaces = BTreeMap::new();
+        if goes_for_all(&account) {
+            return KeyRound { account, spaces };
+        }
+        // Another computer of hers can have made a space of which this one has not heard.
+        let known = self.look_for_spaces().or_else(|why| {
+            let known = self.spaces();
+            if account.is_ok() {
+                account = Err(why);
+            }
+            known
+        });
+        let known = match known {
+            Ok(known) => known,
+            Err(why) => {
+                return KeyRound {
+                    account: Err(why),
+                    spaces,
+                }
+            }
+        };
+        for space in known {
+            // `None`: she is out of it.
+            if let Some(now) = self.space_round(space, device_name).transpose() {
+                spaces.insert(space, now);
+            }
+        }
+        KeyRound { account, spaces }
+    }
+
+    fn space_round(&self, space: SpaceId, device_name: &str) -> Result<Option<SpaceKeyNow>, Fault> {
+        match self.space(space, HowNew::Now) {
+            Err(Fault::NoAnswer(why @ NotDone::Refused(_))) if why.is_final() => {
+                self.leaves_space(space)?;
+                return Ok(None);
+            }
+            // What else is wrong with the list, the next step says in its own words.
+            Ok(_) | Err(_) => {}
+        }
+        let read_up_to = || {
+            self.drive(space, device_name, Some(self.folder_of(space)))?
+                .read_up_to()
+        };
+        self.keeps_space(space, &read_up_to).map(Some)
+    }
+}
+
+/// Between two rounds. A person who has just come in and waits for a key gets it after half of this time, when one computer of the account is on.
+const BETWEEN: Duration = Duration::from_secs(15 * 60);
+/// After a round that did not go through.
+const AGAIN: Duration = Duration::from_secs(5 * 60);
+
+/// When a program makes its rounds.
+///
+/// The first one comes within a minute. The time is drawn: after a power cut all computers of a company start at once, and each of them would make
+/// the same key. The servers take one of them, so that costs only work. Later the rounds of two computers are apart by themselves.
+///
+/// ```no_run
+/// use std::{thread::sleep, time::Instant};
+/// use azcloud_kit::devices::{KeyClock, ThisDevice};
+///
+/// fn runs(device: &ThisDevice) {
+///     let mut clock = KeyClock::new(Instant::now(), &mut azlin_seams::OsEntropy);
+///     loop {
+///         sleep(clock.wait(Instant::now()));
+///         let round = device.key_round("Laptop");
+///         clock.went(&round, Instant::now());
+///         // Here the program keeps `round.since(before, WhyNow::Clock)`, and shows what `left(space)` says of it.
+///     }
+/// }
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyClock {
+    next: Instant,
+}
+
+impl KeyClock {
+    /// The account has just been opened.
+    #[must_use]
+    pub fn new(now: Instant, ent: &mut dyn Entropy) -> KeyClock {
+        // A computer without random numbers makes no key either, and the round says so.
+        let first = wait_first(ent).unwrap_or(Duration::ZERO) / 10;
+        KeyClock { next: now + first }
+    }
+
+    /// This program has taken somebody out: the next round is due now.
+    pub fn at_once(&mut self, now: Instant) {
+        self.next = now;
+    }
+
+    /// How long it is until the next round. Zero: it is due.
+    #[must_use]
+    pub fn wait(&self, now: Instant) -> Duration {
+        self.next.saturating_duration_since(now)
+    }
+
+    /// A round has ended.
+    pub fn went(&mut self, round: &KeyRound, now: Instant) {
+        self.next = now + if round.is_done() { BETWEEN } else { AGAIN };
+    }
+}
+
+#[cfg(test)]
+#[path = "key_round_test.rs"]
+mod key_round_test;

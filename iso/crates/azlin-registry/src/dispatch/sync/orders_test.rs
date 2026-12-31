@@ -21,10 +21,10 @@ use crate::dispatch::links::look::request;
 use crate::dispatch::requests::{here, take, NotTaken, Upload};
 use crate::dispatch::tests::support::CHECKS;
 use crate::erase_rows::EraseRow;
-use crate::rows::{AccountRow, Holds};
+use crate::rows::{AccountRow, AccountState, Holds};
 use crate::share_rows::example::{coming, request_row, REQUEST};
 use crate::share_rows::{Here, RequestNow, ShareFact, ShareRowOf};
-use crate::store::Change;
+use crate::store::{Change, RegistryRead};
 use Who::{Anna, Bob, Carol, Erik, Robot};
 use With::{Device, Finger};
 
@@ -102,6 +102,14 @@ impl Bed {
         self.tells(who, Device, OrderWay::Lock, Order::Stop { order })
     }
 
+    /// What the row of the account says about the bytes that it holds.
+    fn now_held(&self) -> Option<ByteCount> {
+        let row = self.reg.account(&self.account.account);
+        row.expect("a registry that answers")
+            .expect("an account")
+            .held
+    }
+
     fn one_deleted(&mut self, name: &Named) -> Deleted {
         let outcomes = self.deletes(Bob, &[name.clone()]).expect("he may");
         *outcomes.first().expect("one name")
@@ -137,6 +145,41 @@ const fn locked_until(time: LeaderTime) -> Deleted {
 const HELD: Deleted = Deleted::Locked {
     held: Held::LegalHold,
 };
+
+// ---- an account that takes no files ----
+
+/// The account holds 400 bytes and takes no files any more. Bob deletes a letter of 100. RED when the account holds 400 after that: somebody could fill
+/// the 100 again with entries and heads. RED also when it holds more again because the letter came back.
+#[test]
+fn whoever_deletes_holds_less_from_the_same_step_on() {
+    let bytes = |count: u64| Some(ByteCount::new(count));
+    let unpaid = (AccountState::ReadOnly, 1_000);
+    // His new plan has room for 350. With 300 he is below it, and the account takes files again.
+    let smaller_plan = (AccountState::Writable, 350);
+    for ((state, quota), after) in [(unpaid, bytes(300)), (smaller_plan, None)] {
+        let mut bed = Bed::new();
+        let letter = bed.sends_pack(&[7; 100]);
+        bed.changes(Bob, &[letter.clone()], &[]);
+        bed.changes(Bob, &[], &[letter.clone()]);
+        bed.has_account(AccountRow {
+            state,
+            quota: ByteCount::new(quota),
+            held: bytes(400),
+            ..bed.account.clone()
+        });
+        let of = bed.account.account;
+        bed.reg.store_bytes(of, ByteCount::new(400));
+        assert_eq!(bed.now_held(), bytes(400));
+
+        assert_eq!(bed.one_deleted(&letter), Deleted::Gone);
+        assert_eq!(bed.now_held(), after, "{state:?}");
+
+        bed.reg.store_bytes(of, ByteCount::new(300));
+        let back = bed.brings_back(Bob, &[letter]);
+        assert!(back.is_ok(), "{back:?}");
+        assert_eq!(bed.now_held(), after, "{state:?}: the letter is back");
+    }
+}
 
 // ---- erase ----
 
