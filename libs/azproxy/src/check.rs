@@ -16,6 +16,21 @@ pub struct Server {
     pub addresses: Vec<IpAddr>,
 }
 
+/// Result of a direct HTTPS reachability check from this computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reachability {
+    /// HTTP status code received over HTTPS, if any.
+    pub status: Option<u16>,
+    /// Whether the TLS handshake succeeded with a trusted certificate.
+    pub tls_ok: bool,
+    /// Short TLS description (`trusted`, `self-signed`, or an error message).
+    pub tls_note: String,
+    /// Whether the response included `Vary: Cookie`.
+    pub vary_cookie: bool,
+    /// Whether the response included a `Set-Cookie` header.
+    pub set_cookie: bool,
+}
+
 /// What the check looks at.
 #[derive(Debug)]
 pub struct Facts<'a> {
@@ -30,6 +45,8 @@ pub struct Facts<'a> {
     pub built: Option<(u64, String)>,
     /// The publisher key of this computer, in hexadecimal; `None`: the key most servers pinned is the measure.
     pub publisher: Option<String>,
+    /// Optional direct HTTPS reachability check from this computer.
+    pub reachability: Option<Result<Reachability, String>>,
 }
 
 /// How a finding stands.
@@ -138,6 +155,41 @@ pub fn findings(facts: &Facts<'_>) -> Vec<Finding> {
         Some((version, _)) if !live.is_empty() => found.push(blocked("last deploy", format!("version {version}, the last build of this computer, is live on no server: {deploy}"))),
         Some(_) => {}
     }
+    if let Some(reach) = &facts.reachability {
+        match reach {
+            Ok(info) if info.tls_ok => {
+                let status = info.status.map_or_else(|| "no HTTP status".to_string(), |code| format!("HTTP {code}"));
+                found.push(ok("https", format!("https://{host} answered {status} (TLS {})", info.tls_note)));
+            }
+            Ok(info) => {
+                found.push(blocked("https", format!("https://{host} TLS problem ({}): azproxy cert --site {host} --network {network} --acme", info.tls_note)));
+            }
+            Err(why) => {
+                found.push(blocked("https", format!("https://{host} is not reachable from this computer ({why}): check DNS, port 443, and local/hoster firewall")));
+            }
+        }
+    }
+    let active_rollout = facts
+        .rows
+        .iter()
+        .find_map(|(_, row)| row.as_ref().ok()?.as_ref()?.rollout.as_ref())
+        .filter(|rollout| rollout.percent > 0 && rollout.percent < 100);
+    if let Some(rollout) = active_rollout {
+        match &facts.reachability {
+            Some(Ok(info)) if info.vary_cookie && info.set_cookie => {
+                found.push(ok("rollout", format!("A/B rollout ({}%) active on {host}: Vary: Cookie and Set-Cookie present", rollout.percent)));
+            }
+            Some(Ok(info)) if info.vary_cookie => {
+                found.push(ok("rollout", format!("A/B rollout ({}%) active on {host}: Vary: Cookie present, no Set-Cookie returned", rollout.percent)));
+            }
+            Some(Ok(_)) => {
+                found.push(blocked("rollout", format!("A/B rollout ({}%) active on {host}: Vary: Cookie header missing (caches may mix versions): check proxy headers", rollout.percent)));
+            }
+            _ => {
+                found.push(ok("rollout", format!("A/B rollout ({}%) active on {host}", rollout.percent)));
+            }
+        }
+    }
     found
 }
 
@@ -164,7 +216,7 @@ fn dns_finding(facts: &Facts<'_>) -> Finding {
 #[must_use]
 pub fn render(host: &str, network: &str, servers: &[Server], found: &[Finding]) -> (String, bool) {
     let names = servers.iter().map(|server| server.name.as_str()).collect::<Vec<_>>().join(", ");
-    let mut text = format!("check {host} (network {network}: {names})\n");
+    let mut text = format!("check {host} (network {network}: {names})\nurl: https://{host}\n");
     for finding in found {
         let word = match finding.mark {
             Mark::Ok => "ok     ",

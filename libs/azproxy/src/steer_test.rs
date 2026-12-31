@@ -268,6 +268,58 @@ mod cloudflare {
         let refused = read_token(b"secret part\n".to_vec()).unwrap_err();
         assert!(!refused.message.contains("secret"), "{}", refused.message);
     }
+
+    #[test]
+    fn plan_reports_skip_add_remove_and_foreign_without_writing() {
+        let cf = fake(vec![
+            record("a1", "A", "main.example.org", "203.0.113.10", true),
+            record("a2", "A", "main.example.org", "198.51.100.99", true),
+            record("g1", "A", "main.example.org", "185.199.108.153", false),
+        ]);
+        let wanted_list = vec![
+            ("203.0.113.10".parse().unwrap(), "fra1".to_string()),
+            ("198.51.100.7".parse().unwrap(), "sfo1".to_string()),
+        ];
+        let plan = plan_records(&cf, Endpoints::production(), Secret::new(TOKEN), "main.example.org", &wanted_list).unwrap();
+        assert_eq!(*cf.batches.lock().unwrap(), 0, "plan must not send any batch");
+        assert_eq!(plan.keep, vec!["A 203.0.113.10"]);
+        assert_eq!(plan.add, vec!["A 198.51.100.7"]);
+        assert_eq!(plan.remove_ours, vec!["A 198.51.100.99"]);
+        assert_eq!(plan.foreign, vec!["A 185.199.108.153"]);
+        let text = plan.lines();
+        assert!(text.contains("skip    A 203.0.113.10"), "{text}");
+        assert!(text.contains("add     A 198.51.100.7"), "{text}");
+        assert!(text.contains("remove  A 198.51.100.99"), "{text}");
+        assert!(text.contains("warning existing non-azproxy record A 185.199.108.153"), "{text}");
+        let json = plan.to_json();
+        assert_eq!(json["ttl"], 300);
+        assert_eq!(json["proxied"], false);
+    }
+
+    #[test]
+    fn sync_refuses_foreign_without_replace_and_replaces_with_rollback_output() {
+        let cf = fake(vec![
+            record("g1", "A", "main.example.org", "185.199.108.153", false),
+            record("g2", "A", "main.example.org", "185.199.109.153", false),
+        ]);
+        let wanted_list = vec![("203.0.113.10".parse().unwrap(), "fra1".to_string())];
+        let refused = write_records_with(&cf, Endpoints::production(), Secret::new(TOKEN), "main.example.org", &wanted_list, false).unwrap();
+        assert_eq!(refused.blocked, vec!["A 203.0.113.10"]);
+        assert!(refused.replaced_old.is_empty());
+        assert!(refused.line().contains("--replace"), "{}", refused.line());
+        assert_eq!(at(&cf, "main.example.org").len(), 2, "foreign records stay without --replace");
+
+        let replaced = write_records_with(&cf, Endpoints::production(), Secret::new(TOKEN), "main.example.org", &wanted_list, true).unwrap();
+        assert!(replaced.blocked.is_empty());
+        assert!(replaced.foreign.is_empty());
+        assert_eq!(replaced.created, vec!["A 203.0.113.10"]);
+        assert!(replaced.replaced_old.contains(&"A 185.199.108.153".to_string()), "{:?}", replaced.replaced_old);
+        assert!(replaced.replaced_old.contains(&"A 185.199.109.153".to_string()), "{:?}", replaced.replaced_old);
+        assert!(replaced.line().contains("replaced old"), "{}", replaced.line());
+        assert!(replaced.line().contains("185.199.108.153"), "{}", replaced.line());
+        let left: Vec<String> = at(&cf, "main.example.org").into_iter().map(|(record, ..)| record).collect();
+        assert_eq!(left, vec!["A 203.0.113.10"]);
+    }
 }
 
 #[test]

@@ -799,3 +799,33 @@ fn a_new_server_on_the_internet_is_there_for_visitors_without_a_flag() {
         assert_eq!(lines(&script), lines(&plain), "{what}");
     }
 }
+
+#[test]
+fn low_port_message_explains_limit_and_lists_all_fixes() {
+    let text = low_port_message(&[80, 443], 1024);
+    assert!(text.contains("net.ipv4.ip_unprivileged_port_start"), "{text}");
+    assert!(text.contains("sysctl -w net.ipv4.ip_unprivileged_port_start=80"), "{text}");
+    assert!(text.contains("setcap 'cap_net_bind_service=+ep'"), "{text}");
+    assert!(text.contains("--mode system"), "{text}");
+    assert!(text.contains("80 and 443"), "{text}");
+}
+
+#[test]
+fn firewall_hint_includes_ufw_and_nftables_checks() {
+    let ufw = firewall_hint(Some("ufw"), Some("80 443"), &[80, 443]).unwrap();
+    assert!(ufw.contains("sudo ufw allow 80/tcp") && ufw.contains("sudo nft list ruleset"), "{ufw}");
+    let unknown = firewall_hint(Some("not-known"), Some("443"), &[443]).unwrap();
+    assert!(unknown.contains("sudo ufw status") && unknown.contains("sudo nft list ruleset"), "{unknown}");
+    assert!(firewall_hint(Some("ufw"), Some(""), &[80, 443]).is_none());
+}
+
+#[test]
+fn external_reachability_message_flags_hoster_firewall_when_open_locally() {
+    assert!(external_reachability_message("pages.example.org", 443, true, Ok(())).is_none());
+    let blocked = external_reachability_message("pages.example.org", 443, true, Err("connection timed out")).unwrap();
+    assert!(blocked.contains("open locally but blocked externally"), "{blocked}");
+    assert!(blocked.contains("Netcup"), "{blocked}");
+    let closed = external_reachability_message("pages.example.org", 443, false, Err("connection refused")).unwrap();
+    assert!(closed.contains("not reachable externally"), "{closed}");
+    assert!(closed.contains("sudo ufw status"), "{closed}");
+}

@@ -372,9 +372,18 @@ static SITE_CHECK_FLAGS: [Flag; 2] = [
     Flag { name: "network", value: Some("NAME"), help: "the network of the site (default: the network the site was deployed to, else default)" },
 ];
 
+static DNS_FLAGS: [Flag; 6] = [
+    Flag { name: "network", value: Some("NAME"), help: "the network whose server addresses to plan or sync" },
+    Flag { name: "site", value: Some("HOST"), help: "find the network of this site when --network is omitted" },
+    Flag { name: "to", value: Some("NAME"), help: "the DNS name to point at the network servers (for example example.org)" },
+    Flag { name: "token", value: Some("-"), help: "read the Cloudflare API token from standard input (--token - < FILE)" },
+    Flag { name: "replace", value: None, help: "with sync: replace or remove existing non-azproxy A/AAAA records and print the old IPs for rollback" },
+    Flag { name: "json", value: None, help: "print the plan or sync result as JSON" },
+];
+
 const SETUP_PASSWORD_FLAG: Flag = Flag { name: "generate-password", value: None, help: "make the password of the admin: it is shown once on a terminal, or written to the file of --password-file" };
 const SETUP_FILE_FLAG: Flag = Flag { name: "password-file", value: Some("PATH"), help: "where the password of --generate-password goes: a new file that only you read" };
-static DEPLOY_FLAGS: [Flag; 39] = [
+static DEPLOY_FLAGS: [Flag; 42] = [
     Flag { name: "from-before", value: None, help: "a server that was in another network has files of the visitors of this site, or secrets of its app: the site takes them over" },
     Flag { name: "empty", value: None, help: "as --from-before, but the site begins without them; they stay on the server" },
     Flag { name: "runs-on", value: Some("SERVER"), help: "with --from-before: the server whose files the site takes over, when more than one has some" },
@@ -414,6 +423,9 @@ static DEPLOY_FLAGS: [Flag; 39] = [
     Flag { name: "commit", value: Some("ID"), help: "with a deploy key: the commit, for the list of the owner (default: what GitHub, Forgejo, GitLab or azci say in the environment)" },
     Flag { name: "at", value: Some("ADDRESS"), help: "with a deploy key: ask this server and not the addresses of the site's name, ADDRESS or ADDRESS:PORT; can be given more than once. http://127.0.0.1:PORT is a proxy on this computer" },
     Flag { name: "json", value: None, help: "with a deploy key: print what was done as one line of JSON, with the link of a preview" },
+    Flag { name: "dns", value: Some("NAME"), help: "after deploying, sync this DNS name at Cloudflare to the network servers (requires --token -)" },
+    Flag { name: "token", value: Some("-"), help: "with --dns (or the saved DNS name of the network): read the Cloudflare API token from standard input" },
+    Flag { name: "replace", value: None, help: "with --token -: allow replacing or removing existing non-azproxy A/AAAA records and print the old IPs for rollback" },
 ];
 
 static DEPLOY_KEY_FLAGS: [Flag; 13] = [
@@ -502,7 +514,7 @@ static ANNOUNCE_FLAGS: [Flag; 4] = [
 ];
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 48] = [
+pub static COMMANDS: [Command; 49] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
@@ -808,6 +820,19 @@ pub static COMMANDS: [Command; 48] = [
         flags: &SITE_CHECK_FLAGS,
         positionals: 0,
         examples: &["azproxy check --site pages.example.org"],
+    },
+    Command {
+        name: "dns",
+        summary: "plan or sync DNS A/AAAA records at Cloudflare for the servers of a network",
+        usage: "dns (plan | sync) [--network NAME | --site HOST] --to NAME --token - [--replace] [--json]",
+        details: "dns plan is a dry run that compares the A and AAAA records wanted for the servers of a network (TTL 300, proxied: false) against Cloudflare, reporting which records are already correct, which need adding, which stale azproxy records would be removed, and which existing non-azproxy records stand in the way.\n\ndns sync writes the records at Cloudflare, skips records already configured cleanly, and warns while leaving non-azproxy records untouched unless --replace is given. With --replace, replaced or removed old IPs are printed for easy rollback.",
+        flags: &DNS_FLAGS,
+        positionals: 1,
+        examples: &[
+            "azproxy dns plan --network main --to pages.example.org --token - < cf.token",
+            "azproxy dns sync --network main --to pages.example.org --token - < cf.token",
+            "azproxy dns sync --site pages.example.org --to pages.example.org --token - --replace < cf.token",
+        ],
     },
     Command { name: "list", summary: "the proxies installed from this computer", usage: "list [--json]", details: "One line for each proxy: its name, its login, its address, what it follows and the networks it is in. With --json one object, {\"machines\": [...]}, with a row for each proxy.", flags: &LIST_FLAGS, positionals: 0, examples: &["azproxy list", "azproxy list --json"] },
     Command {

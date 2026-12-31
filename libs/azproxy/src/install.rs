@@ -852,9 +852,50 @@ fi
     )
 }
 
+/// Explains why user mode cannot bind privileged ports below `port_start` and names the three fixes.
+#[must_use]
+pub fn low_port_message(low: &[u16], port_start: u16) -> String {
+    let list = low.iter().map(u16::to_string).collect::<Vec<_>>().join(" and ");
+    let min = low.iter().min().copied().unwrap_or(80);
+    format!(
+        "a service of the user cannot bind port {list}: non-root users are limited by net.ipv4.ip_unprivileged_port_start (currently {port_start}).\n\
+         Alternatives:\n\
+         - Lower the limit as root: sudo sysctl -w net.ipv4.ip_unprivileged_port_start={min}\n\
+         - Grant bind capability as root: sudo setcap 'cap_net_bind_service=+ep' $(command -v azproxy)\n\
+         - Install as a system service: --mode system\n\
+         - Or choose unprivileged ports >= {port_start} (--port, --https-port, --redirect-port)"
+    )
+}
+
+/// Checks whether a port is reachable via TCP from this machine.
+#[must_use]
+pub fn probe_tcp_reachability(host: &str, port: u16, timeout: std::time::Duration) -> Result<(), String> {
+    use std::net::{TcpStream, ToSocketAddrs};
+    let addr = (host, port).to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or_else(|| "no address resolved".to_string())?;
+    TcpStream::connect_timeout(&addr, timeout).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Formats an actionable external reachability diagnostic, clearly distinguishing a port that is open
+/// locally but blocked by an external/hoster firewall (such as Netcup) from a local failure.
+#[must_use]
+pub fn external_reachability_message(host: &str, port: u16, local_open: bool, external_result: Result<(), &str>) -> Option<String> {
+    match external_result {
+        Ok(()) => None,
+        Err(why) if local_open => Some(format!(
+            "port {port} on {host} is open locally but blocked externally ({why}): check your hoster/cloud firewall (for example Netcup SCP, Hetzner, or security group rules) and local firewall (sudo ufw status; sudo nft list ruleset)"
+        )),
+        Err(why) => Some(format!(
+            "port {port} on {host} is not reachable externally ({why}): verify the service is listening, then check local firewall (sudo ufw status; sudo nft list ruleset) and hoster firewall"
+        )),
+    }
+}
+
 /// The sentence about the firewall of the server: `ufw` or `firewalld` is on and does not list the port of HTTPS (443) or of the
-/// redirect (80), or the server did not say it. `None` when there is no such firewall or both ports are listed. The ports may be open by a rule that is
-/// not named for them (an application profile), so the sentence says what to do if visitors cannot connect.
+/// redirect (80), or the server did not say it. `None` when there is no such firewall or both ports are listed.
+pub fn firewall_hint(which: Option<&str>, closed: Option<&str>, configured: &[u16]) -> Option<String> {
+    firewall_sentence(which, closed, configured)
+}
+
 fn firewall_sentence(which: Option<&str>, closed: Option<&str>, configured: &[u16]) -> Option<String> {
     let ports: Vec<&str> = closed?.split_whitespace().filter(|port| port.parse::<u16>().ok().is_some_and(|n| n != 0 && configured.contains(&n))).collect();
     if ports.is_empty() {
@@ -862,12 +903,12 @@ fn firewall_sentence(which: Option<&str>, closed: Option<&str>, configured: &[u1
     }
     let list = ports.join(" and ");
     let allow = match which? {
-        "not-known" => return Some(format!("the server did not say whether its firewall lets port {list} in: if visitors cannot connect, look at the firewall")),
+        "not-known" => return Some(format!("the server did not say whether its firewall lets port {list} in: if visitors cannot connect, check ufw/nftables (sudo ufw status; sudo nft list ruleset) and any hoster firewall")),
         "ufw" => ports.iter().map(|port| format!("sudo ufw allow {port}/tcp")).collect::<Vec<_>>().join(" && "),
         "firewalld" => format!("{} && sudo firewall-cmd --reload", ports.iter().map(|port| format!("sudo firewall-cmd --permanent --add-port={port}/tcp")).collect::<Vec<_>>().join(" && ")),
         _ => return None,
     };
-    Some(format!("the firewall of the server ({}) does not list port {list}: if visitors cannot connect, open {}: {allow}", which?, if ports.len() == 1 { "it" } else { "them" }))
+    Some(format!("the firewall of the server ({}) does not list port {list}: if visitors cannot connect, open {}: {allow} (also check sudo nft list ruleset and any hoster firewall)", which?, if ports.len() == 1 { "it" } else { "them" }))
 }
 
 /// What the install says while it runs: one of its four steps, or a note that the person should read.
@@ -1021,8 +1062,7 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     if mode == Mode::User {
         let low = low_ports(&listening_ports(port, args), facts.port_start);
         if !low.is_empty() {
-            let list = low.iter().map(u16::to_string).collect::<Vec<_>>().join(" and ");
-            return Err(Failure::new(exit::REFUSED, "low-port", format!("a service of the user cannot listen on port {list}: this server lets a user take ports from {} up. Give ports from {} up (--port, --https-port, --redirect-port), or as root on the server let every user take them: sysctl -w net.ipv4.ip_unprivileged_port_start={}", facts.port_start, facts.port_start, low.iter().min().copied().unwrap_or(80))));
+            return Err(Failure::new(exit::REFUSED, "low-port", low_port_message(&low, facts.port_start)));
         }
         if args.https_bind.is_none() || args.redirect_port.is_none() {
             on(&Event::Note(format!("warning: user-mode install without --https-bind / --redirect-port: mesh peer TLS rides on redirect-port (default 80; unprivileged >= {} in user mode, unless already configured)", facts.port_start)));

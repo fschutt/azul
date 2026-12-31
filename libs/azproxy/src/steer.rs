@@ -195,7 +195,7 @@ mod kept_name {
 }
 
 #[cfg(feature = "install")]
-pub use cloudflare_part::{read_token, write_records, Wrote, TOKEN_MAX};
+pub use cloudflare_part::{compute_plan, plan_records, read_token, write_records, write_records_with, DnsPlan, Wrote, TOKEN_MAX};
 
 /// The records at the DNS host, through its API: Cloudflare, with a token that comes on the standard input (`--token -`) and lives in
 /// memory only. Only the name of the network is touched, and of its records only the ones azproxy wrote (the comment `azlin`): a
@@ -243,6 +243,104 @@ mod cloudflare_part {
         result
     }
 
+    /// What a dry-run (`azproxy dns plan`) found at the DNS host without changing anything.
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct DnsPlan {
+        pub name: String,
+        pub zone: String,
+        pub ttl: u32,
+        pub proxied: bool,
+        /// Records that need adding (for example `A 203.0.113.10`).
+        pub add: Vec<String>,
+        /// Records already configured cleanly (skipped).
+        pub keep: Vec<String>,
+        /// Stale azproxy records that will be removed on sync.
+        pub remove_ours: Vec<String>,
+        /// Existing non-azproxy records standing in the way (warning; kept unless `--replace`).
+        pub foreign: Vec<String>,
+        /// Wanted records blocked because a non-azproxy record holds the name (unless `--replace`).
+        pub blocked: Vec<String>,
+    }
+
+    impl DnsPlan {
+        /// Human-readable dry-run report.
+        #[must_use]
+        pub fn lines(&self) -> String {
+            let mut text = format!("DNS plan: {} (zone {}, TTL {}, proxied: {})\n", self.name, self.zone, self.ttl, self.proxied);
+            for item in &self.keep {
+                text.push_str(&format!("  skip    {item} (already correct)\n"));
+            }
+            for item in &self.add {
+                text.push_str(&format!("  add     {item} (TTL {}, proxied: {})\n", self.ttl, self.proxied));
+            }
+            for item in &self.remove_ours {
+                text.push_str(&format!("  remove  {item} (stale azproxy record)\n"));
+            }
+            for item in &self.blocked {
+                text.push_str(&format!("  warning cannot add {item}: existing non-azproxy record stands in the way (pass --replace to overwrite)\n"));
+            }
+            for item in &self.foreign {
+                text.push_str(&format!("  warning existing non-azproxy record {item} (kept unless --replace)\n"));
+            }
+            if self.add.is_empty() && self.remove_ours.is_empty() && self.blocked.is_empty() && self.foreign.is_empty() {
+                if self.keep.is_empty() {
+                    text.push_str("  no address records wanted\n");
+                } else {
+                    text.push_str("  nothing to change\n");
+                }
+            }
+            text
+        }
+
+        /// JSON form of the dry-run plan.
+        #[must_use]
+        pub fn to_json(&self) -> serde_json::Value {
+            serde_json::json!({
+                "name": self.name,
+                "zone": self.zone,
+                "ttl": self.ttl,
+                "proxied": self.proxied,
+                "add": self.add,
+                "keep": self.keep,
+                "remove_ours": self.remove_ours,
+                "foreign": self.foreign,
+                "blocked": self.blocked,
+            })
+        }
+    }
+
+    /// Computes a [`DnsPlan`] from the wanted records, the zone's existing records, and Cloudflare's plan output.
+    /// Pure helper shared by [`plan_records`] and [`write_records_with`].
+    #[must_use]
+    pub fn compute_plan(zone: &str, name: &str, wanted: &[(IpAddr, String)], expected: &[Expected], records: &[CfRecord], plan: &[Change]) -> DnsPlan {
+        let label = |record: &Expected| format!("{} {}", record.kind.label(), record.value);
+        let mut out = DnsPlan { name: name.to_string(), zone: zone.to_string(), ttl: TTL_SECONDS, proxied: false, ..DnsPlan::default() };
+        let mut replaced_ids: Vec<&str> = Vec::new();
+        for (change, record) in plan.iter().zip(expected) {
+            match change {
+                Change::Keep(_) => out.keep.push(label(record)),
+                Change::Create(_) => out.add.push(label(record)),
+                Change::Replace(_, ids) => {
+                    out.add.push(label(record));
+                    replaced_ids.extend(ids.iter().map(String::as_str));
+                }
+                Change::Conflict(..) | Change::Held(_) => out.blocked.push(label(record)),
+            }
+        }
+        let is_wanted = |content: &str| content.trim().parse::<IpAddr>().is_ok_and(|have| wanted.iter().any(|(address, _)| *address == have));
+        let shown = |record: &&CfRecord| format!("{} {}", record.kind, record.content.trim());
+        for record in records.iter().filter(|record| record.name == name && (record.kind == "A" || record.kind == "AAAA") && !is_wanted(&record.content)) {
+            if record.is_ours() {
+                if !replaced_ids.contains(&record.id.as_str()) {
+                    out.remove_ours.push(shown(&record));
+                }
+            } else {
+                out.foreign.push(shown(&record));
+            }
+        }
+        out
+    }
+
     /// What was done to the records of the name.
     #[derive(Clone, Debug, Default, PartialEq, Eq)]
     pub struct Wrote {
@@ -254,10 +352,12 @@ mod cloudflare_part {
         pub kept: Vec<String>,
         /// Records of azproxy whose address is no server of the network any more: deleted.
         pub deleted: Vec<String>,
-        /// Records of the name that azproxy did not write: left as they are.
+        /// Records of the name that azproxy did not write: left as they are (unless `--replace`).
         pub foreign: Vec<String>,
-        /// Records not made, because a record that azproxy did not write holds the name.
+        /// Records not made, because a record that azproxy did not write holds the name (unless `--replace`).
         pub blocked: Vec<String>,
+        /// Old records replaced or deleted when `--replace` is given, for easy rollback.
+        pub replaced_old: Vec<String>,
     }
 
     impl Wrote {
@@ -270,16 +370,34 @@ mod cloudflare_part {
                     parts.push(format!("{word} {}", list.join(", ")));
                 }
             }
+            if !self.replaced_old.is_empty() {
+                parts.push(format!("replaced old {} (rollback: restore these records)", self.replaced_old.join(", ")));
+            }
             if !self.blocked.is_empty() {
-                parts.push(format!("not made {}, because the name holds a record that azproxy did not write", self.blocked.join(", ")));
+                parts.push(format!("not made {}, because the name holds a record that azproxy did not write (pass --replace to overwrite)", self.blocked.join(", ")));
             }
             if !self.foreign.is_empty() {
-                parts.push(format!("left as they are, because azproxy did not write them: {}", self.foreign.join(", ")));
+                parts.push(format!("left as they are, because azproxy did not write them: {} (pass --replace to remove)", self.foreign.join(", ")));
             }
             if parts.is_empty() {
                 parts.push("no address record".to_string());
             }
             format!("DNS: {} in the zone {} at Cloudflare: {}\n", self.name, self.zone, parts.join("; "))
+        }
+
+        /// JSON form of the sync result.
+        #[must_use]
+        pub fn to_json(&self) -> serde_json::Value {
+            serde_json::json!({
+                "name": self.name,
+                "zone": self.zone,
+                "created": self.created,
+                "kept": self.kept,
+                "deleted": self.deleted,
+                "foreign": self.foreign,
+                "blocked": self.blocked,
+                "replaced_old": self.replaced_old,
+            })
         }
     }
 
@@ -294,46 +412,93 @@ mod cloudflare_part {
         Failure::new(status, code, why)
     }
 
+    fn expected_for(zone_name: &str, name: &str, wanted: &[(IpAddr, String)]) -> Vec<Expected> {
+        let relative = name.strip_suffix(zone_name).map(|rest| rest.trim_end_matches('.')).filter(|rest| !rest.is_empty()).unwrap_or("@").to_string();
+        wanted
+            .iter()
+            .map(|(address, _)| Expected { role: Role::Address, name: relative.clone(), fqdn: name.to_string(), kind: if address.is_ipv4() { Kind::A } else { Kind::Aaaa }, value: address.to_string(), need: Need::Required, ttl: TTL_SECONDS, state: State::Waiting })
+            .collect()
+    }
+
+    /// Dry-run plan for the address records of `name`: reads the zone at Cloudflare and reports what would be kept, added, removed,
+    /// or blocked by non-azproxy records, without modifying anything.
+    ///
+    /// # Errors
+    ///
+    /// A failure when no zone of the token holds the name, the token is refused, or Cloudflare cannot be reached.
+    pub fn plan_records(transport: &dyn Transport, endpoints: Endpoints, token: Secret, name: &str, wanted: &[(IpAddr, String)]) -> Result<DnsPlan, Failure> {
+        let cloudflare = Cloudflare::new(transport, token, endpoints, WorkspaceLimits::default());
+        let zone = cloudflare.find_zone(name).map_err(|words| failure(&words, name))?.ok_or_else(|| Failure::new(exit::REFUSED, "dns-no-zone", format!("no zone that this token sees at Cloudflare holds {name}")))?;
+        let expected = expected_for(zone.name.as_str(), name, wanted);
+        let records = cloudflare.records(&zone.id).map_err(|words| failure(&words, name))?;
+        let plan = cloudflare.plan(&expected, &records);
+        Ok(compute_plan(&zone.name, name, wanted, &expected, &records, &plan))
+    }
+
     /// Writes the address records of `name`: one for each address of `wanted`, not proxied, TTL [`TTL_SECONDS`]; deletes the records of
-    /// azproxy at that name whose address is not wanted. Nothing else of the zone is read for a change or touched.
+    /// azproxy at that name whose address is not wanted. Leaves foreign records untouched (see [`write_records_with`] to replace them).
     ///
     /// # Errors
     ///
     /// A failure when no zone of the token holds the name, the token is refused, or Cloudflare cannot be reached.
     pub fn write_records(transport: &dyn Transport, endpoints: Endpoints, token: Secret, name: &str, wanted: &[(IpAddr, String)]) -> Result<Wrote, Failure> {
+        write_records_with(transport, endpoints, token, name, wanted, false)
+    }
+
+    /// Writes the address records of `name`, optionally replacing/removing existing non-azproxy records when `replace` is `true`
+    /// and recording every replaced old record in [`Wrote::replaced_old`] for rollback.
+    ///
+    /// # Errors
+    ///
+    /// A failure when no zone of the token holds the name, the token is refused, or Cloudflare cannot be reached.
+    pub fn write_records_with(transport: &dyn Transport, endpoints: Endpoints, token: Secret, name: &str, wanted: &[(IpAddr, String)], replace: bool) -> Result<Wrote, Failure> {
         let cloudflare = Cloudflare::new(transport, token, endpoints, WorkspaceLimits::default());
         let zone = cloudflare.find_zone(name).map_err(|words| failure(&words, name))?.ok_or_else(|| Failure::new(exit::REFUSED, "dns-no-zone", format!("no zone that this token sees at Cloudflare holds {name}")))?;
-        let relative = name.strip_suffix(zone.name.as_str()).map(|rest| rest.trim_end_matches('.')).filter(|rest| !rest.is_empty()).unwrap_or("@").to_string();
-        let expected: Vec<Expected> = wanted
-            .iter()
-            .map(|(address, _)| Expected { role: Role::Address, name: relative.clone(), fqdn: name.to_string(), kind: if address.is_ipv4() { Kind::A } else { Kind::Aaaa }, value: address.to_string(), need: Need::Required, ttl: TTL_SECONDS, state: State::Waiting })
-            .collect();
+        let expected = expected_for(zone.name.as_str(), name, wanted);
         let records = cloudflare.records(&zone.id).map_err(|words| failure(&words, name))?;
         let plan = cloudflare.plan(&expected, &records);
-        let label = |record: &Expected| format!("{} {}", record.kind.label(), record.value);
-        let mut out = Wrote { name: name.to_string(), zone: zone.name.clone(), ..Wrote::default() };
-        let mut replaced: Vec<String> = Vec::new();
-        for (change, record) in plan.iter().zip(&expected) {
+        let planned = compute_plan(&zone.name, name, wanted, &expected, &records, &plan);
+        let mut out = Wrote { name: name.to_string(), zone: zone.name.clone(), kept: planned.keep.clone(), created: planned.add.clone(), ..Wrote::default() };
+        let mut replaced_by_apply: Vec<String> = Vec::new();
+        for change in &plan {
             match change {
-                Change::Keep(_) => out.kept.push(label(record)),
-                Change::Create(_) => out.created.push(label(record)),
-                Change::Replace(_, ids) => {
-                    out.created.push(label(record));
-                    replaced.extend(ids.iter().cloned());
+                Change::Replace(_, ids) => replaced_by_apply.extend(ids.iter().cloned()),
+                Change::Conflict(_, ids) if replace => {
+                    for id in ids {
+                        if let Some(old) = records.iter().find(|r| r.id == *id) {
+                            let shown = format!("{} {}", old.kind, old.content.trim());
+                            if !out.replaced_old.contains(&shown) {
+                                out.replaced_old.push(shown);
+                            }
+                        }
+                    }
+                    replaced_by_apply.extend(ids.iter().cloned());
                 }
-                Change::Conflict(..) | Change::Held(_) => out.blocked.push(label(record)),
+                Change::Keep(_) | Change::Create(_) | Change::Conflict(..) | Change::Held(_) => {}
             }
         }
-        cloudflare.apply(&zone.id, &expected, InTheWay::Leave).map_err(|words| failure(&words, name))?;
+        let in_the_way = if replace { InTheWay::Replace } else { InTheWay::Leave };
+        cloudflare.apply(&zone.id, &expected, in_the_way).map_err(|words| failure(&words, name))?;
         let is_wanted = |content: &str| content.trim().parse::<IpAddr>().is_ok_and(|have| wanted.iter().any(|(address, _)| *address == have));
         let here: Vec<&CfRecord> = records.iter().filter(|record| record.name == name && (record.kind == "A" || record.kind == "AAAA") && !is_wanted(&record.content)).collect();
-        let stale: Vec<String> = here.iter().filter(|record| record.is_ours() && !replaced.contains(&record.id)).map(|record| record.id.clone()).collect();
+        let mut stale: Vec<String> = here.iter().filter(|record| record.is_ours() && !replaced_by_apply.contains(&record.id)).map(|record| record.id.clone()).collect();
+        let shown = |record: &&CfRecord| format!("{} {}", record.kind, record.content.trim());
+        out.deleted = here.iter().filter(|record| record.is_ours()).map(shown).collect();
+        if replace {
+            for record in here.iter().filter(|record| !record.is_ours() && !replaced_by_apply.contains(&record.id)) {
+                stale.push(record.id.clone());
+                let text = shown(record);
+                if !out.replaced_old.contains(&text) {
+                    out.replaced_old.push(text);
+                }
+            }
+        } else {
+            out.blocked = planned.blocked;
+            out.foreign = planned.foreign;
+        }
         if !stale.is_empty() {
             cloudflare.delete_records(&zone.id, &stale).map_err(|words| failure(&words, name))?;
         }
-        let shown = |record: &&CfRecord| format!("{} {}", record.kind, record.content.trim());
-        out.deleted = here.iter().filter(|record| record.is_ours()).map(shown).collect();
-        out.foreign = here.iter().filter(|record| !record.is_ours()).map(shown).collect();
         Ok(out)
     }
 }

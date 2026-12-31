@@ -38,7 +38,7 @@ fn info(version: u64, byte: char) -> SiteInfo {
 
 fn check(dns: Result<Vec<IpAddr>, String>, rows: &[(String, Result<Option<SiteInfo>, String>)], built: Option<(u64, String)>) -> (String, bool) {
     let servers = servers();
-    let facts = Facts { host: HOST, network: "main", servers: &servers, dns, rows, built, publisher: Some("7".repeat(64)) };
+    let facts = Facts { host: HOST, network: "main", servers: &servers, dns, rows, built, publisher: Some("7".repeat(64)), reachability: None };
     render(HOST, "main", &servers, &findings(&facts))
 }
 
@@ -101,7 +101,7 @@ fn without_the_key_of_this_computer_the_key_most_servers_pinned_is_the_measure()
     let mut odd = info(7, 'c');
     odd.publisher = Some("9".repeat(64));
     let rows = [("a".to_string(), Ok(Some(info(7, 'c')))), ("b".to_string(), Ok(Some(odd))), ("c".to_string(), Ok(Some(info(7, 'c'))))];
-    let facts = Facts { host: HOST, network: "main", servers: &servers, dns: both(), rows: &rows, built: None, publisher: None };
+    let facts = Facts { host: HOST, network: "main", servers: &servers, dns: both(), rows: &rows, built: None, publisher: None, reachability: None };
     let (text, fine) = render(HOST, "main", &servers, &findings(&facts));
     assert!(!fine);
     assert!(text.contains("blocked b pinned pages.example.org to another publisher (999999999999), not the key the other servers pinned (777777777777): azproxy site remove pages.example.org --proxy b --yes"), "{text}");
@@ -115,4 +115,31 @@ fn a_server_that_stands_in_with_its_own_pair_is_blocked_and_the_line_says_how_to
     let rows = [("a".to_string(), Ok(Some(info(7, 'c')))), ("b".to_string(), Ok(Some(own)))];
     let (text, fine) = check(both(), &rows, Some((7, root('c'))));
     assert!(!fine && text.contains("the certificate of pages.example.org on b is self-signed, made by the server until there is one: azproxy cert "), "{text}");
+}
+
+#[test]
+fn check_prints_url_https_reachability_and_rollout_vary_cookie() {
+    let servers = servers();
+    let mut staged = info(7, 'c');
+    staged.rollout = Some(crate::sitelist::RolloutInfo {
+        percent: 25,
+        new_version: Some(8),
+        new_root: root('d'),
+        old_version: Some(7),
+        old_root: Some(root('c')),
+    });
+    let rows = [("a".to_string(), Ok(Some(staged))), ("b".to_string(), Ok(Some(info(7, 'c'))))];
+    let ok_reach = Reachability { status: Some(200), tls_ok: true, tls_note: "trusted".to_string(), vary_cookie: true, set_cookie: true };
+    let facts = Facts { host: HOST, network: "main", servers: &servers, dns: both(), rows: &rows, built: Some((7, root('c'))), publisher: Some("7".repeat(64)), reachability: Some(Ok(ok_reach)) };
+    let (text, fine) = render(HOST, "main", &servers, &findings(&facts));
+    assert!(fine, "{text}");
+    assert!(text.contains("url: https://pages.example.org\n"), "{text}");
+    assert!(text.contains("ok      https://pages.example.org answered HTTP 200 (TLS trusted)"), "{text}");
+    assert!(text.contains("A/B rollout (25%) active on pages.example.org: Vary: Cookie and Set-Cookie present"), "{text}");
+
+    let missing_vary = Reachability { status: Some(200), tls_ok: true, tls_note: "trusted".to_string(), vary_cookie: false, set_cookie: false };
+    let facts_bad = Facts { host: HOST, network: "main", servers: &servers, dns: both(), rows: &rows, built: Some((7, root('c'))), publisher: Some("7".repeat(64)), reachability: Some(Ok(missing_vary)) };
+    let (text_bad, fine_bad) = render(HOST, "main", &servers, &findings(&facts_bad));
+    assert!(!fine_bad, "{text_bad}");
+    assert!(text_bad.contains("Vary: Cookie header missing"), "{text_bad}");
 }

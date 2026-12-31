@@ -564,6 +564,8 @@ fn deploy_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
 #[allow(clippy::too_many_arguments)]
 fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>, ask: &mut dyn FnMut(&str) -> bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
+    #[cfg(feature = "install")]
+    let dns_req = deploy_dns_request(parsed, env)?;
     let mut limits = Limits::default();
     limits.set_all(&parsed.values("limit"))?;
     if !parsed.has("root") {
@@ -687,6 +689,15 @@ fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>
             (_, exit::TRY_LATER) => exit::TRY_LATER,
             (whole, _) => whole,
         };
+    }
+    #[cfg(feature = "install")]
+    if let Some((dns_ask, token, replace)) = dns_req {
+        let network = parsed
+            .value("network")
+            .map(str::to_string)
+            .or_else(|| targets.first().and_then(|t| t.scoped.value("network").map(str::to_string)))
+            .unwrap_or_else(|| "default".to_string());
+        sync_network_dns(&home, env, &network, &dns_ask, token, replace, out)?;
     }
     Ok(whole)
 }
@@ -3973,6 +3984,8 @@ fn has_setup_step(parsed: &Parsed, env: &Env, host: &str, number: Option<u64>) -
 fn roll_out(parsed: &Parsed, env: &Env, percent: u8, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
     let told = parsed;
+    #[cfg(feature = "install")]
+    let dns_req = deploy_dns_request(told, env)?;
     let parsed = &pointed("deploy", told, &home)?;
     let mut servers = Servers::new(parsed, env);
     let host = match parsed.value("site") {
@@ -4047,6 +4060,11 @@ fn roll_out(parsed: &Parsed, env: &Env, percent: u8, out: &mut dyn Write, err: &
     match sitelist::ROLLOUT_STEPS.iter().copied().find(|step| *step > percent) {
         Some(step) if percent > 0 => next_line(out, &format!("azproxy deploy --percent {step} --site {host}{scope}   (to undo: azproxy rollback --site {host}{scope})"))?,
         _ => next_line(out, &format!("azproxy site list{}", scope_words(parsed)))?,
+    }
+    #[cfg(feature = "install")]
+    if let Some((dns_ask, token, replace)) = dns_req {
+        let network = parsed.value("network").map(str::to_string).unwrap_or_else(|| "default".to_string());
+        sync_network_dns(&home, env, &network, &dns_ask, token, replace, out)?;
     }
     Ok(seen.end().code())
 }
@@ -4549,6 +4567,45 @@ fn status_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn
     status_overview(parsed, env, named, network, out)
 }
 
+/// Direct HTTPS reachability check from this computer for `azproxy check`.
+#[cfg(feature = "install")]
+fn check_https_reachability(host: &str, found: &[std::net::IpAddr]) -> Result<crate::check::Reachability, String> {
+    use azul_storage::{CallLimits, ExpectedBody, HttpCall, Method, RequestTimeout, Transport};
+    use std::time::Duration;
+
+    let Some(first) = found.first().copied() else {
+        return Err("no DNS address to connect to".to_string());
+    };
+    let sock = std::net::SocketAddr::new(first, 443);
+    let (tls_ok, tls_note) = match crate::certlook::shown(host, sock, crate::certlook::browser_roots(), Duration::from_secs(5)) {
+        Ok(Some(cert)) if cert.trusted => (true, "trusted".to_string()),
+        Ok(Some(_)) => (false, "self-signed or untrusted certificate".to_string()),
+        Ok(None) => (false, "no certificate presented".to_string()),
+        Err(failure) => return Err(failure.message),
+    };
+    let transport = azdrive_cli::transport::UreqTransport::new();
+    let call = HttpCall {
+        method: Method::Get,
+        url: format!("https://{host}/"),
+        headers: vec![("Host".to_string(), host.to_string())],
+        body: Vec::new(),
+        content_type: String::new(),
+        limits: CallLimits { timeout: RequestTimeout::Overall(Duration::from_secs(5)), answer: ExpectedBody::Any { max: 64 * 1024 } },
+    };
+    let (status, vary_cookie, set_cookie) = match transport.send(&call) {
+        Ok(reply) => {
+            let vary_cookie = reply
+                .headers
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("vary") && v.split(',').any(|tok| tok.trim().eq_ignore_ascii_case("cookie")));
+            let set_cookie = reply.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("set-cookie"));
+            (Some(reply.status), vary_cookie, set_cookie)
+        }
+        Err(_) => (None, false, false),
+    };
+    Ok(crate::check::Reachability { status, tls_ok, tls_note, vary_cookie, set_cookie })
+}
+
 /// `check --site HOST`: the findings of [`crate::check`] for the site on every server of its network.
 #[cfg(feature = "install")]
 fn check_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
@@ -4573,9 +4630,10 @@ fn check_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32,
     let listing = sitelist::listing(&ssh, &home, &scope, Some(host), env.now)?;
     let rows: Vec<(String, Result<Option<sitelist::SiteInfo>, String>)> = listing.proxies.iter().map(|proxy| (proxy.proxy.clone(), proxy.sites.clone().map(|sites| sites.into_iter().find(|site| site.host == host)))).collect();
     let found = resolve(host);
+    let reachability = if found.is_empty() { None } else { Some(check_https_reachability(host, &found)) };
     let dns = if found.is_empty() { Err("the lookup of this computer finds none".to_string()) } else { Ok(found) };
     let built = crate::builds::read(&home, host)?.last().map(|build| (build.version, azlin_sdt::text::hex(&build.root)));
-    let facts = crate::check::Facts { host, network: &network, servers: &servers, dns, rows: &rows, built, publisher: None };
+    let facts = crate::check::Facts { host, network: &network, servers: &servers, dns, rows: &rows, built, publisher: None, reachability };
     let (text, fine) = crate::check::render(host, &network, &servers, &crate::check::findings(&facts));
     say(out, &text)?;
     Ok(if fine { exit::OK } else { exit::FAILED })
@@ -4583,6 +4641,118 @@ fn check_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32,
 
 #[cfg(not(feature = "install"))]
 fn check_command(_parsed: &Parsed, _env: &Env, _out: &mut dyn Write) -> Result<i32, Failure> {
+    Err(no_ssh())
+}
+
+/// Validates and reads optional `--dns NAME --token - [--replace]` flags on `deploy`.
+#[cfg(feature = "install")]
+fn deploy_dns_request(parsed: &Parsed, env: &Env) -> Result<Option<(crate::steer::DnsAsk, azworkspace_core::stalwart_plan::Secret, bool)>, Failure> {
+    let dns_ask = crate::steer::DnsAsk::read(parsed)?;
+    let token = dns_token(parsed, env)?;
+    let replace = parsed.has("replace");
+    match (dns_ask.name.is_some(), token, replace) {
+        (false, None, false) => Ok(None),
+        (true, None, _) => Err(Failure::usage("deploy: --dns NAME needs --token - < TOKEN-FILE")),
+        (false, None, true) => Err(Failure::usage("deploy: --replace needs --token - < TOKEN-FILE")),
+        (_, Some(token), replace) => Ok(Some((dns_ask, token, replace))),
+    }
+}
+
+/// Resolves the wanted `(IpAddr, server_name)` list for `network`: uses the signed server list if present,
+/// otherwise resolves each member's login address from the local home records.
+#[cfg(feature = "install")]
+fn wanted_for_network(home: &Home, env: &Env, network: &str) -> Result<Vec<(std::net::IpAddr, String)>, Failure> {
+    if let Some(list) = crate::serverlist::saved(home, network)?.list() {
+        return Ok(crate::steer::wanted(&list));
+    }
+    let members = networks::members_of(home, network)?.members;
+    let resolve = env.resolve.unwrap_or(crate::mesh::system_resolve);
+    let mut wanted = Vec::new();
+    for name in members {
+        let record = home.record(&name)?;
+        let (_, login_host) = crate::home::split_login(&record.login)?;
+        let bare = login_host.trim_start_matches('[').trim_end_matches(']');
+        let addresses = bare.parse::<std::net::IpAddr>().map_or_else(|_| resolve(bare), |address| vec![address]);
+        for addr in addresses {
+            wanted.push((addr, name.clone()));
+        }
+    }
+    Ok(wanted)
+}
+
+/// Shared DNS sync helper used by both `azproxy deploy` and `azproxy dns sync`.
+#[cfg(feature = "install")]
+fn sync_network_dns(home: &Home, env: &Env, network: &str, dns_ask: &crate::steer::DnsAsk, token: azworkspace_core::stalwart_plan::Secret, replace: bool, out: &mut dyn Write) -> Result<crate::steer::Wrote, Failure> {
+    let name = match &dns_ask.name {
+        Some(name) => name.clone(),
+        None => crate::steer::name_of(home, network)?.ok_or_else(|| Failure::usage(format!("the network {network} has no DNS name yet: give it once with --dns NAME (or --to NAME)")))?,
+    };
+    let wanted = wanted_for_network(home, env, network)?;
+    let transport = azdrive_cli::transport::UreqTransport::new();
+    let wrote = crate::steer::write_records_with(&transport, cloudflare_endpoints(env), token, &name, &wanted, replace)?;
+    if dns_ask.name.is_some() && crate::serverlist::saved(home, network)?.list().is_some() {
+        crate::steer::save_name(home, network, &name)?;
+    }
+    say(out, &wrote.line())?;
+    Ok(wrote)
+}
+
+/// `azproxy dns (plan | sync) [--network NAME | --site HOST] --to NAME --token - [--replace] [--json]`.
+#[cfg(feature = "install")]
+fn dns_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+    let action = parsed.positionals.first().map(String::as_str).ok_or_else(|| Failure::usage("dns: say plan or sync: azproxy dns (plan | sync) --to NAME --token - < TOKEN-FILE"))?;
+    if action != "plan" && action != "sync" {
+        return Err(Failure::usage(format!("dns: unknown action {action:?}: give plan or sync")));
+    }
+    if action == "plan" && parsed.has("replace") {
+        return Err(Failure::usage("dns plan: --replace goes with dns sync"));
+    }
+    let home = home_of(env)?;
+    let network = match parsed.value("network") {
+        Some(network) => network.to_string(),
+        None => network_for("dns", &home, parsed.value("site"))?,
+    };
+    let dns_name = match parsed.value("to") {
+        Some(raw) => {
+            let name = raw.trim_end_matches('.').to_ascii_lowercase();
+            if !crate::store::valid_site_name(&name) || !name.contains('.') {
+                return Err(Failure::usage(format!("--to: {name:?} is no host name: lower case letters, digits, - and ., with at least one dot (for example main.pages.example.org)")));
+            }
+            name
+        }
+        None => crate::steer::name_of(&home, &network)?.ok_or_else(|| Failure::usage(format!("dns {action}: give --to NAME (network {network} has no saved DNS name)")))?,
+    };
+    let token = dns_token(parsed, env)?.ok_or_else(|| Failure::usage(format!("dns {action}: give --token - < TOKEN-FILE")))?;
+    let wanted = wanted_for_network(&home, env, &network)?;
+    let transport = azdrive_cli::transport::UreqTransport::new();
+    match action {
+        "plan" => {
+            let plan = crate::steer::plan_records(&transport, cloudflare_endpoints(env), token, &dns_name, &wanted)?;
+            if parsed.has("json") {
+                say(out, &format!("{}\n", crate::json::pretty(&plan.to_json())))?;
+            } else {
+                say(out, &plan.lines())?;
+            }
+            Ok(exit::OK)
+        }
+        "sync" => {
+            let dns_ask = crate::steer::DnsAsk { name: Some(dns_name) };
+            let replace = parsed.has("replace");
+            if parsed.has("json") {
+                let mut sink = std::io::sink();
+                let wrote = sync_network_dns(&home, env, &network, &dns_ask, token, replace, &mut sink)?;
+                say(out, &format!("{}\n", crate::json::pretty(&wrote.to_json())))?;
+            } else {
+                sync_network_dns(&home, env, &network, &dns_ask, token, replace, out)?;
+            }
+            Ok(exit::OK)
+        }
+        _ => Err(Failure::usage("dns: give plan or sync")),
+    }
+}
+
+#[cfg(not(feature = "install"))]
+fn dns_command(_parsed: &Parsed, _env: &Env, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
     Err(no_ssh())
 }
 
@@ -4802,6 +4972,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "preview" | "serve" | "sync" => Err(Without::Server.into()),
         "status" => status_command(&parsed, env, out, err),
         "check" => check_command(&parsed, env, out),
+        "dns" => dns_command(&parsed, env, out, err),
         "network" => network_command(&parsed, env, &mut ask_on_terminal, out, err),
         "deploy" => deploy_command(&parsed, env, &mut ask_on_terminal, out, err),
         "list" => list_command(&parsed, env, out),
