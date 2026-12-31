@@ -378,12 +378,20 @@ azmail-space-not-connected = This device did not get into the account: { $why }
 azmail-space-closed = The storage says that this account is closed. When you remove it from this device and it opens again, another computer has to let this device in anew.
 azmail-space-remove = Remove from this device
 azmail-space-connect-first = Connect this device first.
+azmail-space-offline = The storage does not answer.
+azmail-space-in-use = Another AzMail has this account open. Close it first.
+azmail-space-signed-out = This device is signed out of the account. Connect it again.
+azmail-space-no-files = This device does not know yet where the files of the account are. Open the account on another computer of yours, or try again later.
+azmail-space-is-closed = The storage says that this account is closed.
+azmail-space-update = AzMail is too old for this account. Update it.
+azmail-space-company = Sign in at your company first.
+azmail-space-alarm = The storage says something that cannot be right: { $why }. Ask the people who run the storage.
+azmail-space-not-open = The account could not be opened: { $why }.
 azmail-space-summary = your Azlin account
 azmail-space-still-sends = { $count ->
     [one] 1 file of this device is still on its way to the server. Send and receive first.
    *[other] { $count } files of this device are still on their way to the server. Send and receive first.
 }
-azmail-keys-alarm = The storage says something that cannot be right: { $why }. Ask the people who run the storage.
 azmail-keys-hers = This computer does not have your key, and no other computer of yours can give it. It is on your paper.
 azmail-keys-failed = The keys of this account could not be renewed: { $why }. Until then, whoever was removed can have the key to new mail. AzMail tries again.
 azmail-keys-no-time = The storage does not know the time now. The keys of this account are renewed later.

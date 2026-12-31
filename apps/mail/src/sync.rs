@@ -67,6 +67,8 @@ pub enum SyncError {
     /// AzMail's own refusal, made before the server was asked. Its words are a message of the app's resources,
     /// said in the window's language by the window.
     Refused(Phrase),
+    /// This device is not in its account on Azlin servers, or not any more. The person connects it on the page of the account.
+    NotInAccount(Phrase),
 }
 
 impl std::fmt::Display for SyncError {
@@ -77,7 +79,7 @@ impl std::fmt::Display for SyncError {
             SyncError::Protocol(e) => write!(f, "the server answered unexpectedly: {e}"),
             SyncError::Storage(e) => write!(f, "could not write the mail folder: {e}"),
             SyncError::Stopped => write!(f, "stopped"),
-            SyncError::Refused(phrase) => write!(f, "{}", Text::from(phrase.clone())),
+            SyncError::Refused(phrase) | SyncError::NotInAccount(phrase) => write!(f, "{}", Text::from(phrase.clone())),
         }
     }
 }

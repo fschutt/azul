@@ -20,12 +20,14 @@ use azmail_core::{
     mail_in::{Stays, TakenIn},
     space_account::{leave, leaves_if_out, Came, LeaderTime, Left, Mailbox, NotIn, NotOpened, Program, Stand},
 };
+use azul_appkit::phrase::Phrase;
 use azul_storage::{keyring::KeyringStore, restore::RestoreNotice, Drive, DriveError};
 
 use crate::{
     account,
     azlin_sync::{self, drive_error, AzlinOptions},
     migrate::{self, ForTeam},
+    space_words,
     store::{DriveFolder, MailStore},
     sync::{Progress, SyncError, SyncReport, Waits},
     ui_space::{Counts, IfClosed, NotBegun, NotConnected},
@@ -115,7 +117,9 @@ pub(crate) fn sync(
     now: i64,
     progress: &mut dyn FnMut(Progress) -> bool,
 ) -> Result<SyncReport, SyncError> {
-    let mailbox = mailboxes.of(place).map_err(|why| drive_error(why.into()))?;
+    let mailbox = mailboxes.of(place).map_err(space_words::not_open)?;
+    // An open mailbox can belong to a device that was taken out in the meantime.
+    mailbox.ready().map_err(|why| space_words::not_open(why.into()))?;
     let taken = mailbox.receive().map_err(drive_error)?;
     let files = mailbox.files().map_err(drive_error)?;
     let restored = || mailbox.mail().drive().restore_notice();
@@ -279,13 +283,16 @@ pub(crate) fn begin(mailboxes: &Mailboxes, place: &Place, if_closed: IfClosed) -
 
 impl From<NotOpened> for NotBegun {
     fn from(why: NotOpened) -> NotBegun {
-        NotBegun::Other(why.to_string())
+        match why {
+            NotOpened::Fault(why) => why.into(),
+            NotOpened::Drive(why) => NotBegun::Other(Phrase::new("azmail-space-not-connected").arg("why", why.to_string())),
+        }
     }
 }
 
 impl From<Fault> for NotBegun {
     fn from(why: Fault) -> NotBegun {
-        NotBegun::Other(why.to_string())
+        NotBegun::Other(space_words::why_not(&why, "azmail-space-not-connected"))
     }
 }
 
@@ -302,7 +309,7 @@ pub(crate) fn hears(mailboxes: &Mailboxes, account_id: &str, coming: &Coming, li
         Ok(Came::Waits { until }) => Ok(counts_from(until)),
         Err(NotIn::NoLine(_) | NotIn::BadLine(_) | NotIn::ForAPerson | NotIn::NoAccountInIt) => Err(NotConnected::NotTheLine),
         Err(NotIn::Fault(Fault::SignedOut(_))) => Err(NotConnected::NotLetIn),
-        Err(NotIn::Fault(why)) => Err(NotConnected::Other(why.to_string())),
+        Err(NotIn::Fault(why)) => Err(NotConnected::Other(space_words::why_not(&why, "azmail-space-not-connected"))),
     }
 }
 
