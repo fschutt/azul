@@ -39,7 +39,7 @@ use crate::{
     home::Home,
     install::{elf_arch, parse_probe, probe_script, Event, Facts, BINARY_MAX},
     random::hex_token,
-    remote::{link_guard, pick, privilege_line, Remote, SCRIPT_SECONDS},
+    remote::{ended_well, link_guard, pick, privilege_line, Remote, SCRIPT_SECONDS},
     server_program::{newest, program, Part, Release, ServerSource},
     unit::{Instance, Mode},
 };
@@ -348,13 +348,31 @@ fn makes(prepared: &Prepared, instance: &Instance, names: &Names) -> Result<Vec<
     ])
 }
 
-/// Tells the watch of the server `name`, when one runs there, what [`run`] is about to make, so that the owner's own command is no alarm.
-pub fn announce(ssh: &dyn SshTransport, home: &Home, name: &str, instance: &Instance, prepared: &Prepared) {
-    // drop: the install itself is next, and says what is wrong with the name or the file
-    let Ok(comes) = Names::new(instance.name()).and_then(|names| makes(prepared, instance, &names)) else { return };
-    match crate::alert::before_runner(ssh, home, name, &comes) {
-        // the install goes on whatever the watch answers: one that was not told reports the runner
-        Announced::NoWatch | Announced::Told(_) | Announced::NotTold => {}
+/// The server whose watch hears of an install before it begins.
+#[derive(Clone, Copy)]
+pub enum Watch<'a> {
+    /// The proxy `name`. This computer knew it before, so it can have a watch that takes the word of its owner.
+    Of { ssh: &'a dyn SshTransport, home: &'a Home, name: &'a str },
+    /// The server is new.
+    None,
+}
+
+impl Watch<'_> {
+    /// Tells it what the script of [`run`] is about to make, so that the owner's own command is no alarm. The install goes on whatever the watch answers: one
+    /// that was not told reports the runner.
+    fn announce(self, instance: &Instance, names: &Names, prepared: &Prepared) -> Announced {
+        match self {
+            // a file that cannot be read any more: the script is next, and says so
+            Watch::Of { ssh, home, name } => makes(prepared, instance, names).map_or(Announced::NotTold, |comes| crate::alert::before_runner(ssh, home, name, &comes)),
+            Watch::None => Announced::NoWatch,
+        }
+    }
+
+    fn is_over(self, announced: &Announced) {
+        match self {
+            Watch::Of { ssh, home, name } => crate::alert::change_is_over(ssh, home, name, announced),
+            Watch::None => {}
+        }
     }
 }
 
@@ -398,18 +416,18 @@ pub fn add(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, release: 
     }
     // drop: a split has a first part always, and an empty CPU is refused by the check of the programs
     let prepared = read(of_release(source, release, &seen.triple)?, seen.triple.split('-').next().unwrap_or_default())?;
-    announce(ssh, home, name, &instance, &prepared);
-    run(&remote, &instance, &prepared, rng, on)
+    run(&remote, &instance, &prepared, Watch::Of { ssh, home, name }, rng, on)
 }
 
 /// Puts the runner on the server of `remote` and starts it. `folder` is the folder with the files (see [`find_files`]); the proxy of
-/// `instance` is there already (the install ran before). Progress goes to `on`.
+/// `instance` is there already (the install ran before). `watch` hears of it when all files are there: copying them over a slow line takes longer than an
+/// announcement is valid. Progress goes to `on`.
 ///
 /// # Errors
 ///
 /// A failure for a file that is missing, wrong for the CPU or too large, a script that did not end well, or a runner that is not active
 /// or has no socket at the end (its log is part of the sentence).
-pub fn run(remote: &Remote, instance: &Instance, prepared: &Prepared, rng: &mut dyn Rng, on: &mut dyn FnMut(&Event)) -> Result<(), Failure> {
+pub fn run(remote: &Remote, instance: &Instance, prepared: &Prepared, watch: Watch<'_>, rng: &mut dyn Rng, on: &mut dyn FnMut(&Event)) -> Result<(), Failure> {
     let names = Names::new(instance.name()).map_err(Failure::usage)?;
     let Prepared { files, azrun_sha, engine_sha, tools, memory } = prepared;
     let stage = format!("/tmp/azlin-stage.azrun-{}", hex_token(rng, 8)?);
@@ -423,8 +441,12 @@ pub fn run(remote: &Remote, instance: &Instance, prepared: &Prepared, rng: &mut 
         remote.copy(file, &format!("{stage}/tool-{}", at + 1))?;
     }
     on(&Event::Note(format!("the app runner: installing the service {}, its user and the group of the proxy", names.service())));
+    let announced = watch.announce(instance, &names, prepared);
     staged.is_taken();
-    let done = remote.run_ok(&runner_script(&stage, azrun_sha, engine_sha, tools, *memory, instance, &names), SCRIPT_SECONDS, "installing the app runner")?;
+    // After a lost connection this returns here: the script may be at work still, so nobody says that it is done, and the announcement ends with its time.
+    let done = remote.run(&runner_script(&stage, azrun_sha, engine_sha, tools, *memory, instance, &names), SCRIPT_SECONDS)?;
+    watch.is_over(&announced);
+    let done = ended_well(done, "installing the app runner")?;
     let value = |name: &str| pick(&done, name).unwrap_or_default();
     if value("RUNNER") != "active" || value("SOCKET") != "present" || value("PROXY") != "active" {
         let log: Vec<String> = done.stdout.lines().filter_map(|line| line.strip_prefix("LOG=")).map(plain_line).collect();

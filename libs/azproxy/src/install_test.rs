@@ -166,26 +166,40 @@ fn known() -> ProxyRecord {
     ProxyRecord { name: "example.org".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/old".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![0xab; 32], link: crate::fixtures::link(0xab), version: "old".to_string(), object: Some("pages/site.sdt".to_string()), drive: Some("folder example.org /srv/drive".to_string()), publisher: Some([7; 32]), instance: None, peer_port: None, mode: crate::unit::Mode::System }
 }
 
-/// The same command brings a newer azproxy to a server that has one. Fails when its watch learns of that only by the new file, or goes on with the old program.
+/// The answer of a command of azproxy on the server.
+fn answered(value: &str) -> azworkspace_core::words::Outcome<Output> {
+    output(0, &format!("AZ-RC=0\nAZ-JSON={value}\nAZ-ERR=\n"), "")
+}
+
+/// The same command brings a newer azproxy to a server that has one. Its watch is told before, and the announcement ends as soon as the script has: somebody who
+/// kills the watch a minute later rings. A script whose connection was lost may be at work still, and then nobody says that it is done.
 #[test]
-fn an_install_over_a_server_with_a_watch_tells_it_first_and_starts_it_again() {
-    use azlin_watch::board::{Approved, Board, Life, ServerRow, FORM};
+fn an_install_over_a_server_with_a_watch_tells_it_first_and_ends_the_announcement() {
+    use azlin_watch::{
+        board::{Approved, Board, Life, ServerRow, FORM},
+        desk::{Reply, State},
+        item::{Item, Items, Kind, Mark},
+    };
 
     let row = ServerRow { id: known().link.to_string(), name: "example.org".to_string(), life: Life::ThisServer, approved: Approved::NotYet };
-    let board = Board { v: FORM, servers: vec![row], ..Board::default() };
-    for changed in ["changed", "unchanged"] {
-        let mut list = answers(changed);
-        // the watch is there, and does not say how the server is: it cannot be told more
-        list.insert(1, output(0, &format!("AZ-RC=0\nAZ-JSON={}\nAZ-ERR=\n", board.to_json()), ""));
-        list.insert(2, output(0, "", ""));
-        list.push(output(0, "", ""));
+    let board = Board { v: FORM, servers: vec![row], ..Board::default() }.to_json();
+    let mut items = Items::default();
+    items.put(Item::new(Kind::Program, "/usr/local/bin/azproxy"), Mark::Line { digest: "aa".into() });
+    let state = serde_json::to_string(&Reply::State { state: State { at_ms: 1, is_whole: true, items, left_out: Vec::new() } }).unwrap();
+    let taken = serde_json::to_string(&Reply::Taken).unwrap();
+    let lost = || Err(azworkspace_core::words::Words::new("azworkspace-ssh-timeout").arg("host", "a"));
+    for (install, is_done, ends) in [(answers("changed").remove(1), true, 1), (output(43, "", "AZ-ERROR=trust\n"), false, 1), (lost(), false, 0)] {
+        let mut list = answers("changed");
+        let check = list.remove(2);
+        list[1] = answered(&board);
+        list.extend([answered(&state), answered(&taken), install, answered(&taken), check]);
         let bench = bench(list);
         bench.home.save_record(&known()).unwrap();
-        go(&bench).0.unwrap();
+        assert_eq!(go(&bench).0.is_ok(), is_done);
         let scripts = bench.ssh.scripts();
         let at = |word: &str| scripts.iter().position(|text| text.contains(word)).unwrap_or_else(|| panic!("{word}: {scripts:?}"));
-        assert!(at("alert") < at("AZ-STATE="), "{scripts:?}");
-        assert!(scripts[at("AZ-STATE=")].contains("try-restart alert-azproxy.service"), "{changed}: {scripts:?}");
+        assert!(at("\"t\":\"expected\"") < at("AZ-STATE="), "{scripts:?}");
+        assert_eq!(scripts[at("AZ-STATE=")..].iter().filter(|text| text.contains("\"t\":\"over\"")).count(), ends, "{scripts:?}");
     }
 }
 

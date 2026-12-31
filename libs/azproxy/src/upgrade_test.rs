@@ -761,9 +761,11 @@ fn a_machine_that_started_again_in_the_middle_is_not_known_and_a_script_that_nev
 #[test]
 fn a_look_that_fails_after_the_update_does_not_change_its_outcome() {
     let done = || output(0, "AZ-RESULT=done\nAZ-SITE=x 200 200\n", "");
-    let ssh = Scripted::new(7).answering(vec![look_of(OLD_SHA), output(0, "", ""), no_watch(), done(), output(0, "", ""), lost()]);
+    let ssh = Scripted::new(7).answering(vec![look_of(OLD_SHA), output(0, "", ""), no_watch(), done(), output(0, "", ""), output(0, "", ""), lost()]);
     let world = World::new(&ssh);
     assert!(matches!(world.upgrade(&ssh).unwrap(), Outcome::Done(_)));
+    // a program that is too old to name its watch can have one, and that one would go on with it
+    assert!(ssh.scripts().iter().any(|text| text.contains("try-restart alert-azproxy.service")));
     assert_eq!(ssh.copies().len(), 1);
     let sent = ssh.scripts().into_iter().find(|text| text.contains("TASK=upgrade")).unwrap();
     assert!(sent.contains(&format!("WANT_PROXY='{}'", world.new)) && sent.contains("SERIAL=9\n"));

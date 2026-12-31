@@ -5,7 +5,7 @@ use crate::{
     alert::Weight,
     help::{id, Folder, Net, NET, NOW},
     packages::NoPackages,
-    signed::{Baseline, Comes, Expected},
+    signed::{Baseline, Comes, Expected, Over, Start},
 };
 
 const HEAD: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
@@ -96,9 +96,22 @@ impl Server {
 
     /// The owner says what these items become in the next 15 minutes.
     fn announce(&self, number: u64, items: Vec<(Item, Comes)>) {
-        let expected = Expected { server: id(&self.net.one).to_string(), network: NET.into(), number, from_ms: number, until_ms: number + 900_000, items };
-        let question = serde_json::to_vec(&crate::desk::Question::Expected { signed: Signed::sign(&expected, &self.net.owner).unwrap() }).unwrap();
-        assert!(self.net.desk_one().answer_here(&question, number).starts_with(b"{\"t\":\"taken\""));
+        self.announce_with(number, items, Start::Again);
+    }
+
+    fn announce_with(&self, number: u64, items: Vec<(Item, Comes)>, start: Start) {
+        let expected = Expected { server: id(&self.net.one).to_string(), network: NET.into(), number, from_ms: number, until_ms: number + 900_000, items, start };
+        self.say(&crate::desk::Question::Expected { signed: Signed::sign(&expected, &self.net.owner).unwrap() }, number);
+    }
+
+    /// The owner says that the change with this number is done.
+    fn over(&self, number: u64, now: u64) {
+        let over = Over { server: id(&self.net.one).to_string(), network: NET.into(), number };
+        self.say(&crate::desk::Question::Over { signed: Signed::sign(&over, &self.net.owner).unwrap() }, now);
+    }
+
+    fn say(&self, question: &crate::desk::Question, now: u64) {
+        assert!(self.net.desk_one().answer_here(&serde_json::to_vec(question).unwrap(), now).starts_with(b"{\"t\":\"taken\""));
     }
 
     fn begin(&self, now: u64) -> (Watch, Vec<Alert>) {
@@ -429,7 +442,7 @@ fn a_release_and_an_announced_change_ring_nowhere_and_only_with_the_right_digest
     let (mut watch, _) = server.begin(NOW);
     server.root.write("usr/bin/azci", "program two");
     assert_eq!(sentences(&looks(&mut watch, NOW, 1)), ["note changed"]);
-    let expected = Expected { server: id(&server.net.one).to_string(), network: NET.into(), number: 1, from_ms: NOW, until_ms: NOW + 60_000, items: vec![(Item::new(Kind::Program, server.root.0.join("usr/bin/azci").to_string_lossy()), Comes::As { digest: crate::digest(b"program 3") })] };
+    let expected = Expected { server: id(&server.net.one).to_string(), network: NET.into(), number: 1, from_ms: NOW, until_ms: NOW + 60_000, items: vec![(Item::new(Kind::Program, server.root.0.join("usr/bin/azci").to_string_lossy()), Comes::As { digest: crate::digest(b"program 3") })], start: Start::Again };
     let signed = Signed::sign(&expected, &server.net.owner).unwrap();
     let question = serde_json::to_vec(&crate::desk::Question::Expected { signed }).unwrap();
     assert!(server.net.desk_one().answer_here(&question, NOW).starts_with(b"{\"t\":\"taken\""));
@@ -472,7 +485,7 @@ fn an_update_that_the_owner_takes_back_later_is_a_note_and_so_are_its_unit_and_t
     server.root.write(unit, "unit of program one");
     let announce = |comes: Comes, now: u64| {
         let item = Item::new(Kind::Program, server.root.0.join(program).to_string_lossy());
-        let expected = Expected { server: id(&server.net.one).to_string(), network: NET.into(), number: now, from_ms: now, until_ms: now + 900_000, items: vec![(item, comes)] };
+        let expected = Expected { server: id(&server.net.one).to_string(), network: NET.into(), number: now, from_ms: now, until_ms: now + 900_000, items: vec![(item, comes)], start: Start::Again };
         let question = serde_json::to_vec(&crate::desk::Question::Expected { signed: Signed::sign(&expected, &server.net.owner).unwrap() }).unwrap();
         assert!(server.net.desk_one().answer_here(&question, now).starts_with(b"{\"t\":\"taken\""));
     };
@@ -565,6 +578,74 @@ fn an_announcement_explains_one_new_start_of_the_watch() {
     announce(NOW + 7_000);
     server.root.write("usr/bin/azci", "program evil");
     assert_eq!(again(8_000), ["warning began-again", "critical changed"]);
+}
+
+fn a_runner() -> Vec<(Item, Comes)> {
+    vec![(Item::new(Kind::Program, "/usr/local/bin/azrun"), Comes::As { digest: crate::digest(b"the runner") })]
+}
+
+/// Somebody who ends the watch while the owner installs something has only the seconds of the install: a watch that is back after more than two minutes rings,
+/// also when it is the announced program that comes back.
+#[test]
+fn a_watch_that_stays_away_for_two_minutes_rings_whatever_was_announced() {
+    let announced = |away: u64, program: &str| {
+        let server = Server::new();
+        // the last sign of this one is of its start
+        server.begin(NOW);
+        server.root.write("usr/bin/azci", program);
+        let item = Item::new(Kind::Program, server.root.0.join("usr/bin/azci").to_string_lossy());
+        server.announce(NOW + 1_000, vec![(item, Comes::As { digest: crate::digest(program.as_bytes()) })]);
+        server.begin(NOW + away).1.into_iter().find(|alert| matches!(alert.what, What::BeganAgain { .. })).unwrap()
+    };
+    for program in ["program one", "the next program"] {
+        assert_eq!(announced(crate::alert::MOST_AWAY_MS, program).weight(), Weight::Note, "{program}");
+        let late = announced(crate::alert::MOST_AWAY_MS + 1, program);
+        assert_eq!(late.weight(), Weight::Warning, "{program}");
+        assert!(late.what.sentence().contains("started again after 2 min (announced by the owner"), "{}", late.what.sentence());
+    }
+}
+
+/// A watch that does not come back at all cannot say so itself. The other servers do, and they ask no announcement.
+#[test]
+fn a_server_whose_watch_stays_away_is_told_by_the_others_during_an_announcement() {
+    let server = Server::new();
+    let two = id(&server.net.two);
+    let (mut watch, _) = server.begin(NOW);
+    let beat = Beat { server: two.to_string(), network: NET.into(), boot: 1, number: 1, at_ms: NOW, baseline: None, alerts: 0, version: String::new() };
+    let question = serde_json::to_vec(&crate::desk::Question::Beat { signed: Signed::sign(&beat, &server.net.two).unwrap() }).unwrap();
+    assert!(server.net.desk_one().answer(&two, &question, NOW).starts_with(b"{\"t\":\"taken\""));
+    server.announce(NOW, a_runner());
+    assert_eq!(sentences(&looks(&mut watch, NOW, 120)), ["critical silent"]);
+}
+
+#[test]
+fn an_install_that_is_done_explains_no_later_start_of_the_watch() {
+    let still = crate::desk::STILL_SEEN_MS;
+    let start = |announced: Start, at: u64| {
+        let server = Server::new();
+        server.begin(NOW);
+        server.announce_with(NOW + 1_000, a_runner(), announced);
+        server.over(NOW + 1_000, NOW + 3_000);
+        sentences(&server.begin(NOW + at).1)
+    };
+    assert_eq!(start(Start::Again, 3_000 + still), ["note began-again"], "the install itself started the watch");
+    assert_eq!(start(Start::Again, 3_001 + still), ["warning began-again"]);
+    // the owner copies one file by hand
+    assert_eq!(start(Start::NotAgain, 2_000), ["warning began-again"]);
+}
+
+/// Fails when `alert off` over a watch that is gone leaves a board that calls the server silent for ever.
+#[test]
+fn a_watch_that_is_switched_off_after_its_end_was_asked_to_end() {
+    let server = Server::new();
+    let desk = server.net.desk_one();
+    assert_eq!(last_end(&desk), None);
+    goodbye_within(&desk, Duration::ZERO).unwrap();
+    assert_eq!(last_end(&desk), None, "no watch ever ran here");
+    drop(server.begin(NOW));
+    assert_eq!(last_end(&desk), Some(Ending::Killed));
+    goodbye_within(&desk, Duration::ZERO).unwrap();
+    assert_eq!(last_end(&desk), Some(Ending::Asked));
 }
 
 #[test]

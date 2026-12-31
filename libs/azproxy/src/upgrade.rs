@@ -705,19 +705,32 @@ fn upgrade_with(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, rele
     }
     let sent: Vec<Sent> = files.iter().map(|(part, (_, listed))| Sent { part: *part, sha256: listed.sha256.clone() }).collect();
     let coming: Vec<(&str, &Path)> = files.iter().map(|(part, (file, _))| (part.bin(), file.as_path())).collect();
+    let text = script(Task::Upgrade, &stage, &sent, release.serial, &[], &instance)?;
     let announced = crate::alert::before_update(ssh, home, name, &coming);
-    let outcome = change(&remote, &stage, &script(Task::Upgrade, &stage, &sent, release.serial, &[], &instance)?, pause)?;
-    match announced {
-        // an engine or a package is no program that the watch looks at, and nothing of its own changed: it goes on
-        Announced::NoWatch | Announced::Told(0) => {}
-        // an update that could not be announced goes on: the watch then tells it as a change that nobody announced
-        Announced::Told(_) | Announced::NotTold => {
-            // drop: a watch that does not start again goes silent, and the other servers say so
+    let changed = change(&remote, &stage, &text, pause);
+    match (&announced, &changed) {
+        // An engine or a package is no program that the watch looks at, and nothing of its own changed: it goes on. So it does when nothing changed at all.
+        (Announced::NotNeeded, Ok(_)) | (_, Err(_)) => {}
+        // An update that could not be announced goes on: the watch then tells it as a change that nobody announced. A server that names no watch can have one
+        // too, when its old program was not able to answer.
+        (Announced::Told(_) | Announced::NotTold | Announced::NoWatch, Ok(_)) => {
+            // drop: without a watch these words start nothing; one that does not start again goes silent, and the other servers say so
             let _ = remote.run(&crate::alert::restart_words(&instance), 60);
         }
     }
+    end_announced(ssh, home, name, &announced, &changed);
+    let outcome = changed?;
     note_version(home, name, &remote, &instance);
     Ok(outcome)
+}
+
+/// The watch of the server started again and the change is done, so its announcement ends.
+fn end_announced(ssh: &dyn SshTransport, home: &Home, name: &str, announced: &Announced, changed: &Result<Outcome, Failure>) {
+    match changed {
+        // the script may be at work still: the announcement ends with its time
+        Ok(Outcome::Unknown { .. }) => {}
+        Ok(Outcome::Done(_) | Outcome::Unchanged | Outcome::RolledBack { .. } | Outcome::Broken { .. } | Outcome::NoProgram) | Err(_) => crate::alert::change_is_over(ssh, home, name, announced),
+    }
 }
 
 /// Starts the kept programs of the proxy `name` again. A second call has nothing to start.
@@ -746,14 +759,17 @@ fn roll_back_from(ssh: &dyn SshTransport, home: &Home, name: &str, only: &[Strin
     let remote = sign_in(ssh, home, &record)?;
     let stage = new_stage(rng)?;
     remote.run_ok(&stage_script(&stage, &instance), 60, "making a folder")?;
-    match crate::alert::before_way_back(ssh, home, name) {
-        // the programs go back whatever the watch answers: one that was not told reports them
-        Announced::NoWatch | Announced::Told(_) | Announced::NotTold => {}
+    let text = script(Task::Back, &stage, &[], 0, only, &instance)?;
+    // the programs go back whatever the watch answers: one that was not told reports them
+    let announced = crate::alert::before_way_back(ssh, home, name);
+    let changed = change(&remote, &stage, &text, &mut settle_pause);
+    if changed.is_ok() {
+        // Whatever the watch answered, since a program that does not run any more cannot say whether there is one.
+        // drop: without a watch these words start nothing; one that does not start again goes silent, and the other servers say so
+        let _ = remote.run(&crate::alert::restart_words(&instance), 60);
     }
-    let outcome = change(&remote, &stage, &script(Task::Back, &stage, &[], 0, only, &instance)?, &mut settle_pause)?;
-    // In any case, since a program that does not run any more cannot say whether there is a watch.
-    // drop: without a watch these words start nothing; one that does not start again goes silent, and the other servers say so
-    let _ = remote.run(&crate::alert::restart_words(&instance), 60);
+    end_announced(ssh, home, name, &announced, &changed);
+    let outcome = changed?;
     note_version(home, name, &remote, &instance);
     Ok(outcome)
 }

@@ -28,6 +28,7 @@ pub const MOST_AHEAD_MS: u64 = 3_600_000;
 pub enum Text {
     Baseline,
     Expected,
+    Over,
     Beat,
     Alert,
     Ask,
@@ -38,6 +39,7 @@ impl Text {
         match self {
             Text::Baseline => "azlin-watch-baseline-1",
             Text::Expected => "azlin-watch-expected-1",
+            Text::Over => "azlin-watch-over-1",
             Text::Beat => "azlin-watch-beat-1",
             Text::Alert => "azlin-watch-alert-1",
             Text::Ask => "azlin-watch-ask-1",
@@ -73,6 +75,16 @@ pub enum Comes {
     Account { home: String, shell: String },
 }
 
+/// Whether an announced change starts the watch again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Start {
+    /// The install or the update does so when it is done, once. That start is a note.
+    Again,
+    /// It has no reason to. The owner announced a file that a person copies by hand.
+    NotAgain,
+}
+
 /// A change that the owner announces: what these items become until that time. It is valid for one server.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Expected {
@@ -82,6 +94,15 @@ pub struct Expected {
     pub from_ms: u64,
     pub until_ms: u64,
     pub items: Vec<(Item, Comes)>,
+    pub start: Start,
+}
+
+/// The announcement with this number is over before its time: the install or the update that it was for has ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Over {
+    pub server: String,
+    pub network: String,
+    pub number: u64,
 }
 
 /// A sign of life.
@@ -115,6 +136,9 @@ impl Body for Baseline {
 }
 impl Body for Expected {
     const TEXT: Text = Text::Expected;
+}
+impl Body for Over {
+    const TEXT: Text = Text::Over;
 }
 impl Body for Beat {
     const TEXT: Text = Text::Beat;

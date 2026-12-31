@@ -36,6 +36,24 @@ fn a_board_shows_who_is_heard_and_what_rings_and_reads_back() {
     assert_eq!(row(&Board::of(&desk, NOW).unwrap(), "one").approved, Approved::Other);
 }
 
+/// A network of one server has no other one that calls it silent. So its own board does, but not for a watch that the owner switched off.
+#[test]
+fn a_server_whose_watch_ended_by_itself_is_silent_on_its_own_board() {
+    let net = Net::new();
+    let desk = net.desk_two();
+    let life = |now| row(&Board::of(&desk, now).unwrap(), "two").life;
+    let began = |ended: &str| {
+        let text = serde_json::json!({"server": 1_000, "boot": NOW, "program": null, "ended": ended});
+        crate::desk::write_json(&desk.own_folder().join("began.json"), &text).unwrap();
+    };
+    crate::desk::write_json(&desk.own_folder().join("state.json"), &crate::desk::State { at_ms: NOW, is_whole: true, items: Items::default(), left_out: Vec::new() }).unwrap();
+    began("killed");
+    assert_eq!(life(NOW + 59_999), Life::ThisServer);
+    assert_eq!(life(NOW + 60_000), Life::Silent { since_ms: NOW });
+    began("asked");
+    assert_eq!(life(NOW + 60_000), Life::Off);
+}
+
 #[test]
 fn another_form_is_not_read() {
     let board = Board { v: FORM + 1, ..Board::default() };

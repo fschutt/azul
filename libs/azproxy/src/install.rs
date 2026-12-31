@@ -38,7 +38,7 @@ use crate::{
     home::{split_login, valid_name, Home, ProxyRecord, NAME_MAX, NAME_RULE},
     lan::{discover, is_lan_address, DiscoverSettings},
     random::hex_token,
-    remote::{link_guard, pick, pick_key, state, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
+    remote::{ended_well, link_guard, pick, pick_key, state, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
     proxy_protocol::Trusted,
     server_program::Part,
     tls::Policy,
@@ -937,7 +937,11 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
 
     on(&Event::step(3, "installing: the user, the folders, the program, the key of the proxy, the service".to_string()));
     staged.is_taken();
-    let installed = remote.run_ok(&install_script(&stage, &sha256, &bind, port, args.port.is_some() || args.bind.is_some() || https.is_some() || proxy_from.is_some(), https.as_deref(), proxy_from.as_deref(), &control_public, &instance), SCRIPT_SECONDS, "installing")?;
+    // The script starts the watch again itself, so nothing more is to come after it. After a lost connection this returns here: the script may be at work
+    // still, so nobody says that it is done, and the announcement ends with its time.
+    let installed = remote.run(&install_script(&stage, &sha256, &bind, port, args.port.is_some() || args.bind.is_some() || https.is_some() || proxy_from.is_some(), https.as_deref(), proxy_from.as_deref(), &control_public, &instance), SCRIPT_SECONDS)?;
+    crate::alert::change_is_over(ssh, home, &name, &announced);
+    let installed = ended_well(installed, "installing")?;
     let bridge_public = pick_key(&installed, "BRIDGE_PUBLIC").and_then(|text| public_from_text(&text).ok()).ok_or_else(|| Failure::new(exit::FAILED, "no-key", "installing: the server did not say the public key of the proxy"))?;
     let link = pick_key(&installed, "LINK_ID").and_then(|text| azlin_mesh::Id::parse(&text)).ok_or_else(|| Failure::new(exit::FAILED, "no-key", "installing: the server did not say the id of its key for the other servers"))?;
     let version = pick(&installed, "VERSION").unwrap_or_default();
@@ -955,15 +959,9 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     }
     let configured = ProxyRecord { name: name.clone(), login: login.clone(), ssh_port, key: remote.target.key_path.clone(), bind: pick(&checked, "BIND").unwrap_or_else(|| bind.clone()), port: listening_on, bridge_public, link, version: version.clone(), object: home.record(&name).ok().and_then(|known| known.object), drive: home.record(&name).ok().and_then(|known| known.drive), publisher: home.record(&name).ok().and_then(|known| known.publisher), instance: instance.name().map(str::to_string), peer_port: peer_port_of(&checked), mode };
     home.save_record(&configured)?;
-    match announced {
-        // the script starts the watch again, whatever that one was told
-        Announced::NoWatch | Announced::Told(_) | Announced::NotTold => {}
-    }
     if let Some(prepared) = &runner_files {
-        if was_known {
-            crate::app_install::announce(ssh, home, &name, &instance, prepared);
-        }
-        crate::app_install::run(&remote, &instance, prepared, rng, on)?;
+        let watch = if was_known { crate::app_install::Watch::Of { ssh, home, name: &name } } else { crate::app_install::Watch::None };
+        crate::app_install::run(&remote, &instance, prepared, watch, rng, on)?;
     }
 
     let control = match pick(&installed, "CONTROL").as_deref() {

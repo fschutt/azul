@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    alert::Weight,
+    alert::{Ending, Weight},
     desk::{rings, Desk},
     lookout,
     numbers::{clock, Line},
@@ -24,10 +24,11 @@ const MOST_SENTENCE: usize = 300;
 #[serde(tag = "t", rename_all = "kebab-case")]
 pub enum Life {
     ThisServer,
-    /// No watch runs on this computer.
+    /// No watch is switched on here.
     Off,
     NeverHeard,
     Heard { ms_ago: u64 },
+    /// Also this server itself, when its watch ended and nobody asked it to: a server that is alone has no other one that says so.
     Silent { since_ms: u64 },
     #[serde(other)]
     NotKnown,
@@ -347,7 +348,7 @@ fn one_of_each_line(rows: impl Iterator<Item = AlertRow>) -> Vec<AlertRow> {
     out
 }
 
-fn time(ms: u64) -> String {
+pub(crate) fn time(ms: u64) -> String {
     match ms / 1_000 {
         seconds @ 0..=119 => format!("{seconds} s"),
         seconds @ 120..=7_199 => format!("{} min", seconds / 60),
@@ -364,7 +365,14 @@ fn names_for_ids(sentence: &str, members: &BTreeMap<String, String>) -> String {
 fn life(desk: &Desk, id: &str, now_ms: u64) -> Life {
     if id == desk.own() {
         // the watch writes its state all the time
-        return if desk.state().is_some_and(|state| now_ms.saturating_sub(state.at_ms) < 60_000) { Life::ThisServer } else { Life::Off };
+        let Some(state) = desk.state() else { return Life::Off };
+        if now_ms.saturating_sub(state.at_ms) < 60_000 {
+            return Life::ThisServer;
+        }
+        return match crate::watch::last_end(desk) {
+            Some(Ending::Killed | Ending::NotKnown) => Life::Silent { since_ms: state.at_ms },
+            Some(Ending::Asked) | None => Life::Off,
+        };
     }
     match Silence::default().hearing(desk.last_beat(id).map(|(came, _)| came), now_ms) {
         Hearing::Never => Life::NeverHeard,
