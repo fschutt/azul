@@ -1311,6 +1311,8 @@ azdrive-openlink-more = { $count ->
     [one] and 1 more file
    *[other] and { $count } more files
 }
+azdrive-openlink-wants-files = Somebody asks you for files.
+azdrive-openlink-empty = There are no files here.
 azdrive-openlink-look-only = These files cannot be saved.
 azdrive-openlink-unseen = This file cannot be shown here.
 azdrive-openlink-mark = Link { $id } · { $day }
@@ -3403,6 +3405,9 @@ azdrive-paying-over = The order is over and not paid: { $why }
 azdrive-paying-taken-back = The payment was taken back: { $why }
 azdrive-paying-needs-help = Write to the operator of the storage. The order { $order } is paid, but it did not work: { $why }
 azdrive-paying-stuck = The order { $order } is paid, but it did not work. Write to the operator of the storage.
+azdrive-paying-nobody-fetched = No device fetched the month for 25 days. So the monthly payment has ended, and you get the money for that month back.
+azdrive-paying-ended-taken-back = Your payment was taken back, so no more months come from it.
+azdrive-paying-ended-stopped = Your payments were taken back more than once, so the monthly payment has ended.
 azdrive-paying-never = The storage does not take this payment. Write to its operator.
 azdrive-paying-still-open = The order { $order } is still open.
 azdrive-paying-no-order = This order is not on this computer.

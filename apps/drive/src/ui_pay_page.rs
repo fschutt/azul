@@ -20,7 +20,7 @@ use crate::{
     actions::now_secs,
     countries,
     look,
-    pay_page::{Dialog, PayEvent, PayPage, Shop, Step, Waiting, Ways},
+    pay_page::{says_end, Dialog, PayEvent, PayPage, Shop, Step, Waiting, Ways},
     pay_words,
     ui_add_drive::everywhere,
     ui_storage_page::{copy_text, foot, words},
@@ -189,6 +189,9 @@ impl Draw<'_> {
         }
         for order in &shop.stuck {
             lines.push(words(&t_args("azdrive-paying-stuck", &[("order", Arg::from(order))]), "margin-top: 8px; user-select: text;"));
+        }
+        if let Some(ended) = &shop.ended {
+            lines.push(words(&t_text(&says_end(ended)), "margin-top: 8px; user-select: text;"));
         }
         lines.extend(self.repeats(shop));
         lines.push(label("azdrive-paying-plan", HEADING));

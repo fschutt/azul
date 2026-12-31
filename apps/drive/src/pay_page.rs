@@ -23,7 +23,8 @@ use std::{
 use azcloud_kit::{
     azlin_contract::{Cents, Months},
     devices::{
-        AccountFolder, Fault, GivenUp, MonthsFor, NotPaid, OnSale, OrderIs, PaidUntil, Paying, Stand, StorageHas, ThisDevice, With,
+        AccountFolder, EndedOrder, Fault, GivenUp, MonthsFor, NotPaid, OnSale, OrderIs, PaidUntil, Paying, Stand, StorageHas, ThisDevice, WhyEnded,
+        With,
     },
     token::{CheckoutVia, OptionsQuery, Quote},
     vault::{GivenMonth, OpenOrder, WaitsFor},
@@ -66,6 +67,19 @@ pub(crate) struct Shop {
     pub months: Vec<GivenMonth>,
     /// Orders that are paid and that only the operator can help with.
     pub stuck: Vec<String>,
+    /// The order that brings no more months, until somebody pays again.
+    pub ended: Option<EndedOrder>,
+}
+
+/// Why a paid order brings no more months, for the person who can pay again on the same page.
+pub(crate) fn says_end(ended: &EndedOrder) -> Text {
+    match ended.why {
+        // The bank has refused nothing, so this one does not say that a payment was taken back.
+        WhyEnded::NobodyFetched => Text::key("azdrive-paying-nobody-fetched"),
+        WhyEnded::TakenBack => Text::key("azdrive-paying-ended-taken-back"),
+        WhyEnded::PaymentsStopped => Text::key("azdrive-paying-ended-stopped"),
+        WhyEnded::NeedsHelp => Phrase::new("azdrive-paying-stuck").arg("order", ended.order.as_str()).into(),
+    }
 }
 
 /// How to pay.
@@ -616,7 +630,8 @@ impl PayPage {
         }
         // It was paid, and no month will come of it.
         if stand.paid.is_none() && !stand.months_to_come {
-            return self.never_counts();
+            // The page with the prices says why.
+            return if stand.ended.is_some() { Some(self.looks()) } else { self.never_counts() };
         }
         // The account cannot be opened before its month is here and the storage has heard of it. The page asks again until then.
         if stand.paid.is_none() || matches!(stand.storage, Some(StorageHas::NotYet(_))) {
@@ -864,6 +879,7 @@ fn look(till: &Till, now: u64) -> Result<PayDone, NotPaid> {
         repeats: paying.repeats()?,
         months: paying.months()?,
         stuck: stuck.into_iter().map(|order| order.checkout_id).collect(),
+        ended: stand.ended.clone(),
     };
     Ok(PayDone::Looked { shop: Box::new(shop), stand: Box::new(stand), open: open.into_iter().next().map(Box::new) })
 }

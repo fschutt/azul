@@ -33,7 +33,7 @@ fn on_sale() -> OnSale {
 }
 
 fn shop(paid: Option<PaidUntil>) -> Shop {
-    Shop { site: String::from("pay.example.com"), on_sale: on_sale(), paid, repeats: Vec::new(), months: Vec::new(), stuck: Vec::new() }
+    Shop { site: String::from("pay.example.com"), on_sale: on_sale(), paid, repeats: Vec::new(), months: Vec::new(), stuck: Vec::new(), ended: None }
 }
 
 fn has(plan: &str, days: u64) -> PaidUntil {
@@ -116,6 +116,23 @@ fn a_new_account_is_opened_when_somebody_has_paid() {
     let paid = Stand { paid: Some(has("1TB", 31)), storage: Some(StorageHas::It), ..stands(OrderIs::Paid) };
     assert!(matches!(page.done(PayDone::Stands(Box::new(paid))), Some(Next::OpenAccount)));
     assert!(matches!(page.step, Step::Opening));
+}
+
+/// Example: the laptop was in a drawer for two months. RED when the page says that the bank or the storage has refused the payment, or when it does
+/// not offer to pay again.
+#[test]
+fn an_order_whose_month_nobody_fetched_shows_the_prices_and_says_why() {
+    let mut page = page(true, None);
+    ordered(&mut page);
+    let ended = EndedOrder { order: String::from("chk_1"), plan: String::from("1TB"), why: WhyEnded::NobodyFetched };
+    let stand = Stand { ended: Some(ended.clone()), ..stands(OrderIs::Paid) };
+    assert!(matches!(page.done(PayDone::Stands(Box::new(stand.clone()))), Some(Next::Work(PayWork::Look))));
+    let shop = Shop { ended: Some(ended.clone()), ..shop(None) };
+    assert!(page.done(PayDone::Looked { shop: Box::new(shop), stand: Box::new(stand), open: None }).is_none());
+    assert!(matches!(page.step, Step::Plans));
+    assert!(page.error.is_empty());
+    assert_eq!(says_end(&ended), Text::key("azdrive-paying-nobody-fetched"));
+    assert!(matches!(page.on(PayEvent::Continue), Some(PayWork::Ways { .. })));
 }
 
 /// Example: the order is paid, and the site cannot sign a month at this moment. The page does not show the prices again: the person would think that
