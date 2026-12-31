@@ -783,17 +783,27 @@ pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
     eprintln!("[1/4] asking {} what it is", node.login);
     let system = first_contact(&node)?;
     let (os, cpu) = machine_of(&system)?;
-    let program = program_for(store, told.binary.as_deref(), os, cpu)?;
-
     // a machine that is added again, or by a second owner, keeps an azci that is newer than the release
     let there = facts(&node).map(|text| crate::update::parse_reported(&text).azci).unwrap_or_default();
-    let kept = if let Some(why) = program_source::stays(&there, &program.file) {
-        eprintln!("[2/4] the program stays: {why}");
-        false
-    } else {
-        eprintln!("[2/4] copying {} to ~/.local/bin/azci ({os} {cpu})", program.file.display());
-        // written beside it, checked and renamed: a running AzCI can be replaced, and a copy that was cut off never is the program
-        crate::update::place(&node, &program)?
+    let kept = match program_for(store, told.binary.as_deref(), os, cpu) {
+        Ok(program) => {
+            if let Some(why) = program_source::stays(&there, &program.file) {
+                eprintln!("[2/4] the program stays: {why}");
+                false
+            } else {
+                eprintln!("[2/4] copying {} to ~/.local/bin/azci ({os} {cpu})", program.file.display());
+                // written beside it, checked and renamed: a running AzCI can be replaced, and a copy that was cut off never is the program
+                crate::update::place(&node, &program)?
+            }
+        }
+        Err(missing) => {
+            if told.binary.is_none() && !there.is_empty() {
+                eprintln!("[2/4] keeping installed ~/.local/bin/azci ({there}, {os} {cpu})");
+                false
+            } else {
+                return Err(missing);
+            }
+        }
     };
     let undo = |why: String| if kept { crate::update::put_back(&node, why) } else { why };
 
