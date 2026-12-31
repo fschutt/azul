@@ -16,7 +16,7 @@ use azlin_cluster_map::{
 use azlin_contract::native::Verb;
 use azlin_seams::{AccountId, ChainSeq, Hash48, RestoreEpoch, VerifyError};
 use azlin_wire::{
-    refuse::{RetryAfter, WhyWait},
+    refuse::{Forbidden, RetryAfter, WhyForbidden, WhyWait},
     values::Wait,
     verbs::{RestoreFound, RestoreGetAnswer},
 };
@@ -271,6 +271,69 @@ async fn the_row_of_another_account_is_no_answer() {
     };
     assert!(record.covers(&ChainId::team_log(ACCOUNT)));
     assert_eq!(storage.state().count(Verb::RestoreGet), 2);
+}
+
+/// Bob of another company is a guest in the space. Anna's laptop asks how far the log of his company goes in the copy, and the row comes with the record.
+/// RED when a server can leave it out, or show the row of her own account in its place: then the laptop would judge Bob's keys by a wrong place.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_row_of_a_guests_account_comes_when_the_space_is_named() {
+    let storage = Storage::start(3);
+    let laptop = of_a_member(&storage).await;
+    let of_bob = RestoreRow::Chain {
+        head: end_of(BOBS_ACCOUNT),
+        before: RestoreEpoch::ZERO,
+    };
+    let rows = [survived(), vec![of_bob]].concat();
+    storage.announce_rows(&[map_key(0)], 1, rows.clone());
+    let restore = Storage::signed_restore(&[map_key(0)], first(), RestoreRows::new(rows).unwrap());
+    let shown = |account| {
+        let of = RowName::Chain(ChainId::team_log(account));
+        let found = RestoreFound::Here;
+        Fate::says_with(RestoreGetAnswer { found }, &restore.shown(|row| *row == of))
+    };
+    let nobody = AccountId::from_bytes([9; 16]);
+    for lie in [Fate::AsAlways, shown(nobody), shown(ACCOUNT)] {
+        storage.state().fate(Verb::RestoreGet, lie);
+        let asked = laptop
+            .client
+            .restore_of_team_in(SPACE, BOBS_ACCOUNT, first());
+        let Found::Here(record) = asked.await.unwrap() else {
+            panic!("it was announced");
+        };
+        let bobs = end_of(BOBS_ACCOUNT);
+        assert_eq!(record.position(&bobs.chain), Some(&bobs));
+        assert!(!record.covers(&ChainId::team_log(ACCOUNT)));
+    }
+    assert_eq!(storage.state().count(Verb::RestoreGet), 5);
+}
+
+/// The company of a guest opened its account after the restore, so the copy has no log of it. Two servers say that. When a server refuses the question, nobody
+/// has said anything about the log, and the laptop has to be able to tell the two apart.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_company_that_is_younger_than_the_copy_is_not_one_that_nobody_may_ask_about() {
+    let storage = Storage::start(3);
+    let laptop = of_a_member(&storage).await;
+    announce(&storage, &[map_key(0)], 1);
+    let asked = laptop
+        .client
+        .restore_of_team_in(SPACE, BOBS_ACCOUNT, first());
+    let Found::Here(record) = asked.await.unwrap() else {
+        panic!("it was announced");
+    };
+    assert_eq!(record.rows().count(), 0);
+    assert_eq!(storage.state().count(Verb::RestoreGet), 2);
+
+    let why = WhyForbidden::Role;
+    let no = Fate::Refused(Forbidden { why }.into());
+    storage.state().fate(Verb::RestoreGet, no);
+    let asked = laptop
+        .client
+        .restore_of_team_in(SPACE, BOBS_ACCOUNT, first());
+    let asked = asked.await;
+    assert!(
+        matches!(asked, Err(NoNotice::NotDone(NotDone::Refused(_)))),
+        "{asked:?}"
+    );
 }
 
 /// A record can have a thousand rows, and a server picks those that are about this device. When it leaves one out, the laptop would believe that this

@@ -15,10 +15,10 @@ use azlin_cluster_map::fixture::{map_key, map_key_of, root};
 use azlin_contract::native::{Status, Verb};
 use azlin_known::Why;
 use azlin_regbase::LeaderTime;
-use azlin_seams::{ChainSeq, Epoch, RestoreEpoch, SpaceId, VerifyError};
+use azlin_seams::{ChainSeq, Epoch, RestoreEpoch, SpaceId, Span, VerifyError};
 use azlin_space_log::{
     self as log, testkit::at, Before, Contradiction, Deletions, EndOfList, EntryNumber, EntryRef,
-    KeyChange, Kind, Sealed, Unknown, UpTo, WhichList,
+    KeyChange, Kind, Position, Sealed, Unknown, UpTo, WhichList,
 };
 use azlin_sync_node::HeadValue;
 use azlin_wire::{
@@ -34,7 +34,7 @@ use azul_testroom::Room;
 use common::{
     bytes_of_folder, damage,
     device::{settings, Device, Shared},
-    group::first_entry,
+    group::{earlier, first_entry, later},
     storage::{some_map, Fate, Head, Storage},
     LIMITS, OTHER_SPACE, SPACE,
 };
@@ -1557,6 +1557,71 @@ async fn a_made_up_place_of_a_list_stops_nobody_for_long() {
         device: body.author.device,
         list: WhichList::Members,
         place,
+    };
+    hears(&anna, None, refused(invented)).await;
+}
+
+/// Bob signs an entry and names the place up to which he has read the member list. Gives the entry, and how the look calls it while the place is
+/// not read.
+async fn bob_names(place: Position, storage: &Storage, bob: &Device) -> (EntryRef, HeadStep) {
+    let HeadStep::Forward { theirs } = bob.look(None).await else {
+        panic!("there is a first file");
+    };
+    let mut body = bob.body(theirs.base());
+    body.position = place;
+    let entry = bob.store_entry(&body).await.unwrap();
+    storage.state().show(SPACE, 2, value(&entry), 0);
+    let why = Unknown::NotReadYet {
+        entry: entry.point,
+        list: WhichList::Members,
+        place: place.space_chain,
+    };
+    let number = entry.number();
+    (entry, HeadStep::NotKnown(Unsure::Entry { number, why }))
+}
+
+/// Bob has read the member list up to place 41, and Anna's laptop up to 40. Whether he may write stands in what she has not read. So the laptop says
+/// what is missing, and takes his entry when it has read the list on.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_entry_waits_until_its_place_is_read() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, _) = anna_with(&storage, &shared, 1).await;
+    let bob = Device::new(&storage, &shared, BOB).await;
+    let (_, not_read) = bob_names(at(41, 0), &storage, &bob).await;
+    shared.team.change(|people| people.read_only_to(at(40, 0)));
+    hears(&anna, None, not_read).await;
+    shared.team.change(|people| people.read_only_to(at(41, 0)));
+    assert!(matches!(anna.look(None).await, HeadStep::Forward { .. }));
+}
+
+/// Eve may write in the space. She names place 9,000 of a member list that has 40. No server sees that, because the entry is sealed, and if the laptops
+/// waited for that place, nobody could work any more. A head of the list from before the laptop had the entry says nothing. A later one that ends at
+/// place 41 says that there is no place 9,000. RED when the client does not note since when it has the entry.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invented_place_stops_nobody_for_ever() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, _) = anna_with(&storage, &shared, 1).await;
+    let eve = Device::new(&storage, &shared, BOB).await;
+    let (entry, not_read) = bob_names(at(9_000, 0), &storage, &eve).await;
+    let ends = |number, signed_at| {
+        let last = at(number, 0);
+        shared.team.change(|people| {
+            people.read_only_to(last);
+            let last = last.space_chain;
+            people.ends(WhichList::Members, EndOfList { last, signed_at });
+        });
+    };
+    ends(40, earlier(Span::hours(1)));
+    hears(&anna, None, not_read.clone()).await;
+    hears(&anna, None, not_read).await;
+    ends(41, later(Span::hours(1)));
+    let author = eve.who.author();
+    let invented = log::Refusal::NoSuchPlace {
+        number: entry.number(),
+        member: author.member,
+        device: author.device,
+        list: WhichList::Members,
+        place: at(9_000, 0).space_chain,
     };
     hears(&anna, None, refused(invented)).await;
 }
