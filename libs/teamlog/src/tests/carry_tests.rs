@@ -249,6 +249,12 @@ fn an_order_ends_when_a_wait_about_its_person_is_over() {
     assert_eq!(early.verdict(&carried(&early, 1, &order)), Ok(()));
 
     kit.advance(3_600);
+    // Before anybody else has written, the order is the next entry, and it goes in as today. A carried one does not.
+    assert_eq!(kit.verdict(&order), Ok(()));
+    assert_eq!(
+        kit.verdict(&carried(&kit, 1, &order)),
+        Err(Refusal::ChangedSince { entry: place })
+    );
     a_trainee_is_invited(&mut kit);
     assert_eq!(role_of(&kit.state, CAROL), Role::Admin);
     assert_eq!(
@@ -291,6 +297,37 @@ fn after_a_day_both_sign_again() {
     kit.advance(A_DAY.as_secs());
     kit.must(7, notes());
     kit.must(7, notes());
+    assert_eq!(
+        kit.verdict(&carried(&kit, 3, &order)),
+        Err(Refusal::OrderTooOld)
+    );
+}
+
+/// A thousand entries have come in one hour. The log does not know any more what stood before them.
+#[test]
+fn after_a_thousand_entries_both_sign_again() {
+    let mut kit = universe();
+    let order = signed_by_two(&kit);
+    a_trainee_is_invited(&mut kit);
+    let first = newest_place(&kit).seq.get();
+    let in_the_state = |kit: &mut SignedKit, how_many: usize| {
+        for n in 1..=how_many as u64 {
+            let place = Place {
+                seq: ChainSeq::new(first + n),
+                hash: hash(1),
+                restores: RestoreEpoch::ZERO,
+            };
+            let stamp = kit.state.tip().last_at().expect("a time");
+            kit.state
+                .last_day
+                .note_entry(place, stamp, hash(2), BTreeSet::new());
+        }
+    };
+    // With the invitation and the entry before the order there are exactly a thousand.
+    let mut almost = kit.clone();
+    in_the_state(&mut almost, MOST_ROWS - 2);
+    assert_eq!(almost.verdict(&carried(&almost, 3, &order)), Ok(()));
+    in_the_state(&mut kit, MOST_ROWS - 1);
     assert_eq!(
         kit.verdict(&carried(&kit, 3, &order)),
         Err(Refusal::OrderTooOld)
@@ -451,6 +488,17 @@ fn nobody_else_brings_in_a_signed_order() {
         kit.verdict(&carried(&kit, 7, &with_his)),
         no_signer(Some(Role::Member))
     );
+    // Nor does an admin whose signature the order does not need: everybody can put one beside a text that he has found.
+    let suspends = Op::MemberSuspend {
+        member: member(CAROL),
+    };
+    let one_is_enough = kit.entry_by(1, &[3], suspends);
+    kit.must(7, notes());
+    assert_eq!(
+        kit.verdict(&carried(&kit, 3, &one_is_enough)),
+        no_signer(Some(Role::Admin))
+    );
+    assert_eq!(kit.verdict(&carried(&kit, 1, &one_is_enough)), Ok(()));
     // Whoever has signed does it from any of his devices.
     for by in [1, 11, 3] {
         assert_eq!(kit.verdict(&carried(&kit, by, &order)), Ok(()), "{by}");

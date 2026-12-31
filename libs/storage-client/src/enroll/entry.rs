@@ -602,6 +602,8 @@ pub enum Shown {
 
 /// What the log says about the entry `mine` that a server says it took at `said`.
 ///
+/// `mine` is the hash of the entry that this device has sent. When that one carries an order, the order has another hash.
+///
 /// `read` is what this device has read of the log. It holds only entries that stand under a signed head: an entry that
 /// a server merely answers with is not in it.
 #[must_use]

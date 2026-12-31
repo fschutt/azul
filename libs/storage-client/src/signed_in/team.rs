@@ -125,20 +125,21 @@ impl TeamLog {
             .lines
             .iter()
             .rev()
-            .find_map(|line| match &line.entry.op {
+            .find_map(|line| match line.entry.order_in_it().op {
                 Op::DeviceAdd { device, note, .. } if device == new => Some(*note),
                 _other_order => None,
             });
         let_in.flatten()
     }
 
-    /// Whether the entry with this hash was read. A device asks that about an entry of its own whose answer got lost.
+    /// Whether the entry with this hash was read, or an entry that carries the order with this hash. A device asks that about an
+    /// entry of its own whose answer got lost, and about an order that somebody else who signed it may have sent.
     #[must_use]
     pub fn has(&self, entry: &Hash48) -> bool {
         self.lines
             .iter()
             .rev()
-            .any(|line| line.entry.hash == *entry)
+            .any(|line| line.entry.hash == *entry || line.entry.order_in_it().hash == *entry)
     }
 
     /// The entries that were read, the first one first.
