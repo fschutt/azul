@@ -76,7 +76,6 @@ impl AskAgain {
     pub const fn why(why: &NoEntry) -> Option<AskAgain> {
         match why {
             // What somebody else wrote and is about something else ends no order: its device carries it ([`AdminOrder::to_send`]).
-            // A set of ways back is not carried, so it ends with every entry.
             NoEntry::Refused(Refusal::Chain(_) | Refusal::ChangedSince { .. }) => {
                 Some(AskAgain::SomebodyElse)
             }
@@ -242,6 +241,7 @@ impl NewSet {
                 ..
             } => {}
             SetCounts::AtOnce
+            | SetCounts::InTheLog { .. }
             | SetCounts::From {
                 sooner: SetSooner::SomebodyAbove,
                 ..

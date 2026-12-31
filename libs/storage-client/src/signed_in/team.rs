@@ -12,8 +12,8 @@ use azlin_regbase::{
 use azlin_seams::{AccountId, ChainSeq, DeviceId, Hash48, MemberId, RestoreEpoch, Stamp};
 use azlin_spaces::PersonSays;
 use azlin_teamlog::{
-    apply_stored, read_entry, replay, settle, EntryCodec, Heads, NotAnEntry, Op, PasskeyParty,
-    RawEntry, SentEntry, TeamState, TrustedKeys,
+    apply_stored, read_entry, replay, settle, Effects, EntryCodec, Heads, NotAnEntry, Op,
+    OrderInIt, PasskeyParty, RawEntry, RegistryDelta, SentEntry, TeamState, TrustedKeys, WaitEnd,
 };
 use azlin_wire::{
     values::Setting,
@@ -32,6 +32,35 @@ struct Line {
     time: Stamp,
     /// The times of all entries up to this one, as a signed head names them ([`list_times`]).
     times: Hash48,
+}
+
+/// What has become of a signed order, by the log as this device has read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Became {
+    /// It is not in the log.
+    NotThere,
+    /// It counts, or it has counted. A later order can have changed the same thing since.
+    Counts,
+    /// It counts from this time on, if nobody stops it before.
+    Waits { until: Stamp },
+    /// Somebody has stopped it, so it never counts.
+    Stopped,
+    /// A later order for the same thing took its place while it waited.
+    Replaced,
+    /// It waited, and at the end the rules did not allow it any more. Example: whoever was to be an admin was out by then.
+    NotAllowedAnyMore,
+}
+
+impl From<WaitEnd> for Became {
+    fn from(how: WaitEnd) -> Became {
+        match how {
+            WaitEnd::Counts => Became::Counts,
+            WaitEnd::Stopped => Became::Stopped,
+            WaitEnd::Replaced => Became::Replaced,
+            // Whoever began it alone has no say any more, so his order has none either.
+            WaitEnd::DeviceOut | WaitEnd::NotAllowedAnyMore => Became::NotAllowedAnyMore,
+        }
+    }
 }
 
 /// The log of one team from its first entry on.
@@ -192,6 +221,56 @@ impl TeamLog {
         let mut lines = self.lines.iter().rev().map(|line| &line.entry);
         let found = lines.find(|entry| entry.hash == *order || entry.order_in_it().hash == *order);
         found.map(|entry| entry.hash)
+    }
+
+    /// What has become of the order with this hash, at `now`. An order that stands in the log does not count yet when it waits, and never when somebody
+    /// has stopped it. So a program asks this before it says "done".
+    ///
+    /// Example: Anna and Bob have signed that Carol becomes an admin, and Bob's laptop has sent it. It waits for a day, and in the evening Dora stops
+    /// it. The next morning Anna's program reads the text once more, and it says "stopped" and not "Carol is an admin".
+    ///
+    /// Every entry is read anew for that, as in [`TeamLog::at`], because the team as it is now does not say how a wait has ended.
+    ///
+    /// # Errors
+    ///
+    /// An entry does not count that has counted when it was read. That is a fault of this program.
+    pub fn became(&self, order: &Hash48, now: Stamp) -> Result<Became, BadList> {
+        let Some(entry) = self.entry_with(order) else {
+            return Ok(Became::NotThere);
+        };
+        let mut state = TeamState::empty(self.account());
+        let mut asked = None;
+        for line in &self.lines {
+            self.history.raise(&mut state, line.entry.epoch);
+            let effects = apply_stored(&mut state, &line.entry, line.time);
+            let effects = effects.map_err(|why| BadList::Entry {
+                at: line.entry.seq,
+                why: why.into(),
+            })?;
+            if line.entry.hash == entry {
+                asked = Some(line.entry.seq);
+            }
+            if let Some(how) = asked.and_then(|asked| end_of_the_wait(asked, &effects)) {
+                return Ok(how.into());
+            }
+        }
+        let effects = settle(&mut state, self.known_until(now));
+        if let Some(how) = asked.and_then(|asked| end_of_the_wait(asked, &effects)) {
+            return Ok(how.into());
+        }
+        let waits = state.waiting().find(|waiting| waiting.place.hash == entry);
+        Ok(waits.map_or(Became::Counts, |waiting| Became::Waits {
+            until: waiting.counts_from,
+        }))
+    }
+
+    /// What the entry at this place orders, and who has signed that first. `None`: this device has not read so far.
+    ///
+    /// Example: an order that Bob has to sign too is no longer good since entry 21 ([`Refusal::ChangedSince`](azlin_teamlog::Refusal)). His program
+    /// says what that entry is: "Anna has suspended Carol".
+    #[must_use]
+    pub fn order_at(&self, at: ChainSeq) -> Option<OrderInIt<'_>> {
+        self.line(at).map(|line| line.entry.order_in_it())
     }
 
     /// The entries that were read, the first one first.
@@ -401,6 +480,14 @@ impl TeamLog {
             state: TeamState::empty(self.account()),
         }
     }
+}
+
+/// How the wait of the order at this place has ended with these effects. `None`: it has not.
+fn end_of_the_wait(asked: ChainSeq, effects: &Effects) -> Option<WaitEnd> {
+    effects.registry.iter().find_map(|delta| match delta {
+        RegistryDelta::WaitingOver { seq, how } if *seq == asked => Some(*how),
+        _of_something_else => None,
+    })
 }
 
 /// [`TeamLog::check_end`], for both lists. `last` is the last entry that was read, and `history` what the list was read by.
@@ -616,3 +703,7 @@ fn raw(sent: &TeamEntry) -> Result<RawEntry, NotAnEntry> {
         },
     })
 }
+
+#[cfg(test)]
+#[path = "team_test.rs"]
+mod tests;

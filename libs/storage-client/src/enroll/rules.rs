@@ -234,9 +234,12 @@ impl AdminOrder {
             entry: entry.clone(),
             note: sent.note.clone(),
         };
-        // Whoever signs is shown the order, and not that somebody carries one.
-        if matches!(read.text.op, Op::OrderCarry { .. }) {
-            return Err(NotOrdered::NotAnOrder);
+        match &read.text.op {
+            // Whoever signs is shown the order, and not that somebody carries one.
+            Op::OrderCarry { .. }
+            // The device of the person sends her ways back, with her key sealed to them ([`NewSet`](super::NewSet)).
+            | Op::RecoverySet { .. } => return Err(NotOrdered::NotAnOrder),
+            _signed_by_several => {}
         }
         read.note_fits()?;
         read.needs(inside)?;
@@ -276,6 +279,12 @@ impl AdminOrder {
     #[must_use]
     pub fn asked_by(&self, inside: &Inside<'_>) -> Option<MemberId> {
         self.signed_first(&inside.log)
+    }
+
+    /// The people whose signatures it has, the first one too. A signature can be there and not count: `needs` says how many do.
+    #[must_use]
+    pub fn signed_by(&self, inside: &Inside<'_>) -> BTreeSet<MemberId> {
+        self.signers(&inside.log)
     }
 
     /// Whether this device has signed it first.
@@ -377,24 +386,8 @@ impl AdminOrder {
         if self.entry.entry != other.entry.entry {
             return Err(NotOrdered::OtherOrder);
         }
-        let mut cosigners = self.entry.cosigners.as_slice().to_vec();
-        for cosigner in other.entry.cosigners.as_slice() {
-            if cosigners.iter().all(|there| there.by != cosigner.by) {
-                cosigners.push(cosigner.clone());
-            }
-        }
-        let mut passkeys = self.entry.passkeys.as_slice().to_vec();
-        for answer in other.entry.passkeys.as_slice() {
-            if passkeys.iter().all(|there| there.passkey != answer.passkey) {
-                passkeys.push(answer.clone());
-            }
-        }
         let both = AdminOrder {
-            entry: TeamEntry {
-                cosigners: List::new(cosigners).ok_or(TooLong)?,
-                passkeys: List::new(passkeys).ok_or(TooLong)?,
-                ..self.entry.clone()
-            },
+            entry: with_all_signatures(&self.entry, &other.entry)?,
             ..self.clone()
         };
         both.needs(inside)?;
@@ -496,12 +489,8 @@ impl AdminOrder {
 
     /// The people whose signatures it has.
     fn signers(&self, log: &TeamState) -> BTreeSet<MemberId> {
-        let cosigners = self.entry.cosigners.as_slice().iter();
-        let beside = cosigners.filter_map(|cosigner| match cosigner.by {
-            CosignedBy::Device { device } => log.device(&device).map(|device| device.member),
-            CosignedBy::Recovery { member, .. } => Some(member),
-        });
-        self.signed_first(log).into_iter().chain(beside).collect()
+        let first = self.signed_first(log).into_iter();
+        first.chain(signed_beside_by(&self.entry, log)).collect()
     }
 
     /// When it counts, by the log as it stands with it.
@@ -546,6 +535,42 @@ const fn sooner(person: Person) -> Sooner {
         | Person::PersonAndWaitOfThePolicy
         | Person::ByTheOrder => Sooner::No,
     }
+}
+
+/// The entry with the signatures and passkeys of another copy as well. Both copies have the same signed bytes.
+pub(super) fn with_all_signatures(
+    one: &TeamEntry,
+    other: &TeamEntry,
+) -> Result<TeamEntry, TooLong> {
+    let mut cosigners = one.cosigners.as_slice().to_vec();
+    for cosigner in other.cosigners.as_slice() {
+        if cosigners.iter().all(|there| there.by != cosigner.by) {
+            cosigners.push(cosigner.clone());
+        }
+    }
+    let mut passkeys = one.passkeys.as_slice().to_vec();
+    for answer in other.passkeys.as_slice() {
+        if passkeys.iter().all(|there| there.passkey != answer.passkey) {
+            passkeys.push(answer.clone());
+        }
+    }
+    Ok(TeamEntry {
+        cosigners: List::new(cosigners).ok_or(TooLong)?,
+        passkeys: List::new(passkeys).ok_or(TooLong)?,
+        ..one.clone()
+    })
+}
+
+/// The people who have signed beside the first one.
+pub(super) fn signed_beside_by<'a>(
+    entry: &'a TeamEntry,
+    log: &'a TeamState,
+) -> impl Iterator<Item = MemberId> + 'a {
+    let cosigners = entry.cosigners.as_slice().iter();
+    cosigners.filter_map(move |cosigner| match cosigner.by {
+        CosignedBy::Device { device } => log.device(&device).map(|device| device.member),
+        CosignedBy::Recovery { member, .. } => Some(member),
+    })
 }
 
 /// What the signed bytes of an entry say.

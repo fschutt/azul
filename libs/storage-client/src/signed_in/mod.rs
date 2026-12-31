@@ -49,5 +49,5 @@ pub use read::{
 };
 pub use share::{shared, RightChange, RightStands, SharedAs, SharedWith};
 pub use space::{MemberList, Who};
-pub use team::TeamLog;
+pub use team::{Became, TeamLog};
 pub use with_passkey::{Confirmed, RightToConfirm};
