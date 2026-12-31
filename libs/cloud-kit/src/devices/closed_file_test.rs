@@ -1,9 +1,8 @@
 //! The file into which a computer puts what exists only there. Everything lies in a folder of the test.
 
-use std::path::PathBuf;
-
 use azlin_keys::strong::KeyBundle;
 use azlin_seams::OsEntropy;
+use azul_storage::testing::TempDir;
 
 use super::*;
 
@@ -15,13 +14,6 @@ const OF: Of = Of {
 /// The keys of a person.
 fn person() -> StrongKeys {
     StrongKeys::from_bundle(&KeyBundle::generate(&mut OsEntropy).unwrap()).unwrap()
-}
-
-fn folder(test: &str) -> PathBuf {
-    let name = format!("azlin-closed-file-{test}-{}", std::process::id());
-    let folder = std::env::temp_dir().join(name);
-    std::fs::create_dir_all(&folder).unwrap();
-    folder
 }
 
 fn named(key: &str) -> Named {
@@ -54,8 +46,8 @@ fn all(sealed: &mut Sealed) -> Vec<(String, Vec<u8>)> {
 /// Anna opens the file with her key, and with the one that she had before. RED when a file comes back changed, and when somebody else opens it.
 #[test]
 fn only_the_person_reads_what_is_in_it() {
-    let folder = folder("reads");
-    let path = folder.join("closed");
+    let folder = TempDir::new("closed-file-reads");
+    let path = folder.path().join("closed");
     let (anna, newer, bob) = (person(), person(), person());
     // Longer than a piece, so it lies in two of them.
     let long: Vec<u8> = (0..PIECE + 7)
@@ -98,15 +90,14 @@ fn only_the_person_reads_what_is_in_it() {
         assert_eq!(sealed.next().unwrap(), Next::NotOpened);
     }
     assert_eq!(sealed.next().unwrap(), Next::End);
-    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 /// The battery is empty while the second file is sealed: at any byte. RED when the first file is lost, when half of the second one counts as a file,
 /// and when the laptop cannot go on.
 #[test]
 fn after_a_power_cut_it_goes_on_behind_the_last_whole_file() {
-    let folder = folder("power");
-    let path = folder.join("closed");
+    let folder = TempDir::new("closed-file-power");
+    let path = folder.path().join("closed");
     let bundle = KeyBundle::generate(&mut OsEntropy).unwrap();
     let anna = StrongKeys::from_bundle(&bundle).unwrap();
     let mut closed = opens(&path, &anna);
@@ -136,5 +127,4 @@ fn after_a_power_cut_it_goes_on_behind_the_last_whole_file() {
             assert_eq!(all(&mut sealed), [a.clone(), b.clone()], "cut at {cut}");
         }
     }
-    std::fs::remove_dir_all(&folder).unwrap();
 }

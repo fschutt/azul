@@ -62,7 +62,7 @@ impl Laptop {
         bed.file("letters/sent.txt", "sent");
         bed.syncs(&["letters/sent.txt"]);
         bed.file("letters/draft.txt", "only here");
-        let state = StateDir::open(&bed.all.join("state")).unwrap();
+        let state = StateDir::open(&bed.all.path().join("state")).unwrap();
         let folder = AccountFolder::of(&state.allowing_plain_secrets(Allow::PlainSecrets));
         let own = OwnDevice::draw(&mut OsEntropy).unwrap();
         folder.is_in(address(), (&own, ANNA), Vec::new()).unwrap();
@@ -184,7 +184,6 @@ fn a_lost_laptop_keeps_what_was_never_stored() {
     assert_eq!(closed.len(), 1);
     assert_eq!((closed[0].member, closed[0].files), (ANNA, ONE_ONLY_HERE));
     assert_eq!(laptop.sealed(), the_draft());
-    laptop.bed.ends();
 }
 
 /// The battery is empty between any two steps, or in the middle of one. RED when the laptop does not go on, and when the draft is lost or a file stays.
@@ -214,7 +213,6 @@ fn it_goes_on_where_the_power_went_off() {
         // In the last one the files would have been gone before.
         let has_gone = step != Step::Done;
         assert_eq!(!laptop.bed.there("letters/sent.txt"), has_gone, "{step:?}");
-        laptop.bed.ends();
     }
 }
 
@@ -230,7 +228,6 @@ fn the_keys_of_the_next_device_stay() {
     erasing_at(&laptop.folder, NOW + 1).unwrap();
     let kept = laptop.folder.own_device(&address()).unwrap();
     assert_eq!(kept.id(), next.id());
-    laptop.bed.ends();
 }
 
 /// Anna is locked out while somebody looks at what has happened, and tomorrow she is let in again. RED when anything of hers is gone then. The same
@@ -251,7 +248,6 @@ fn whoever_can_come_back_loses_nothing() {
         assert!(laptop.bed.there("letters/draft.txt"), "{what:?}");
         assert!(laptop.bed.there("letters/sent.txt"), "{what:?}");
     }
-    laptop.bed.ends();
 }
 
 /// Nobody has said yes to the order with a finger, so somebody can still stop it. RED when the laptop goes by the time in the order, which a hacked
@@ -287,7 +283,6 @@ fn an_order_without_a_finger_waits_a_day_of_the_own_clock() {
     let begun = laptop.hears(&in_a_day(42), back + 24 * AN_HOUR);
     assert!(matches!(begun, TakenOutNow::Shows { .. }), "{begun:?}");
     assert!(!laptop.has_its_keys());
-    laptop.bed.ends();
 }
 
 /// Two folders with the same name have a name each in the closed file.

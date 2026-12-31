@@ -6,6 +6,7 @@ use azlin_client::first::AccountNumber;
 use azlin_keys::strong::{KeyBundle, StrongKeys};
 use azlin_seams::{DeviceId, OsEntropy};
 use azul_crypto::hash::blake3_256;
+use azul_storage::testing::TempDir;
 
 use super::*;
 use crate::{
@@ -20,18 +21,17 @@ const OF: Of = Of {
 
 /// A synced folder, and what its sync keeps.
 pub(in crate::devices) struct Bed {
-    pub(in crate::devices) all: PathBuf,
+    pub(in crate::devices) all: TempDir,
     pub(in crate::devices) root: PathBuf,
     pub(in crate::devices) state: PathBuf,
 }
 
 impl Bed {
     pub(in crate::devices) fn new(test: &str) -> Bed {
-        let name = format!("azlin-sweep-{test}-{}", std::process::id());
-        let all = std::env::temp_dir().join(name);
+        let all = TempDir::new(&format!("sweep-{test}"));
         let bed = Bed {
-            root: all.join("Drive"),
-            state: all.join("sync"),
+            root: all.path().join("Drive"),
+            state: all.path().join("sync"),
             all,
         };
         std::fs::create_dir_all(&bed.root).unwrap();
@@ -76,7 +76,7 @@ impl Bed {
     }
 
     fn opens(&self) -> Folder {
-        let kept = self.all.join("base-0.json");
+        let kept = self.all.path().join("base-0.json");
         opens((self.root.as_path(), "Drive"), Some(&self.state), &kept).unwrap()
     }
 
@@ -88,12 +88,8 @@ impl Bed {
     }
 
     fn closed(&self, anna: &StrongKeys) -> ClosedFile {
-        let path = self.all.join("closed");
+        let path = self.all.path().join("closed");
         ClosedFile::open(&path, anna.public().unwrap().kem, OF).unwrap()
-    }
-
-    pub(in crate::devices) fn ends(self) {
-        std::fs::remove_dir_all(&self.all).unwrap();
     }
 }
 
@@ -103,7 +99,7 @@ fn person() -> StrongKeys {
 
 /// Where the files in the closed file were.
 fn names(bed: &Bed, anna: StrongKeys) -> Vec<String> {
-    let mut sealed = Sealed::open(&bed.all.join("closed"), OF, vec![anna]).unwrap();
+    let mut sealed = Sealed::open(&bed.all.path().join("closed"), OF, vec![anna]).unwrap();
     let mut names = Vec::new();
     loop {
         match sealed.next().unwrap() {
@@ -129,7 +125,7 @@ fn what_the_storage_has_goes_and_the_rest_is_sealed_first() {
     bed.file("letters/draft.txt", "only here");
     bed.file("copy of sent.txt", "sent");
     bed.file(".DS_Store", "windows of the Finder");
-    std::fs::write(bed.all.join("neighbour.txt"), "of somebody else").unwrap();
+    std::fs::write(bed.all.path().join("neighbour.txt"), "of somebody else").unwrap();
     let anna = person();
 
     let sweep = bed.sweep();
@@ -149,7 +145,7 @@ fn what_the_storage_has_goes_and_the_rest_is_sealed_first() {
     bed.file("saved since.txt", "an editor was still open");
     assert_eq!(sweep.goes(Pass::Deletes, Some(&mut closed)), 0);
     assert_eq!(std::fs::read_dir(&bed.root).unwrap().count(), 0);
-    assert!(bed.all.join("neighbour.txt").exists());
+    assert!(bed.all.path().join("neighbour.txt").exists());
     drop(closed);
     let sealed = [
         "Drive/.DS_Store",
@@ -158,7 +154,6 @@ fn what_the_storage_has_goes_and_the_rest_is_sealed_first() {
         "Drive/saved since.txt",
     ];
     assert_eq!(names(&bed, anna), sealed);
-    bed.ends();
 }
 
 /// A computer that never had the key of its person cannot seal. RED when it deletes what exists only there.
@@ -173,7 +168,6 @@ fn without_a_key_only_what_the_storage_has_goes() {
     assert_eq!(sweep.goes(Pass::Deletes, None), 1);
     assert!(!bed.there("sent.txt"));
     assert!(bed.there("draft.txt"));
-    bed.ends();
 }
 
 /// A link can lead to every place of the computer. RED when a file goes to which it leads.
@@ -181,7 +175,7 @@ fn without_a_key_only_what_the_storage_has_goes() {
 #[test]
 fn nobody_goes_through_a_link() {
     let bed = Bed::new("link");
-    let others = bed.all.join("others");
+    let others = bed.all.path().join("others");
     std::fs::create_dir_all(&others).unwrap();
     std::fs::write(others.join("theirs.txt"), "theirs").unwrap();
     bed.syncs(&[]);
@@ -194,7 +188,6 @@ fn nobody_goes_through_a_link() {
     assert_eq!(closed.files(), 0);
     assert!(others.join("theirs.txt").exists());
     assert!(bed.there("folder") && bed.there("file"));
-    bed.ends();
 }
 
 /// Anna shows the same folder again on the laptop that she got back. RED when the sync still knows the old files there: it would take each one that is
@@ -222,5 +215,4 @@ fn the_sync_forgets_the_folder_before_the_first_file_goes() {
     assert!(bed.there("sent.txt") && bed.there("later.txt"));
     drop(sweep);
     assert!(matches!(bed.opens(), Folder::IsShownAgain));
-    bed.ends();
 }

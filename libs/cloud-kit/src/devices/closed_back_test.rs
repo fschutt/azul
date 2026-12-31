@@ -1,10 +1,9 @@
 //! What a computer has sealed comes back. The closed file and the folder are the test's own, and no server is asked.
 
-use std::path::PathBuf;
-
 use azlin_client::first::AccountNumber;
 use azlin_keys::strong::KeyBundle;
 use azlin_seams::{DeviceId, OsEntropy};
+use azul_storage::testing::TempDir;
 
 use super::*;
 use crate::devices::closed_file::{ClosedFile, Counts, Of};
@@ -15,15 +14,14 @@ const OF: Of = Of {
 };
 
 struct Bed {
-    all: PathBuf,
+    all: TempDir,
     anna: KeyBundle,
 }
 
 impl Bed {
     fn new(test: &str) -> Bed {
-        let name = format!("azlin-closed-back-{test}-{}", std::process::id());
-        let all = std::env::temp_dir().join(name);
-        std::fs::create_dir_all(all.join("back")).unwrap();
+        let all = TempDir::new(&format!("closed-back-{test}"));
+        std::fs::create_dir(all.path().join("back")).unwrap();
         Bed {
             all,
             anna: KeyBundle::generate(&mut OsEntropy).unwrap(),
@@ -36,7 +34,7 @@ impl Bed {
 
     fn seals(&self, place: &str, key: &str, content: &str) {
         let to = self.keys().public().unwrap().kem;
-        let mut closed = ClosedFile::open(&self.all.join("closed"), to, OF).unwrap();
+        let mut closed = ClosedFile::open(&self.all.path().join("closed"), to, OF).unwrap();
         let name = Named {
             place: place.to_string(),
             key: key.to_string(),
@@ -46,18 +44,18 @@ impl Bed {
     }
 
     fn brings_back(&self, keys: StrongKeys) -> BroughtBack {
-        let mut sealed = Sealed::open(&self.all.join("closed"), OF, vec![keys]).unwrap();
-        let into = Root::open(&self.all.join("back")).unwrap();
+        let mut sealed = Sealed::open(&self.all.path().join("closed"), OF, vec![keys]).unwrap();
+        let into = Root::open(&self.all.path().join("back")).unwrap();
         gives_back(&mut sealed, &into, &|_| Ok(())).unwrap()
     }
 
     fn reads(&self, key: &str) -> Option<String> {
-        std::fs::read_to_string(self.all.join("back").join(key)).ok()
+        std::fs::read_to_string(self.all.path().join("back").join(key)).ok()
     }
 
     /// Every file in the folder.
     fn files(&self) -> Vec<String> {
-        let back = self.all.join("back");
+        let back = self.all.path().join("back");
         let (mut open, mut files) = (vec![back.clone()], Vec::new());
         while let Some(dir) = open.pop() {
             for entry in std::fs::read_dir(dir).unwrap() {
@@ -81,8 +79,12 @@ fn a_draft_comes_back_beside_the_new_one() {
     let bed = Bed::new("beside");
     bed.seals("Drive", "letters/draft.txt", "the old one");
     bed.seals("Drive", "letters/empty", "");
-    std::fs::create_dir_all(bed.all.join("back/Drive/letters")).unwrap();
-    std::fs::write(bed.all.join("back/Drive/letters/draft.txt"), "a new one").unwrap();
+    std::fs::create_dir_all(bed.all.path().join("back/Drive/letters")).unwrap();
+    std::fs::write(
+        bed.all.path().join("back/Drive/letters/draft.txt"),
+        "a new one",
+    )
+    .unwrap();
     for _ in 0..2 {
         let back = bed.brings_back(bed.keys());
         assert_eq!(
@@ -98,7 +100,6 @@ fn a_draft_comes_back_beside_the_new_one() {
         assert_eq!(old.as_deref(), Some("the old one"));
         assert_eq!(bed.files().len(), 3);
     }
-    std::fs::remove_dir_all(&bed.all).unwrap();
 }
 
 /// Whoever had the laptop has made a closed file of his own. RED when one of his files lands outside the folder, or where git or the sync obeys it.
@@ -124,9 +125,8 @@ fn a_name_that_a_stranger_chose_leads_nowhere() {
     let hook = bed.reads("Drive/work/_.git/hooks/post-checkout");
     assert_eq!(hook.as_deref(), Some("3"));
     assert_eq!(bed.reads("_.azlin/sync/root-id").as_deref(), Some("4"));
-    let beside = std::fs::read_dir(&bed.all).unwrap();
+    let beside = std::fs::read_dir(bed.all.path()).unwrap();
     assert_eq!(beside.count(), 2, "only the closed file and the folder");
-    std::fs::remove_dir_all(&bed.all).unwrap();
 }
 
 /// Bob used the laptop before. RED when his key counts as Anna's, and when the closed file is taken for empty: then it would be deleted.
@@ -144,7 +144,6 @@ fn what_does_not_open_is_not_yet_back() {
         }
     );
     assert_eq!(bed.files(), Vec::<String>::new());
-    std::fs::remove_dir_all(&bed.all).unwrap();
 }
 
 #[test]
