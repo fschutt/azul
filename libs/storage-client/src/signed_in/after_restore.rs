@@ -124,6 +124,31 @@ impl History {
         Ok(())
     }
 
+    /// Whether a list that ends here goes at least as far as the newest restore has left it.
+    ///
+    /// Example: entry 5 has taken Mallory out, and the operator has signed that the list ends with entry 6 in the copy. Somebody
+    /// has broken into the servers, shows the entries 1 to 4 and signs a head that ends there and names the restore. Entry 10,
+    /// which Anna's phone has seen, is lost by the record, so it says nothing about entry 5. The cut does, and to a new phone
+    /// as well.
+    ///
+    /// # Errors
+    ///
+    /// [`BadList::EndsBefore`]. A server that is behind says the same, so another one is asked first.
+    pub(super) fn reaches_the_cut(&self, end: &Place) -> Result<(), BadList> {
+        // No later restore ends below an earlier one that its copy knows (`Restores::add`), so the newest cut is enough.
+        match self.cuts.last().and_then(|cut| cut.last) {
+            Some(cut) if end.seq < cut.seq => Err(BadList::EndsBefore {
+                known: Place {
+                    seq: cut.seq,
+                    hash: cut.hash,
+                    restores: self.newest(),
+                },
+                shown: Some(end.seq),
+            }),
+            Some(_) | None => Ok(()),
+        }
+    }
+
     /// Whether a signed head is of the history by which this device reads the list. It is asked before the entries that came
     /// with the head: those behind a restore that this device does not know would look forged.
     ///

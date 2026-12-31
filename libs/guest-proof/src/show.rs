@@ -16,7 +16,6 @@ use azlin_wire::values::{List, Setting, TeamStateRow, TreePlace, TreeRows};
 use azlin_wire::verbs::{Cosigner, MemberProof, Neighbours, ProvenRow, TeamEntry, WhoIs};
 
 use crate::entries::read as read_entry;
-use crate::order::signs_beside;
 use crate::refuse::NoProof;
 
 /// How many entries are read backwards to find one that is known to be there.
@@ -415,7 +414,7 @@ impl<E> Answer<'_, E> {
             Signer::Recovery { member, .. } => Some(member),
             Signer::DelegateKey(_) | Signer::PaymentsKey => None,
         };
-        let first = signs_beside(&signer).ok_or_else(not_there)?;
+        let first = order.signed_first().ok_or_else(not_there)?;
         let all = sent.cosigners.as_slice();
         let given = all.iter().find(|cosigner| cosigner.by == first);
         let mut needed = vec![given.ok_or_else(not_there)?.clone()];

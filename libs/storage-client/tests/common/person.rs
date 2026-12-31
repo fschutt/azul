@@ -46,6 +46,7 @@ impl Entropy for Random {
 
 #[derive(Clone)]
 pub struct Person {
+    account: AccountId,
     key: Arc<DocumentKey>,
     credential: Arc<CredentialBytes>,
     /// What a node gives out for a renewal.
@@ -67,11 +68,12 @@ impl fmt::Debug for Person {
 }
 
 impl Person {
-    /// Somebody whose device has got its credential from this group.
-    pub fn new(group: &Group) -> Person {
+    /// Somebody of this account whose device has got its credential from this group.
+    pub fn new(group: &Group, account: AccountId) -> Person {
         let key = DocumentKey::generate(&mut Random).unwrap();
-        let credential = || group.credential(key.public().id());
+        let credential = || group.credential_of(account, key.public().id());
         Person {
+            account,
             credential: Arc::new(CredentialBytes::new(credential()).unwrap()),
             next_credential: Arc::new(Mutex::new(credential())),
             key: Arc::new(key),
@@ -80,6 +82,10 @@ impl Person {
             refuses: Arc::new(AtomicBool::new(false)),
             renewals: Arc::new(AtomicU32::new(0)),
         }
+    }
+
+    pub const fn account(&self) -> AccountId {
+        self.account
     }
 
     /// From now on this person takes so long until the keychain is open.
@@ -124,7 +130,7 @@ impl Person {
         let named = self.key.public().id();
         let shown = hello.credential.as_bytes();
         let is_ours = shown == self.credential.as_bytes() || shown == self.next_credential();
-        is_ours && verify_hello_proof(&from, &ACCOUNT, exporter, &named, None, &proof).is_ok()
+        is_ours && verify_hello_proof(&from, &self.account, exporter, &named, None, &proof).is_ok()
     }
 
     /// From now on the nodes have answered so many renewals of this device.
@@ -135,7 +141,7 @@ impl Person {
     /// The proof that this device has its key, for a `hello` on the connection with this exporter.
     fn proves(&self, exporter: &Exporter) -> Result<HelloProof, NoCredential> {
         let from = HelloFrom::Device(DEVICE);
-        let proof = sign_hello_proof(&from, &ACCOUNT, exporter, &self.key, &mut Random);
+        let proof = sign_hello_proof(&from, &self.account, exporter, &self.key, &mut Random);
         proof.map_err(|_| NoCredential)
     }
 
@@ -156,7 +162,7 @@ impl Person {
             public: self.key.public(),
             hardware: None,
         };
-        let checked = verify_key_proof(&request.from.says(), &ACCOUNT, exporter, &keys, proof);
+        let checked = verify_key_proof(&request.from.says(), &self.account, exporter, &keys, proof);
         let is_ours = *device == DEVICE && checked.is_ok();
         let said = if is_ours {
             Answered::Done(SessionRefreshAnswer {})
@@ -228,10 +234,10 @@ impl Renewal for Renews {
             last: None,
             attempt,
         };
-        let key = &self.person.key;
-        let proof = sign_key_proof(&asks, &ACCOUNT, exporter, key, &mut Random);
+        let (key, account) = (&self.person.key, self.person.account);
+        let proof = sign_key_proof(&asks, &account, exporter, key, &mut Random);
         Ok(RefreshRequest {
-            account: ACCOUNT,
+            account,
             from: RefreshFrom::Device {
                 device: DEVICE,
                 proof: proof.map_err(|_| NoCredential)?,

@@ -21,7 +21,7 @@ use bytes::Bytes;
 use super::super::answer::Ended;
 use super::super::session::Guest;
 use super::super::test_bed::*;
-use super::objects::{Reads, WritesObjects};
+use super::objects::{CameFrom, Reads, Shows, WritesObjects};
 use super::*;
 
 /// Who somebody is in his account.
@@ -105,6 +105,38 @@ fn a_link_opens_the_object_in_the_header_and_no_other() {
     assert!(reaches(&about, &one));
     assert!(!reaches(&about, &two));
     assert!(!reaches(&About::Space(HERS), &one));
+}
+
+/// RED when somebody who only reads a space gets the papers that a customer has sent to it, before anybody has looked at them.
+#[test]
+fn what_lies_in_a_request_is_shown_to_whoever_changes_the_space() {
+    let shows: [(fn(CameFrom) -> bool, bool); 3] = [
+        (<may::Read as Shows>::shows, false),
+        (<may::Open as Shows>::shows, false),
+        (<may::Change as Shows>::shows, true),
+    ];
+    for (shows, a_request) in shows {
+        assert!(shows(CameFrom::TheSpace));
+        assert_eq!(shows(CameFrom::ARequest), a_request);
+    }
+}
+
+/// A question with the right to change the space can be about one file. RED when it gets another one with it.
+#[test]
+fn whoever_asks_for_one_file_gets_no_other() {
+    let request = RequestId::from_bytes([1; 16]);
+    let file = |drop| ObjectName::Drop {
+        request,
+        drop: DropId::from_bytes([drop; 16]),
+    };
+    let about = About::Object(HERS, file(1));
+    for reaches in [
+        <may::Change as Reads>::reaches,
+        <may::Change as WritesObjects>::may_put,
+    ] {
+        assert!(reaches(&about, &file(1)));
+        assert!(!reaches(&about, &file(2)));
+    }
 }
 
 /// The owner of an account can take Bob out of a space in which he is not himself. For that he reads its member list and its
