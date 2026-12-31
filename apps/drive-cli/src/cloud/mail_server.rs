@@ -45,9 +45,9 @@ pub(super) fn mail_server(device: &ThisDevice, args: &Args) -> Result<Output> {
             device.tells_mail_address(&MailChange::At(address.clone()))?;
             Ok((json!({"ok": true, "address": address}), found_at(&address)))
         }
-        ([], None, true, None) => nowhere(device, &MailChange::None, args.on("--yes")),
+        ([], None, true, None) => nowhere(device, None, args.on("--yes")),
         ([], None, true, Some(address)) if args.value("--host").is_none() => {
-            nowhere(device, &MailChange::Not(address.domain), args.on("--yes"))
+            nowhere(device, Some(address.domain), args.on("--yes"))
         }
         ([digits], None, true, None) => ends(device, digits, args.on("--yes")),
         ([file], Some(out), false, address) => lets_in(device, file, &out, address.as_ref()),
@@ -74,14 +74,26 @@ fn found_at(address: &MailAddress) -> String {
     )
 }
 
-/// Says that the team has no mail server any more, or none for one of its domains.
-fn nowhere(device: &ThisDevice, change: &MailChange, is_sure: bool) -> Result<Output> {
+/// Says that the team has no mail server any more, or none for the addresses of `domain`.
+fn nowhere(device: &ThisDevice, domain: Option<String>, is_sure: bool) -> Result<Output> {
+    let gone = not_found(domain.as_deref());
     if !is_sure {
-        bail!("with this no AzMail finds the mail server any more. Nothing was done; with --yes it is");
+        bail!("with this {gone}. Nothing was done; with --yes it is");
     }
-    let is = device.tells_mail_address(change)?;
-    let text = String::from("no AzMail finds the mail server any more. Whoever sends through it goes on.\n");
+    let is = device.tells_mail_address(&domain.map_or(MailChange::None, MailChange::Not))?;
+    let text = format!("{gone}. Whoever sends through it goes on.\n{}", found(&is));
     Ok((json!({"ok": true, "addresses": of_all(&is)}), text))
+}
+
+fn not_found(domain: Option<&str>) -> String {
+    let of = domain.map(|domain| format!(" of {domain}")).unwrap_or_default();
+    format!("no AzMail finds a mail server{of} any more")
+}
+
+/// One line for each mail server that the log names.
+fn found(is: &AddressIs) -> String {
+    let lines = of_all(is).iter().map(|MailAddress { domain, send, read: _ }| format!("AzMail finds the server of {domain} at {}\n", send.host));
+    lines.collect()
 }
 
 /// The mail servers that the log names.
@@ -121,9 +133,7 @@ fn list(servers: &[MailServerStands], address: &AddressIs) -> Output {
     let rows: Vec<serde_json::Value> = rows.collect();
     let mut text = if servers.is_empty() { String::from("no mail server may put mails into the drive\n") } else { servers.iter().map(line).collect() };
     let addresses = of_all(address);
-    for MailAddress { domain, send, read: _ } in addresses {
-        text.push_str(&format!("AzMail finds the server of {domain} at {}\n", send.host));
-    }
+    text.push_str(&found(address));
     if let AddressIs::NotReadable(why) = address {
         text.push_str(&format!("the address of the mail server in the log cannot be used: {why}\n"));
     }

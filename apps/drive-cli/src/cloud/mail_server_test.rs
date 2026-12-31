@@ -90,6 +90,16 @@ fn the_list_says_what_is_left_of_a_server() {
     assert!(text.starts_with("no mail server") && value["addresses"] == json!([]));
 }
 
+/// "No mail server any more" would be wrong while another domain still has one.
+#[test]
+fn the_server_of_one_domain_goes_and_the_answer_names_it() {
+    assert!(not_found(Some("example.org")).contains("a mail server of example.org any more"));
+    assert!(not_found(None).contains("a mail server any more"));
+    let left = AddressIs::At(vec![MailAddress::of("example.de", None).unwrap()]);
+    assert_eq!(found(&left), "AzMail finds the server of example.de at mail.example.de\n");
+    assert_eq!(found(&AddressIs::Nowhere), "");
+}
+
 /// A host alone would be written for no domain, and AzMail would not know whose it is.
 #[test]
 fn the_address_is_read_before_anything_is_done() {
