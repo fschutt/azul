@@ -813,7 +813,9 @@ impl Step {
             Step::RolledBack(why) => format!("went back to the program of before: {}", why.text()),
             Step::TakenBack => "went back to the program of before, with the others".to_string(),
             Step::Failed(why) => format!("not changed: {why}"),
-            Step::Broken(why) => format!("DOWN: the program of before does not run either: {}", why.text()),
+            // the script names a service or a site that fails, and else that a file is not in its place: the sites may answer then
+            Step::Broken(Why::Other(why)) => format!("LOOK AT IT, its programs may be of two releases: {why}"),
+            Step::Broken(why @ (Why::Service(_) | Why::Site(_))) => format!("DOWN: the program of before does not run either: {}", why.text()),
             Step::Unknown(why) => format!("LOOK AT IT, it did not say what it runs: {why}"),
             Step::NoProgram => "not changed: the release has no program for it".to_string(),
             Step::Skipped => "not updated".to_string(),

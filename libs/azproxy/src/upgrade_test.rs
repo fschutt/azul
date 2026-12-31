@@ -552,7 +552,8 @@ fn a_way_back_that_stops_halfway_through_a_file_is_not_called_done() {
     server.answers("azproxy 0.3.0", "200");
     server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0"), server.send(Part::Runner, "0.3.0")]).unwrap();
     write(&server.at("path/mv"), "#!/bin/sh\ncase \"$*\" in *azproxy.other*) exit 1 ;; esac\nexec /bin/mv \"$@\"\n");
-    assert!(matches!(server.run(Task::Back, &[]).unwrap(), Outcome::Broken { why: Why::Other(_) }));
+    let Outcome::Broken { why } = server.run(Task::Back, &[]).unwrap() else { panic!("two releases are on the server") };
+    assert_eq!(Step::Broken(why).text(), "LOOK AT IT, its programs may be of two releases: some files could not be put in their places");
     assert_eq!((server.version("bin/azproxy").as_str(), server.version("bin/azproxy.other").as_str(), server.version("bin/azrun").as_str()), ("azproxy 0.2.0", "azproxy 0.3.0", "azrun 0.3.0"));
     fs::remove_file(server.at("path/mv")).unwrap();
     assert!(matches!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(_)));
