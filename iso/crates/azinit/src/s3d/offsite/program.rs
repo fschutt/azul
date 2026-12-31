@@ -6,10 +6,13 @@
 //!
 //! What a store can do that somebody took over: read the sealed files of the copy, and add new ones. It
 //! takes at most [`DELETES_AN_HOUR`] files out of the copy within an hour, whether it deletes them or
-//! puts others in their place. It does not reach what else lies at the target, because the program takes
-//! the names of [`layout`] only.
+//! puts others in their place, and a line in the log says for each hour how many left. A snapshot is never
+//! replaced, and at most [`SNAPSHOT_FILES_A_DAY`] files of snapshots go within a day: without a snapshot,
+//! the files of the copy have no names. It does not reach what else lies at the target, because the
+//! program takes the names of [`layout`] only.
 
 use std::collections::{HashMap, VecDeque};
+use std::convert::Infallible;
 use std::future::Future;
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -22,7 +25,7 @@ use futures::{stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::io::ReadHalf;
 
-use super::dav::{Dav, DavError, Moved, Over};
+use super::dav::{Dav, DavError, Moved, Over, Placed};
 use super::layout::{self, File, Kind, State};
 use super::orders::{Answer, Order, What, ORDER_MAX};
 use super::{http_client, seal, BodyStream, SIDECAR_MAX};
@@ -32,10 +35,13 @@ use crate::s3d::node_rows::talk::{self, Stream};
 use crate::s3d::NodeError;
 use crate::util::dns::NodeResolver;
 
-/// How many files leave the copy within an hour at most. A version is two files, so this is about 60,000
-/// versions a day. More than that waits: what is deleted here leaves the copy later, and a version that
-/// was not meant to go is still there when somebody looks.
-pub const DELETES_AN_HOUR: u32 = 5_000;
+/// How many files leave the copy within an hour at most, unless node.toml says `deletes_an_hour`. A version
+/// is two files, so this is 12,000 versions a day. More than that waits: what is deleted here leaves the
+/// copy later, and a version that was not meant to go is still there when somebody looks.
+pub const DELETES_AN_HOUR: u32 = 1_000;
+/// The same for the snapshots and the files beside them, within a day. One snapshot comes each hour and one
+/// goes, so 48 files go on a day.
+pub const SNAPSHOT_FILES_A_DAY: u32 = 60;
 /// How long an order may take until it is there, without its file.
 const ORDER_WITHIN: Duration = Duration::from_secs(10);
 /// The most orders that are obeyed at the same time.
@@ -73,7 +79,7 @@ impl CopySettings {
         Some(CopySettings {
             target,
             sealed,
-            deletes_an_hour: DELETES_AN_HOUR,
+            deletes_an_hour: node.offsite.deletes_an_hour.unwrap_or(DELETES_AN_HOUR),
             dns: node.dns.clone(),
             dns_fallback: node.dns_fallback.clone(),
         })
@@ -91,24 +97,56 @@ impl CopySettings {
     }
 }
 
-/// How many files left the copy within the last hour.
-struct Deletes {
+/// How many files left the copy lately.
+struct Leaves {
+    /// "files" or "files of snapshots", for the log.
+    what: &'static str,
     most: u32,
-    /// When a minute began, and how many files left in it. The oldest is in front.
-    minutes: VecDeque<(Instant, u32)>,
+    within: Within,
+    /// When a slot began, and how many files left in it. The oldest is in front.
+    slots: VecDeque<(Instant, u32)>,
     /// The log says it once until files may leave again.
     said: bool,
 }
 
-impl Deletes {
-    const MINUTE: Duration = Duration::from_secs(60);
-    /// A minute counts until its last file is an hour old.
-    const COUNTS_FOR: Duration = Duration::from_secs(61 * 60);
+/// The time for which a file counts that left.
+#[derive(Clone, Copy)]
+enum Within {
+    Hour,
+    Day,
+}
 
-    fn new(most: u32) -> Deletes {
-        Deletes {
+impl Within {
+    const fn slot(self) -> Duration {
+        match self {
+            Within::Hour => Duration::from_secs(60),
+            Within::Day => Duration::from_secs(60 * 60),
+        }
+    }
+
+    /// A slot counts until its last file is an hour or a day old.
+    const fn counts_for(self) -> Duration {
+        match self {
+            Within::Hour => Duration::from_secs(61 * 60),
+            Within::Day => Duration::from_secs(25 * 60 * 60),
+        }
+    }
+
+    const fn word(self) -> &'static str {
+        match self {
+            Within::Hour => "hour",
+            Within::Day => "day",
+        }
+    }
+}
+
+impl Leaves {
+    fn new(what: &'static str, most: u32, within: Within) -> Leaves {
+        Leaves {
+            what,
             most,
-            minutes: VecDeque::new(),
+            within,
+            slots: VecDeque::new(),
             said: false,
         }
     }
@@ -118,20 +156,23 @@ impl Deletes {
     /// # Errors
     /// As many as may have left already.
     fn take(&mut self, now: Instant) -> Result<(), DavError> {
+        let counts_for = self.within.counts_for();
         while self
-            .minutes
+            .slots
             .front()
-            .is_some_and(|(began, _)| now.saturating_duration_since(*began) >= Self::COUNTS_FOR)
+            .is_some_and(|(began, _)| now.saturating_duration_since(*began) >= counts_for)
         {
-            self.minutes.pop_front();
+            self.slots.pop_front();
         }
         let left: u32 = self
-            .minutes
+            .slots
             .iter()
-            .fold(0, |all, (_, count)| all.saturating_add(*count));
+            .fold(0u32, |all, (_, count)| all.saturating_add(*count));
         if left >= self.most {
             let why = format!(
-                "{left} files left the copy within the last hour, and more may not: the next ones go later"
+                "{left} {} left the copy within the last {}, and more may not: the next ones go later",
+                self.what,
+                self.within.word()
             );
             if !std::mem::replace(&mut self.said, true) {
                 crate::event!(log::Level::Warn, "offsite_error", "{why}");
@@ -139,13 +180,57 @@ impl Deletes {
             return Err(DavError::Later(why));
         }
         self.said = false;
-        match self.minutes.back_mut() {
-            Some((began, count)) if now.saturating_duration_since(*began) < Self::MINUTE => {
+        match self.slots.back_mut() {
+            Some((began, count)) if now.saturating_duration_since(*began) < self.within.slot() => {
                 *count = count.saturating_add(1);
             }
-            Some(_) | None => self.minutes.push_back((now, 1)),
+            Some(_) | None => self.slots.push_back((now, 1)),
         }
         Ok(())
+    }
+}
+
+/// How many files left since the log last said it.
+#[derive(Default)]
+struct Hour {
+    began: Option<Instant>,
+    left: u32,
+}
+
+impl Hour {
+    const LONG: Duration = Duration::from_secs(60 * 60);
+
+    fn one_left(&mut self, now: Instant) {
+        self.began.get_or_insert(now);
+        self.left = self.left.saturating_add(1);
+    }
+
+    /// How many files left in the hour that is over at `now`. `None`: it is not over, or no file left.
+    fn is_over(&mut self, now: Instant) -> Option<u32> {
+        let began = self.began?;
+        if now.saturating_duration_since(began) < Self::LONG {
+            return None;
+        }
+        self.began = None;
+        Some(std::mem::take(&mut self.left))
+    }
+}
+
+/// What the program remembers about the files that left.
+struct Left {
+    /// Versions and what belongs to them.
+    files: Leaves,
+    snapshots: Leaves,
+    hour: Hour,
+}
+
+impl Left {
+    fn new(deletes_an_hour: u32) -> Left {
+        Left {
+            files: Leaves::new("files", deletes_an_hour, Within::Hour),
+            snapshots: Leaves::new("files of snapshots", SNAPSHOT_FILES_A_DAY, Within::Day),
+            hour: Hour::default(),
+        }
     }
 }
 
@@ -155,7 +240,7 @@ pub struct Program {
     root: Result<Dav, String>,
     groups: Mutex<HashMap<String, Arc<Dav>>>,
     sealed: bool,
-    deletes: Mutex<Deletes>,
+    left: Mutex<Left>,
 }
 
 /// What an order is answered with.
@@ -167,6 +252,50 @@ enum Reply {
 
 type FromStore = ReadHalf<Box<dyn Stream>>;
 
+/// A file on its way from the store to the target.
+///
+/// The last piece waits here until the store has said that this was all. The store compares the hash behind the last byte. When it is another one,
+/// it says no end, and the target never gets the whole file.
+struct Comes {
+    path: String,
+    from: FromStore,
+    /// A piece that has come and has not gone on yet. Empty: there is none.
+    hand: Bytes,
+    /// How many bytes come after it.
+    left: u64,
+    ended: bool,
+}
+
+impl Comes {
+    /// The next piece for the target. `None`: that was all.
+    async fn next(&mut self) -> Result<Option<Bytes>, NodeError> {
+        let path = self.path.clone();
+        let broke = |why: String| NodeError::Body(format!("PUT {path}: {why}"));
+        loop {
+            let is_the_last = self.left == 0;
+            if !self.hand.is_empty() && (self.ended || !is_the_last) {
+                return Ok(Some(std::mem::take(&mut self.hand)));
+            }
+            if self.ended {
+                return if is_the_last {
+                    Ok(None)
+                } else {
+                    Err(broke(another_length(&path).to_string()))
+                };
+            }
+            let piece = talk::take_piece(&mut self.from).await;
+            match piece.map_err(|why| broke(why.to_string()))? {
+                Some(piece) => {
+                    let left = self.left.checked_sub(piece.len() as u64);
+                    self.left = left.ok_or_else(|| broke(another_length(&path).to_string()))?;
+                    self.hand = piece;
+                }
+                None => self.ended = true,
+            }
+        }
+    }
+}
+
 impl Program {
     #[must_use]
     pub fn new(root: Result<Dav, String>, sealed: bool, deletes_an_hour: u32) -> Program {
@@ -174,7 +303,7 @@ impl Program {
             root,
             groups: Mutex::new(HashMap::new()),
             sealed,
-            deletes: Mutex::new(Deletes::new(deletes_an_hour)),
+            left: Mutex::new(Left::new(deletes_an_hour)),
         }
     }
 
@@ -198,11 +327,37 @@ impl Program {
         Ok(dav)
     }
 
-    fn may_leave(&self) -> Result<(), DavError> {
-        self.deletes
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take(Instant::now())
+    /// One file of this kind leaves the copy now.
+    ///
+    /// # Errors
+    /// [`DavError::Later`].
+    fn may_leave(&self, kind: Kind) -> Result<(), DavError> {
+        let now = Instant::now();
+        let mut left = self.left.lock().unwrap_or_else(|p| p.into_inner());
+        match kind {
+            Kind::Snapshot | Kind::SnapshotInfo => left.snapshots.take(now)?,
+            Kind::Object | Kind::Sidecar | Kind::Cursor | Kind::Journal => left.files.take(now)?,
+        }
+        left.hour.one_left(now);
+        Ok(())
+    }
+
+    /// Says for each hour how many files left the copy in it. An hour without one has no line.
+    async fn says_what_left(&self) -> Infallible {
+        loop {
+            tokio::time::sleep(Within::Hour.slot()).await;
+            let over = {
+                let mut left = self.left.lock().unwrap_or_else(|p| p.into_inner());
+                left.hour.is_over(Instant::now())
+            };
+            if let Some(count) = over {
+                crate::event!(
+                    log::Level::Info,
+                    "offsite",
+                    "{count} files left the copy within an hour"
+                );
+            }
+        }
     }
 
     /// Does what `order` says. The file of an upload comes from `from`.
@@ -223,8 +378,10 @@ impl Program {
             }
             What::Whole { path } => {
                 let kind = whole(&path)?;
-                self.place(&dav, &path, kind).await?;
-                Reply::Only(Answer::Done)
+                Reply::Only(match self.place(&dav, &path, kind).await? {
+                    Placed::Now => Answer::Done,
+                    Placed::ThereAlready => Answer::ThereAlready,
+                })
             }
             What::Get { path, range, most } => {
                 named(&path)?;
@@ -257,9 +414,13 @@ impl Program {
                         state: State::Whole,
                     } => return Err(no_name(&path)),
                     File {
-                        kind: Kind::Object | Kind::Sidecar | Kind::Snapshot | Kind::SnapshotInfo,
+                        kind:
+                            kind @ (Kind::Object
+                            | Kind::Sidecar
+                            | Kind::Snapshot
+                            | Kind::SnapshotInfo),
                         state: State::Whole,
-                    } => self.may_leave()?,
+                    } => self.may_leave(kind)?,
                 }
                 dav.delete(&path).await?;
                 Reply::Only(Answer::Done)
@@ -274,8 +435,12 @@ impl Program {
     }
 
     /// The part of `path` takes its place. A file that has this place already leaves the copy with
-    /// that, so it counts as one that is deleted.
-    async fn place(&self, dav: &Dav, path: &str, kind: Kind) -> Result<(), DavError> {
+    /// that, so it counts as one that is deleted. Two kinds of files are never replaced:
+    ///
+    /// - A version. The copier goes over the whole copy once more when its cursor is lost, and finds each version there already. A damaged one it
+    ///   deletes first.
+    /// - A snapshot. The copier looks first whether it is there.
+    async fn place(&self, dav: &Dav, path: &str, kind: Kind) -> Result<Placed, DavError> {
         let part = layout::part_of(path);
         let over = match kind {
             // the copier writes it anew in every round
@@ -285,14 +450,30 @@ impl Program {
             }
         };
         match dav.rename(&part, path, over).await? {
-            Moved::Done => Ok(()),
-            // its name comes out of its bytes, so these lines are there already
-            Moved::NameTaken if kind == Kind::Journal => dav.delete(&part).await,
-            Moved::NameTaken => {
-                self.may_leave()?;
-                dav.rename(&part, path, Over::Replace).await.map(|_| ())
-            }
+            Moved::Done => return Ok(Placed::Now),
+            Moved::NameTaken => {}
         }
+        let is_there = match kind {
+            // its name comes out of its bytes, so these lines are there already
+            Kind::Journal => true,
+            Kind::Object => {
+                let length = dav.length(&part).await?;
+                length.is_some() && length == dav.length(path).await?
+            }
+            Kind::Snapshot | Kind::SnapshotInfo => {
+                return Err(DavError::Unusable(format!(
+                    "has {path} already, and a snapshot is never replaced"
+                )))
+            }
+            Kind::Sidecar | Kind::Cursor => false,
+        };
+        if is_there {
+            dav.delete(&part).await?;
+            return Ok(Placed::ThereAlready);
+        }
+        self.may_leave(kind)?;
+        dav.rename(&part, path, Over::Replace).await?;
+        Ok(Placed::Now)
     }
 
     /// The `bytes` bytes of the file `path` that the store sends. Metadata that is not sealed is refused
@@ -327,37 +508,22 @@ impl Program {
                 )));
             }
         }
-        let first = first.freeze();
-        let left = bytes.checked_sub(first.len() as u64);
+        let hand = first.freeze();
+        let left = bytes.checked_sub(hand.len() as u64);
         let Some(left) = left else {
             return Err(another_length(path));
         };
-        let rest = stream::try_unfold((from, left, ended), {
-            let path = path.to_string();
-            move |(mut from, left, ended)| {
-                let path = path.clone();
-                async move {
-                    let broke = |why: String| NodeError::Body(format!("PUT {path}: {why}"));
-                    let piece = if ended {
-                        None
-                    } else {
-                        talk::take_piece(&mut from)
-                            .await
-                            .map_err(|why| broke(why.to_string()))?
-                    };
-                    match piece {
-                        Some(piece) => match left.checked_sub(piece.len() as u64) {
-                            Some(left) => Ok(Some((piece, (from, left, false)))),
-                            None => Err(broke(another_length(&path).to_string())),
-                        },
-                        None if left == 0 => Ok(None),
-                        None => Err(broke(another_length(&path).to_string())),
-                    }
-                }
-            }
-        });
-        let first = stream::iter((!first.is_empty()).then_some(Ok(first)));
-        Ok(Box::pin(first.chain(rest)))
+        let comes = Comes {
+            path: path.to_string(),
+            from,
+            hand,
+            left,
+            ended,
+        };
+        Ok(Box::pin(stream::try_unfold(
+            comes,
+            |mut comes| async move { Ok(comes.next().await?.map(|piece| (piece, comes))) },
+        )))
     }
 
     /// Obeys the one order of a connection. An order that is cut off or does not read is not answered:
@@ -397,15 +563,18 @@ impl Program {
     where
         N: Future<Output = io::Result<Option<Box<dyn Stream>>>>,
     {
-        talk::each(AT_ONCE, next, |connection| {
+        let serves = talk::each(AT_ONCE, next, |connection| {
             let program = self.clone();
             async move {
                 if let Err(why) = program.serve(connection).await {
                     log::warn!(target: "azlin::offsite", "an order of the store was not done: {why}");
                 }
             }
-        })
-        .await
+        });
+        tokio::select! {
+            ended = serves => ended,
+            never = self.says_what_left() => match never {},
+        }
     }
 }
 

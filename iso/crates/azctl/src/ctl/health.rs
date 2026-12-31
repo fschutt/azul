@@ -276,7 +276,7 @@ pub fn check_text(d: &CheckDoc) -> String {
         t.push_str(&format!(
             "  {}: {} chunks checked, {} groups, epoch {}\n",
             n.name,
-            n.chunks.len(),
+            n.checked(),
             n.health.acting_pgs,
             n.epoch.map(|e| e.to_string()).unwrap_or_else(|| "-".into())
         ));

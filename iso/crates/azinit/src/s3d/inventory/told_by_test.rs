@@ -1,3 +1,4 @@
+use azlin_proto::keys::Seed;
 use azlin_proto::units::UnixSecs;
 
 use super::*;

@@ -321,20 +321,25 @@ programs made.",
     CommandSpec {
         name: "cloud mail-server",
         summary: "let your own mail server store a copy of each mail",
-        usage: "cloud mail-server [<file|-> --out FILE | REQUEST --end --yes]",
+        usage: "cloud mail-server [<file|-> --out FILE [--domain DOMAIN [--host HOST]] | --domain DOMAIN [--host HOST] | [REQUEST] --end --yes]",
         details: "Lets a mail server of your own put a copy of each mail into the drive, in an account on storage servers. On the server, \
 azdrive deliver key prints one line with its public key; that line is no secret, and it comes in as a file or on standard input. The server \
 can put mails into its mailbox in the drive, and it can read nothing there. --out gets one line for AzWorkspace, which writes the \
 settings on the server. This line is a secret: whoever has it can sign in as this server. So it goes into a file that only you can read. The \
 command a second time for the same server gives it a new key: the mailbox stays, and the key before does not count any more.\n\n\
 Without more words it lists the mail servers. REQUEST --end --yes takes one out: it stores no mail any more, and the mails that are there stay. \
-REQUEST is the first eight digits in the list; AzWorkspace shows the same ones.",
+REQUEST is the first eight digits in the list; AzWorkspace shows the same ones.\n\n\
+--domain writes into the signed log of the team where the mail server of these addresses is. Then everybody's AzMail finds it. Only an owner or \
+an admin can do that. The servers of the storage can read it, and it stays in the log for good. --end --yes without a REQUEST says that there is \
+no mail server any more; the last server that is taken out says it too.",
         flags: &[
             valued("out", "FILE", "the file for the line that AzWorkspace takes"),
+            valued("domain", "DOMAIN", "the part of the addresses behind the @, for example example.org"),
+            valued("host", "HOST", "the name of the mail server; without it mail.DOMAIN"),
             switch("end", "take the mail server out"),
             switch("yes", "confirm it"),
         ],
-        examples: &["azdrive cloud mail-server ./sender.txt --out ./for-azworkspace.txt", "azdrive cloud mail-server", "azdrive cloud mail-server 49c1a0b2 --end --yes"],
+        examples: &["azdrive cloud mail-server ./sender.txt --out ./for-azworkspace.txt --domain example.org", "azdrive cloud mail-server", "azdrive cloud mail-server 49c1a0b2 --end --yes"],
     },
     CommandSpec {
         name: "cloud people",

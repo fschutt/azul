@@ -3,9 +3,10 @@
 //! An object is named by its [`ObjectName`]: "the pack with this id". Where it lies in the store is worked out here, from
 //! the account and the space of the right. So a handler that mixes up two spaces cannot be written.
 
+use azlin_known::Read;
 use azlin_proto::raft::{ObjectMeta, RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
-use azlin_regbase::{AccountId, LeaderTime, SpaceId};
+use azlin_regbase::{AccountId, SpaceId};
 use azlin_registry::dispatch::requests::{
     NotTaken, RequestsCmd, RequestsReply, Upload as IntoRequest,
 };
@@ -221,12 +222,6 @@ impl<S: Store, R: Kind<Held = OfSpace>> Allowed<S, R> {
     /// Its state does not.
     pub fn may_delete(&self) -> Result<(), Refused> {
         self.held.account.may_delete()
-    }
-
-    /// Until when nobody deletes anything in this account.
-    #[must_use]
-    pub const fn deletes_from(&self) -> Option<LeaderTime> {
-        self.held.account.deletes_from()
     }
 
     /// Waits for a place among the bodies that move at the same time, for one of `size`.
@@ -525,9 +520,13 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
         }
     }
 
+    /// What the account has now. While a body came, other devices of the account have sent theirs.
     async fn used(&self) -> Result<Used, Refused> {
-        let used = self.inner.free.store.used(&self.held.bucket).await;
-        used.map_err(|why| Refused::by_store(&why, "reading what an account has"))
+        match self.inner.free.store.account(&self.held.owner).await {
+            Read::Known(account) => Ok(account.used()),
+            Read::NotThere => Err(Refused::Busy),
+            Read::NotKnown(_) => Err(Refused::NotReadable),
+        }
     }
 
     /// Writes `length` bytes to the disks. Nobody sees them before [`Allowed::commit`].

@@ -274,8 +274,7 @@ fn wrapped_by(w: &World, key: &DriveKey, wrapper: &DriveKey) -> (usize, usize) {
     let by = files
         .iter()
         .filter(|(_, e)| {
-            e.object
-                .as_ref()
+            e.object()
                 .is_some_and(|o| o.wrapped_key.key_id == wrapper.id())
         })
         .count();

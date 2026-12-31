@@ -25,8 +25,8 @@
 //! - [`Permit`], the verdict that lets an operation through. Only this module makes one (its
 //!   constructor is private), so a function that takes a `&Permit` cannot be handed one by a flow that
 //!   did not ask: `rotate`, `reencrypt_pass`, the removal's [`crate::footprint::RemovalProof`], the
-//!   recovery wraps' removal and restore, `device::withdraw_invite` and the drop key's `enable_drop` and
-//!   `disable_drop` take one of their own operation;
+//!   recovery wraps' removal and restore, `device::withdraw_invite` and the drop key's `hybrid_drop::enable`
+//!   and `hybrid_drop::disable` take one of their own operation;
 //!   `setup_new_drive`, `recover`, `adopt_invite` and `add_recovery_code` read the keyring themselves and ask
 //!   inside, on the reads they act on.
 //! - The facts are witnesses: the keyring's and the bucket's are made by the gatherers of `device.rs` and
@@ -867,7 +867,7 @@ impl fmt::Display for Reason {
 /// about this drive and this operation. The functions that change or erase key material in a bucket
 /// or a keyring take a `&Permit` of their own operation (`rotation::rotate`, `rotation::reencrypt_pass`,
 /// the removal's `RemovalProof`, the recovery codes' removal and restore, `device::withdraw_invite`,
-/// `drops::enable_drop` and `drops::disable_drop`);
+/// `hybrid_drop::enable` and `hybrid_drop::disable`);
 /// the ones that read the keyring themselves (`setup_new_drive`, `recover`, `adopt_invite`,
 /// `add_recovery_code`) ask inside.
 #[derive(Debug, PartialEq, Eq)]
@@ -1889,8 +1889,6 @@ pub const DROPS: Consumer = Consumer {
         "libs/storage/src/crypto/drops.rs#open",
         "libs/storage/src/crypto/drops.rs#rotate_drop_key",
         "libs/storage/src/crypto/drops.rs#replace_drop_key",
-        "libs/storage/src/crypto/drops.rs#enable_drop",
-        "libs/storage/src/crypto/drops.rs#disable_drop",
         // The drive's own mail server's drop key (`_drop-hybrid.key`): sealed under a key derived from the
         // drive key, made and removed by these, and changed with the drive key by `rotate` (a step of
         // `drops::rotate_drop_key`).

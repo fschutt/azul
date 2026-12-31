@@ -43,6 +43,17 @@ fn a_mail_on_its_way_is_no_news_and_one_that_stopped_in_the_middle_is() {
 }
 
 #[test]
+fn what_is_wrong_with_the_keys_is_said_once_while_it_lasts() {
+    let mut told = Told::default();
+    let waits = || Some(String::from("a manager has to be on"));
+    assert_eq!(told.keys(None), None);
+    assert_eq!(told.keys(waits()), waits());
+    assert_eq!(told.keys(waits()), None);
+    assert_eq!(told.keys(None), None);
+    assert_eq!(told.keys(waits()), waits(), "it came back");
+}
+
+#[test]
 fn the_code_goes_into_a_file_and_the_line_comes_from_the_input() {
     let dir = TempDir::new("bridge-space-ask");
     let shown = Shown {

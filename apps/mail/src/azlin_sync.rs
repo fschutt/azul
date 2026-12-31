@@ -1723,6 +1723,7 @@ pub fn drive_sentences(report: &SyncReport) -> Vec<Told> {
         restore_unknown,
         drops_waiting,
         waiting,
+        keys,
         sweep_failed,
         hold_refused,
         server_problem,
@@ -1812,9 +1813,25 @@ pub fn drive_sentences(report: &SyncReport) -> Vec<Told> {
         Some(crate::mail_drive::DropsWait::Damaged) => sentences.push(waits("azmail-drops-wait-damaged")),
         None => {}
     }
+    if let Some(say) = keys {
+        sentences.push(Told::Problem(keys_sentence(say)));
+    }
     // The alarm is the first of them (the order of `Waits`).
     sentences.extend(waiting.iter().map(|(why, count)| Told::Problem(t_args(why.key(), &[("count", Arg::from(*count))]))));
     sentences
+}
+
+/// What she reads about the keys of her account.
+fn keys_sentence(say: &azmail_core::account_keys::KeysSay) -> String {
+    use azmail_core::account_keys::KeysSay;
+    use azul_appkit::l10n::{t, t_args, Arg};
+    match say {
+        KeysSay::Alarm(why) => t_args("azmail-keys-alarm", &[("why", Arg::from(why.as_str()))]),
+        KeysSay::HerKey => t("azmail-keys-hers"),
+        KeysSay::Failed(why) => t_args("azmail-keys-failed", &[("why", Arg::from(why.as_str()))]),
+        KeysSay::NoSignedTime => t("azmail-keys-no-time"),
+        KeysSay::AManager => t("azmail-keys-manager"),
+    }
 }
 
 #[cfg(test)]
@@ -3288,6 +3305,31 @@ mod tests {
             "{damaged:?}"
         );
         let _words = crate::l10n::in_english();
+    }
+
+    /// A key that somebody who is out still has is no problem of a letter, so the report says it by itself.
+    #[test]
+    fn what_is_wrong_with_the_keys_of_the_account_is_one_sentence_of_the_report() {
+        use azmail_core::account_keys::KeysSay;
+        let _words = crate::l10n::in_english();
+        let why = String::from("two lists at one place");
+        for (keys, english, german) in [
+            (KeysSay::Alarm(why.clone()), "two lists at one place", "das nicht stimmen kann: two lists at one place"),
+            (KeysSay::HerKey, "--paper FILE", "--paper DATEI"),
+            (KeysSay::Failed(why), "two lists at one place", "nicht erneuert werden: two lists at one place"),
+            (KeysSay::NoSignedTime, "what time it is", "keine Uhrzeit"),
+            (KeysSay::AManager, "manages the drive", "das Laufwerk verwaltet"),
+        ] {
+            let report = SyncReport {
+                keys: Some(keys),
+                ..SyncReport::default()
+            };
+            for (language, words) in [("en-US", english), ("de-DE", german)] {
+                let _language = azul_appkit::l10n::set_locale(language);
+                let said = drive_sentences(&report);
+                assert!(matches!(&said[..], [Told::Problem(one)] if one.contains(words)), "{said:?}");
+            }
+        }
     }
 
     /// The answer is the epoch this copy already took: the drive stands where it was left, so an
