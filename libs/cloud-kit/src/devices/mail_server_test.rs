@@ -8,13 +8,20 @@ use azlin_client::{
     signed_in::{MemberList, NewSpace, TeamLog},
 };
 use azlin_keys::strong::recovery::WayForm;
-use azlin_requests::key::secret_for;
+use azlin_regbase::new_key_suite;
+use azlin_requests::key::{request_key, secret_for};
 use azlin_seams::{AccountKind, ChainSeq, Stamp};
 use azlin_spaces::{access, Caps, Principal, SpaceKind, SpaceRefusal};
 use azlin_teamlog::{Role, TrustedKeys};
 use azlin_wire::verbs::{SpaceChange, SpaceRow, TeamChange, TeamRow};
 
-use super::{super::space_change::Behind, *};
+use super::{
+    super::{
+        ask_files::{ends, from_visitors, Most},
+        space_change::Behind,
+    },
+    *,
+};
 
 const SPACE: SpaceId = SpaceId::from_bytes([0x51; 16]);
 /// What the space seals with. The test needs no more of its key.
@@ -283,6 +290,35 @@ fn a_mail_server_is_out_when_its_app_is_out_and_its_request_has_ended() {
     assert!(ends(anna.list.state(), first.request).is_none(), "it is over");
     let row = anna.list.state().request(&first.request).unwrap();
     assert!(secret_for(&row.request.key, &OF_SPACE, &SPACE, &first.request).is_some(), "what came before still opens");
+}
+
+/// "Send me the photos" is a request of the same list, for everybody with the address. It is no mail server.
+#[test]
+fn a_request_for_visitors_stands_in_the_signed_list_until_somebody_ends_it() {
+    let mut anna = Anna::new();
+    let server = anna.mailbox(1, &sender());
+    let id = RequestId::from_bytes([2; 16]);
+    let (key, _) = request_key(new_key_suite(), &OF_SPACE, &SPACE, &id).unwrap();
+    let team = anna.team.at(anna.now);
+    let photos = from_visitors(id, key, Some(at(60)), Most::default(), &team, anna.now);
+    assert_eq!((&photos.writer, photos.expires), (&None, Some(at(60))));
+    let op = SpaceOp::RequestSet(photos.clone());
+    anna.orders(SpaceOrder {
+        op,
+        keys: Vec::new(),
+    })
+    .unwrap();
+    assert_eq!(anna.list.state().request(&id).unwrap().request, photos);
+    let servers: Vec<RequestId> = anna.servers().iter().map(|one| one.request).collect();
+    assert_eq!(servers, [server.request]);
+
+    let order = ends(anna.list.state(), id).unwrap();
+    anna.orders(order).unwrap();
+    assert!(ends(anna.list.state(), id).is_none(), "it is over");
+    let row = anna.list.state().request(&id).unwrap();
+    assert!(row.ended_at.is_some());
+    let secret = secret_for(&row.request.key, &OF_SPACE, &SPACE, &id);
+    assert!(secret.is_some(), "what came before still opens");
 }
 
 /// A request keeps its key for life: the mails that are on their way are sealed to it.

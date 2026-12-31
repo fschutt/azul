@@ -22,17 +22,16 @@
 use std::{fmt, num::NonZeroU32};
 
 use azlin_client::{
-    enroll::{take_app_out, NewApp, NoKeys},
+    enroll::{take_app_out, NewApp},
     Anchors, NotDone,
 };
-use azlin_regbase::{new_key_suite, DocumentKey, RequestId, SealPublic, SignerPublic};
-use azlin_requests::key::request_key;
+use azlin_regbase::{DocumentKey, RequestId, SealPublic, SignerPublic};
 use azlin_seams::{AccountId, ByteCount, MemberId, MemberKind, OsEntropy, SpaceId};
 use azlin_spaces::{
     FileRequest, Grant, GrantRole, GrantTo, Grantee, Payer, RequestRow, SpaceOp, SpaceState,
 };
 use azlin_teamlog::{MemberState, TeamState};
-use azlin_wire::verbs::{GrantRevoke, GrantSet, RequestCreate, RequestRevoke};
+use azlin_wire::verbs::{GrantRevoke, GrantSet};
 
 use super::{
     change::Sends,
@@ -164,9 +163,7 @@ impl ThisDevice {
         request: RequestId,
     ) -> Result<(), NotChanged> {
         self.apps_out(space, request, None)?;
-        self.changes_space(space, RequestRevoke { space }, |behind| {
-            Ok(ends(behind.list.state(), request))
-        })
+        self.end_request(space, request)
     }
 
     /// The request to which this server sends, or a new one.
@@ -182,20 +179,8 @@ impl ThisDevice {
                 return Ok((row.request.clone(), RequestIs::TheOneItHad));
             }
         }
-        let request = RequestId::generate(&mut OsEntropy).map_err(NoKeys::from)?;
-        let key = seen.keys.newest().map_err(NotChanged::NoKey)?.k_seal();
-        let key = request_key(new_key_suite(), key.expose(), &space, &request);
-        let (key, _) = key.map_err(|why| Fault::Computer(why.to_string()))?;
-        let team = seen.team.at(self.now()?);
-        let made = mailbox(request, key, sender.clone(), &team);
-        self.changes_space(space, RequestCreate { space }, |behind| {
-            Ok(match behind.list.state().request(&request) {
-                Some(_) => None,
-                None => Some(SpaceOrder {
-                    op: SpaceOp::RequestSet(made.clone()),
-                    keys: Vec::new(),
-                }),
-            })
+        let made = self.new_request(space, |request, key, team, _now| {
+            mailbox(request, key, sender.clone(), team)
         })?;
         Ok((made, RequestIs::New))
     }
@@ -273,15 +258,6 @@ fn standing(list: &SpaceState, team: &TeamState) -> Vec<MailServerStands> {
         }
     };
     mailboxes(list).map(stands).collect()
-}
-
-/// The entry that ends a request. `None`: it is over, or there is none with this number.
-fn ends(list: &SpaceState, request: RequestId) -> Option<SpaceOrder> {
-    let row = list.request(&request)?;
-    row.ended_at.is_none().then(|| SpaceOrder {
-        op: SpaceOp::RequestEnd { request },
-        keys: Vec::new(),
-    })
 }
 
 /// A request for the mails of one server. It has no end, and takes as much as the rules of the account allow.
