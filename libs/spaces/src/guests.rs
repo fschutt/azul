@@ -15,7 +15,8 @@
 //!
 //! - **What nobody has shown is "not known".** The answer "he is in no group with a role here" cannot be shown
 //!   by a few rows, because there may be one more group. So nobody is refused for it; the entry waits until
-//!   somebody shows more.
+//!   somebody shows more. A guest is in no group of the space's account. So when the member list has let nobody
+//!   in under the number of the author, he is refused at once.
 //! - **The time of a place.** Whoever has the log knows the stamp of each entry, and takes the later one of the
 //!   two lists as the earliest time that fits. Here only the member list of the space has a stamp. It makes a
 //!   difference for a membership with an end day: it can count until the next entry of the member list.
@@ -374,6 +375,9 @@ impl<'a> Writers<'a> {
         self.reaches(here, &at.team_log)
             .and_then(|()| self.entry_at(list))
             .and_then(|entry| {
+                if self.is_a_stranger(author, list) {
+                    return Read::Known(Writer::MayNot);
+                }
                 let own = self.today(account, &own);
                 let place = own.and_then(|own| self.looked_up_at(account, own, list));
                 place.and_then(|place| {
@@ -535,6 +539,9 @@ impl<'a> Writers<'a> {
         self.reaches(here, &at.team_log)
             .and_then(|()| self.entry_at(list))
             .and_then(|entry| {
+                if self.is_a_stranger(author, list) {
+                    return Read::Known(RoleThen::of_a_stranger());
+                }
                 let own = self.today(account, &own);
                 let place = own.and_then(|own| self.looked_up_at(account, own, list));
                 place.and_then(|place| {
@@ -596,11 +603,17 @@ impl<'a> Writers<'a> {
             Home::Here => self.space.account(),
             Home::Elsewhere { account, .. } => account,
         };
-        let entries = self.space.chain.entries();
-        let (Some(other), Some(newest)) = (self.other(account), entries.last()) else {
+        let Some(newest) = self.space.chain.entries().last() else {
             return Read::NotKnown(Why::NoAnswer);
         };
         let list = newest.seq;
+        if self.is_a_stranger(author, list) {
+            let since = self.grant_ended(account, author.member);
+            return Read::Known(MayWrite::NoMore { since });
+        }
+        let Some(other) = self.other(account) else {
+            return Read::NotKnown(Why::NoAnswer);
+        };
         other.newest().and_then(|place| {
             let moment = Moment {
                 place,
@@ -682,7 +695,8 @@ impl<'a> Writers<'a> {
             Read::Known(()) => Vec::new(),
             Read::NotThere | Read::NotKnown(_) => vec![ToAsk::HowFar { account: here }],
         };
-        if self.team(account).is_some() {
+        let is_read = matches!(self.entry_at(list), Read::Known(_));
+        if self.team(account).is_some() || (is_read && self.is_a_stranger(author, list)) {
             return ask;
         }
         let looked_up = self
