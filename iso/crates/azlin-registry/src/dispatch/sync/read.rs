@@ -497,22 +497,51 @@ pub fn kept_ends(
     space: &SpaceId,
     key_epoch: Epoch,
 ) -> Result<Option<Vec<u8>>, StoreError> {
+    let row = tables_of(rows, account, space, key_epoch)?;
+    Ok(row.and_then(|row| row.ends))
+}
+
+/// The table that says how far whoever made this key had read the team logs of the guests' accounts, as it came. `None`: the space had no guest then.
+///
+/// # Errors
+///
+/// The row cannot be read.
+///
+/// Caller: `log_get`.
+pub fn kept_guests(
+    rows: &(impl RegistryRead + ?Sized),
+    account: &AccountId,
+    space: &SpaceId,
+    key_epoch: Epoch,
+) -> Result<Option<Vec<u8>>, StoreError> {
+    let row = tables_of(rows, account, space, key_epoch)?;
+    Ok(row.and_then(|row| row.guests))
+}
+
+fn tables_of(
+    rows: &(impl RegistryRead + ?Sized),
+    account: &AccountId,
+    space: &SpaceId,
+    key_epoch: Epoch,
+) -> Result<Option<EndsRow>, StoreError> {
     let key = SyncRowKey::Of(*space, SyncPart::Ends(key_epoch));
     match rows.sync_row(account, &key)?.map(|row| row.fact) {
         None => Ok(None),
-        Some(SyncFact::Ends(_, row)) => Ok(Some(row.table)),
+        Some(SyncFact::Ends(_, row)) => Ok(Some(row)),
         Some(_) => Err(OTHER_ROW),
     }
 }
 
-/// Keeps the table that came beside the entry of a new key.
+/// Keeps the tables that came beside the entry of a new key. `None`: there is none, and so there is no row.
 ///
 /// Caller: the order that takes the entry, in the same step.
 #[must_use]
-pub fn keep_ends(account: AccountId, space: SpaceId, key_epoch: Epoch, table: Vec<u8>) -> Change {
-    let row = EndsRow { key_epoch, table };
+pub fn keep_tables(account: AccountId, space: SpaceId, row: EndsRow) -> Option<Change> {
+    if row.ends.is_none() && row.guests.is_none() {
+        return None;
+    }
     let fact = SyncFact::Ends(space, row);
-    Change::PutSyncRow(SyncRow { account, fact })
+    Some(Change::PutSyncRow(SyncRow { account, fact }))
 }
 
 /// The logs that the table of a new key does not have as they are: one is missing, has another hash, or has a record behind the end by somebody

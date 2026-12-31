@@ -407,7 +407,16 @@ fn facts() -> Vec<SyncFact> {
             s,
             EndsRow {
                 key_epoch: Epoch::new(2).unwrap(),
-                table: b"a table".to_vec(),
+                ends: Some(b"a table".to_vec()),
+                guests: None,
+            },
+        ),
+        SyncFact::Ends(
+            s,
+            EndsRow {
+                key_epoch: Epoch::new(3).unwrap(),
+                ends: None,
+                guests: Some(b"the guests".to_vec()),
             },
         ),
     ]
@@ -429,6 +438,18 @@ fn a_row_is_read_back_as_it_was_written() {
         let short = bytes.get(..bytes.len() - 1).unwrap();
         assert!(from_slice::<SyncRow>(short).is_err(), "{row:?} cut short");
     }
+}
+
+/// A key without a table has no row. One that says so all the same was not written by this program.
+#[test]
+fn a_row_for_a_key_without_a_table_is_not_read() {
+    let empty = EndsRow {
+        key_epoch: Epoch::new(2).unwrap(),
+        ends: None,
+        guests: None,
+    };
+    let bytes = to_vec(&row(1, SyncFact::Ends(space(1), empty)));
+    assert!(from_slice::<SyncRow>(&bytes).is_err());
 }
 
 fn limit(rows: usize) -> PageLimit {

@@ -2,9 +2,8 @@
 
 use azlin_contract::ReadOnlyWhy;
 use azlin_regbase::AccountKind;
-use azlin_seams::KeyId;
 use azlin_space_log::{EntryNumber, UpTo};
-use azlin_spaces::{GrantRole, Grantee, HistoryDays, HistoryMode, Keep, SpaceKind, SpaceOp};
+use azlin_spaces::{GrantRole, HistoryDays, HistoryMode, Keep, SpaceKind, SpaceOp};
 use azlin_wire::refuse::{Conflict, Lost};
 use azlin_wire::verbs::{KeyOf, WrapKind, WrapPlace, WrappedKey};
 
@@ -214,21 +213,6 @@ fn a_change_of_no_space_is_refused() {
     let mut bed = Bed::before();
     for (op, keys) in one_of_each(&bed).into_iter().skip(1) {
         assert_eq!(bed.is_refused(ALICE, op, keys), Refused::NoSpace);
-    }
-}
-
-/// Nobody can see here when he leaves his own company, so he is not let in. The rules of the list would allow it.
-#[test]
-fn nobody_of_another_account_is_let_in() {
-    let mut bed = Bed::new(HistoryMode::Full);
-    let guest = Grantee::External {
-        account: AccountId::from_bytes([0xbb; 16]),
-        member: member(7),
-    };
-    for role in [GrantRole::Viewer, GrantRole::Editor, GrantRole::Manager] {
-        let key = wrapped(WrapKind::SpaceKey, KeyId::from_bytes([7; 32]), 1);
-        let refused = bed.is_refused(ALICE, grant(guest, role), vec![key]);
-        assert_eq!(refused, Refused::OtherAccount);
     }
 }
 

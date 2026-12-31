@@ -23,6 +23,9 @@
 //! manager whose laptop has the good key 1 seals it to the newest key. For each pair of an older key and a newest key there is one place. So however
 //! many a manager sends under invented receivers, no more than one stays for each new key of the space.
 //!
+//! **For a guest** a colleague of the space's own account brings the wrap. The guest brings none himself. When his does not open he says so here, and his
+//! word is noted in the space of the other account.
+//!
 //! The rules for the keys of people and groups are in [`later`]. Whether the signatures hold was looked at before the order
 //! ([`Sealer::signed`](super::sealed::Sealer::signed)).
 
@@ -34,7 +37,7 @@ use std::sync::Arc;
 use azlin_regbase::{AccountId, DeviceId, LeaderTime, MemberId, SpaceId};
 use azlin_seams::Epoch;
 use azlin_spaces::{Grantee, SpaceState};
-use azlin_teamlog::{KeysNow, NewestKey, TeamState};
+use azlin_teamlog::{SealsTo, TeamState};
 use azlin_wire::body::Body as _;
 use azlin_wire::values::List;
 use azlin_wire::verbs::{
@@ -42,15 +45,18 @@ use azlin_wire::verbs::{
 };
 
 use super::fetch::{each_key_from, may_fetch, who_should_have, wrap_at, Bringer, MayFetch, Reader};
-use super::keys::{last_public_key, seals_to, KeyRefused};
+use super::keys::KeyRefused;
+use super::receivers::{last_public_key, Receivers, Sealing};
 use super::sealed::Inside;
 use super::take::{broken, failed, Stop};
 use super::{list_now, Refused, SpacesReply};
 use crate::apply::Applied;
 use crate::check::Who;
 use crate::damaged::{Called, Room, Word};
+use crate::dispatch::guests::OtherAccounts;
 use crate::dispatch::team_log::{later, team_now, NoTeam};
-use crate::dispatch::Entry;
+use crate::dispatch::{account_takes, AccountNeeds, Entry, Halt};
+use crate::erase_rows::Owner;
 use crate::error::StoreError;
 use crate::space_rows::{KeyFor, KeyRow, SpaceFact, SpaceRowOf};
 use crate::store::{Change, RegistryRead};
@@ -59,7 +65,8 @@ use crate::team_rows::{TeamFact, TeamKey, TeamRowOf};
 /// Sealed keys that a device brings for others.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewKeys {
-    /// The account of whoever brings them. All of them are keys of this account.
+    /// The account of whoever brings them. All of them are keys of this account. In a space of another account he is a guest, and there he can only say
+    /// that his own wrap does not open.
     pub account: AccountId,
     pub member: MemberId,
     /// The device that brings them, and that sealed every one of them.
@@ -105,18 +112,11 @@ pub(super) fn add(
         entry,
         new,
         team: &team,
-        keys: team
-            .keys_now(now)
-            .map_err(|_| broken("team_not_read_so_far"))?,
         now,
     };
     let mut spaces = Spaces {
         looks: &looks,
         read: BTreeMap::new(),
-    };
-    let put = |space: SpaceId, row: KeyRow| {
-        let fact = SpaceFact::Key(space, row);
-        Change::PutSpaceRow(SpaceRowOf { account, fact })
     };
     let mut changes = Vec::new();
     let mut outcomes = Vec::new();
@@ -127,7 +127,7 @@ pub(super) fn add(
                     Some(of) => looks.one(of, key).map_err(failed)?,
                     None => (WrapAdded::NoClaim, Vec::new()),
                 };
-                changes.extend(rows.into_iter().map(|row| put(space, row)));
+                changes.extend(rows);
                 outcome
             }
             KeyOf::Member { .. } | KeyOf::Group { .. } | KeyOf::Names => {
@@ -148,7 +148,7 @@ pub(super) fn add(
                     Some(of) => looks.called(of, &at.place).map_err(failed)?,
                     None => (CalledDamaged::NotYours, Vec::new()),
                 };
-                changes.extend(rows.into_iter().map(|row| put(space, row)));
+                changes.extend(rows);
                 said
             }
             KeyOf::Member { .. } | KeyOf::Group { .. } | KeyOf::Names => {
@@ -182,14 +182,23 @@ struct Looks<'a, R> {
     view: &'a R,
     entry: &'a Entry<'a>,
     new: &'a NewKeys,
+    /// The team of whoever brings the keys.
     team: &'a TeamState,
-    keys: KeysNow<'a>,
     now: LeaderTime,
+}
+
+/// As whom somebody brings keys of a space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Comes {
+    /// The space belongs to his account.
+    FromHere,
+    AsAGuest,
 }
 
 /// A space of which keys come, as it is before the message.
 struct OneSpace {
     list: Arc<SpaceState>,
+    comes: Comes,
     newest: Epoch,
     /// What whoever brings the keys may have themselves.
     brings: MayFetch,
@@ -219,11 +228,30 @@ impl<R: RegistryRead> Spaces<'_, R> {
 }
 
 impl<R: RegistryRead> Looks<'_, R> {
-    /// `None`: there is no such space in this account, or whoever brings the keys may not have the key of it.
+    /// The account that has this space. `None`: there is no such space, or its account is closed.
+    fn owner(&self, space: &SpaceId) -> Result<Option<AccountId>, StoreError> {
+        let owner = self.view.space_owner(space)?;
+        let Some(owner) = owner.and_then(Owner::account) else {
+            return Ok(None);
+        };
+        if owner == self.new.account {
+            return Ok(Some(owner));
+        }
+        // The account of whoever brings the keys was asked before the order. This is another one.
+        match account_takes(self.view, &owner, AccountNeeds::Open, self.now) {
+            Ok(()) => Ok(Some(owner)),
+            Err(Halt::Stopped(_)) => Ok(None),
+            Err(Halt::Failed(why)) => Err(why),
+        }
+    }
+
+    /// `None`: there is no such space, or whoever brings the keys may not have the key of it.
     fn space(&self, space: &SpaceId) -> Result<Option<OneSpace>, StoreError> {
         let spaces = self.entry.checks.spaces;
-        let list = list_now(self.view, spaces, &self.new.account, space)?;
-        let Some(list) = list else {
+        let Some(owner) = self.owner(space)? else {
+            return Ok(None);
+        };
+        let Some(list) = list_now(self.view, spaces, &owner, space)? else {
             return Ok(None);
         };
         let device = self.team.device(&self.new.device);
@@ -239,33 +267,41 @@ impl<R: RegistryRead> Looks<'_, R> {
         let (Some(brings), Some(newest)) = (brings, list.key_epoch()) else {
             return Ok(None);
         };
-        let mut should: BTreeMap<WrapPlace, Vec<Grantee>> = BTreeMap::new();
-        let mut due = BTreeSet::new();
-        let inside = Inside::Key(newest);
-        for grant in who_should_have(&list, newest) {
-            let Some(whom) = seals_to(&grant.grantee) else {
-                continue;
-            };
-            match self.keys.of(whom) {
-                NewestKey::Good { id } => {
-                    let whose = should.entry(inside.place(id)).or_default();
-                    whose.push(grant.grantee);
-                }
-                NewestKey::Due => {
-                    let old = last_public_key(self.team, whom);
-                    due.extend(old.map(|id| inside.place(id)));
-                }
-                NewestKey::NoneYet | NewestKey::Nobody => {}
-            }
-        }
-        Ok(Some(OneSpace {
+        let mut of = OneSpace {
             list,
+            comes: if owner == self.new.account {
+                Comes::FromHere
+            } else {
+                Comes::AsAGuest
+            },
             newest,
             brings,
-            should,
-            due,
+            should: BTreeMap::new(),
+            due: BTreeSet::new(),
             linked: BTreeSet::new(),
-        }))
+        };
+        match of.comes {
+            Comes::FromHere => self.looks_who_should_have(&mut of)?,
+            Comes::AsAGuest => {}
+        }
+        Ok(Some(of))
+    }
+
+    fn looks_who_should_have(&self, of: &mut OneSpace) -> Result<(), StoreError> {
+        let whom = who_should_have(&of.list, of.newest).map(|grant| grant.grantee);
+        let whom: Vec<Grantee> = whom.collect();
+        let teams = self.entry.checks.teams;
+        let guests = OtherAccounts::new(self.view, teams, self.new.account, self.now);
+        let receivers = Receivers::of(whom.iter().copied(), self.team, &guests, self.now)?;
+        let inside = Inside::Key(of.newest);
+        for to in whom {
+            match receivers.sealing(&to) {
+                Sealing::To(id) => of.should.entry(inside.place(id)).or_default().push(to),
+                Sealing::Due { last } => of.due.extend(last.map(|id| inside.place(id))),
+                Sealing::Nobody { .. } | Sealing::NotHere | Sealing::InTheLink => {}
+            }
+        }
+        Ok(())
     }
 
     /// What becomes of a key of a space, and its rows. There is one, or two when it is for two who have the same public key.
@@ -273,7 +309,7 @@ impl<R: RegistryRead> Looks<'_, R> {
         &self,
         of: &mut OneSpace,
         key: &WrappedKey,
-    ) -> Result<(WrapAdded, Vec<KeyRow>), StoreError> {
+    ) -> Result<(WrapAdded, Vec<Change>), StoreError> {
         let no = |why| Ok((why, Vec::new()));
         let whose = match of.whose(key) {
             Ok(whose) => whose,
@@ -300,12 +336,12 @@ impl<R: RegistryRead> Looks<'_, R> {
                     Called::Never
                 }
             };
-            rows.push(KeyRow {
+            rows.push(of.puts(KeyRow {
                 to,
                 newest: of.newest,
                 called,
                 key: key.clone(),
-            });
+            }));
         }
         if rows.is_empty() {
             no(WrapAdded::AlreadyThere)
@@ -331,11 +367,11 @@ impl<R: RegistryRead> Looks<'_, R> {
         &self,
         of: &OneSpace,
         place: &WrapPlace,
-    ) -> Result<(CalledDamaged, Vec<KeyRow>), StoreError> {
+    ) -> Result<(CalledDamaged, Vec<Change>), StoreError> {
         let mut said = CalledDamaged::NotYours;
         let mut rows = Vec::new();
         for name in of.brings.names() {
-            let public = seals_to(name).and_then(|whom| last_public_key(self.team, whom));
+            let public = reads_with(name).and_then(|whom| last_public_key(self.team, whom));
             if public != Some(place.recipient) {
                 continue;
             }
@@ -344,7 +380,7 @@ impl<R: RegistryRead> Looks<'_, R> {
                 None => CalledDamaged::NotThere,
                 Some(row) => match row.called.damaged(self.new.device, self.now) {
                     Word::Noted(called) => {
-                        rows.push(KeyRow { called, ..row });
+                        rows.push(of.puts(KeyRow { called, ..row }));
                         CalledDamaged::Noted
                     }
                     Word::StandsAlready => CalledDamaged::Noted,
@@ -386,9 +422,32 @@ impl<R: RegistryRead> Looks<'_, R> {
     }
 }
 
+/// Whose key opens a wrap for one of the names under which the person who asks reads in the space. It stands in the log of their own team, also for a guest.
+const fn reads_with(name: &Grantee) -> Option<SealsTo> {
+    match name {
+        Grantee::Member(member) | Grantee::External { member, .. } => {
+            Some(SealsTo::Member(*member))
+        }
+        Grantee::Group(group) => Some(SealsTo::Group(*group)),
+        Grantee::Capability(_) => None,
+    }
+}
+
 impl OneSpace {
+    /// The change that writes this row of the space.
+    fn puts(&self, row: KeyRow) -> Change {
+        let account = self.list.account();
+        let fact = SpaceFact::Key(self.list.id(), row);
+        Change::PutSpaceRow(SpaceRowOf { account, fact })
+    }
+
     /// For whom the key is, and what has to be inside.
     fn whose(&self, key: &WrappedKey) -> Result<Vec<(KeyFor, Inside)>, WrapAdded> {
+        match self.comes {
+            Comes::FromHere => {}
+            // Whoever wants to know who sealed a wrap reads the log of this account, and a guest does not stand there.
+            Comes::AsAGuest => return Err(WrapAdded::NoClaim),
+        }
         match key.kind {
             WrapKind::SpaceKey if key.epoch != self.newest => Err(WrapAdded::NotNewest),
             WrapKind::SpaceKey => {
