@@ -715,6 +715,19 @@ const ALLOWED: &[Allow] = &[
          repository keeps its `.git`, a spelling a disk would merge into one is refused)",
     ),
     Allow::exactly(
+        "libs/cloud-kit/src/devices/closed_back.rs",
+        ADMIT_CALL,
+        1,
+        "written: the names out of a closed file, which is taken for a stranger's (Purpose::Copy, the protected names \
+         have got a `_` in front by then)",
+    ),
+    Allow::exactly(
+        "libs/cloud-kit/src/devices/closed_back.rs",
+        PARENT_OF_NEW,
+        1,
+        "written: the folders of a file that comes back out of a closed file, after Policy::admit for its name",
+    ),
+    Allow::exactly(
         "libs/cloud-kit/src/sync/movein.rs",
         DIR_NEW,
         1,
