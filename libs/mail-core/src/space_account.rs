@@ -14,6 +14,7 @@
 //! |---|---|
 //! | the program comes into the account | [`join`], or [`Coming`] in a window that shows the code and gets the line later |
 //! | the mailbox at each start | [`Mailbox::open`] |
+//! | through which server the mailbox sends | [`Mailbox::server_of`] |
 //! | the program goes out of the account, or was taken out, and its keys go | [`leave`] |
 //!
 //! When a colleague lets the program in, and not the person herself, it counts a day later, so that she can say no. It keeps its keys then, and
@@ -23,8 +24,8 @@ use std::{fmt, path::PathBuf, sync::Arc};
 
 use azcloud_kit::{
     devices::{
-        connect, here, sign_out, AccountAddress, AccountFolder, AzlinText, Fault, Here, IfClosed, Joining, Shown, SignedOut, StillOnTheWay, ThisDevice,
-        Way,
+        connect, here, sign_out, AccountAddress, AccountFolder, AddressIs, AzlinText, Fault, Here, IfClosed, Joining, MailAddress, MailDoor,
+        MailSecurity, Shown, SignedOut, StillOnTheWay, ThisDevice, Way,
     },
     StateDir,
 };
@@ -32,7 +33,11 @@ use azlin_client::{ClientSettings, Limits, Platform};
 use azlin_regbase::ClientVersion;
 use azul_storage::{encrypted::AutoEncrypted, keyring::KeyringStore, runtime::block_on, DriveError};
 
-use crate::{mail_in::TakenIn, mail_in_space::SpaceMail};
+use crate::{
+    mail_in::TakenIn,
+    mail_in_space::SpaceMail,
+    server_settings::{self, Endpoint, MailMode, Security, ServerSettings},
+};
 
 pub use azlin_regbase::LeaderTime;
 
@@ -152,6 +157,54 @@ impl Mailbox {
     pub fn files(&self) -> Result<&Arc<AutoEncrypted>, DriveError> {
         self.device.0.ready()?;
         Ok(self.mail.files())
+    }
+
+    /// Through which server the mailbox `address` sends, when an owner or an admin of the account has written it into the log of the team
+    /// (`azdrive cloud mail-server --domain`). `None`: nobody has, or the server is for the addresses of another domain. It goes by what
+    /// [`Mailbox::receive`] has read, and asks nobody.
+    ///
+    /// # Errors
+    ///
+    /// Why the entry cannot be used, in plain words.
+    pub fn server_of(&self, address: &str) -> Result<Option<ServerSettings>, String> {
+        settings_from(self.device.0.mail_address_as_read(), address)
+    }
+}
+
+/// The entry as the settings of one mailbox. It names no mailboxes, for the servers of the storage read it. So the person signs in with her
+/// address.
+fn settings_from(is: AddressIs, address: &str) -> Result<Option<ServerSettings>, String> {
+    let MailAddress { domain, send, read } = match is {
+        AddressIs::Nowhere => return Ok(None),
+        AddressIs::At(server) if server.has(address) => server,
+        AddressIs::At(_of_another_domain) => return Ok(None),
+        AddressIs::NotReadable(why) => return Err(why.to_string()),
+    };
+    let address = address.trim().to_string();
+    Ok(Some(ServerSettings {
+        mode: MailMode::Drive,
+        domain,
+        mail_host: send.host.clone(),
+        mailboxes: vec![server_settings::Mailbox {
+            login: address.clone(),
+            name: String::new(),
+            address,
+        }],
+        submission: endpoint(send),
+        imap: Some(endpoint(read)),
+        cut: false,
+    }))
+}
+
+fn endpoint(door: MailDoor) -> Endpoint {
+    let MailDoor { host, port, security } = door;
+    Endpoint {
+        host,
+        port,
+        security: match security {
+            MailSecurity::Tls => Security::Tls,
+            MailSecurity::Starttls => Security::Starttls,
+        },
     }
 }
 

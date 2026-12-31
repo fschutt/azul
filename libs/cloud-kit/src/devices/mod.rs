@@ -39,6 +39,7 @@
 //! | `space_change.rs` | another entry in the list of a space |
 //! | `with_passkey.rs` | an order that the person confirms with a passkey |
 //! | `mail_server.rs` | a mail server that stores a copy of each mail |
+//! | `mail_address.rs` | where the mail server of a team is, for the mail programs of everybody |
 //! | `words.rs` | the six words that both screens show |
 //!
 //! Every function here waits for the network or the disk, so none is called from the thread of a window.
@@ -63,6 +64,7 @@ mod link_visit;
 mod links;
 #[cfg(any(test, feature = "testing"))]
 pub mod links_memory;
+mod mail_address;
 mod mail_server;
 mod months;
 mod names;
@@ -111,6 +113,7 @@ pub use key_round::{KeyClock, KeyRound, KeysLeft};
 pub use link_drive::LinkDrive;
 pub use link_visit::{Does, LinkVisit, NoFile};
 pub use links::{LinkFault, MadeLink, MyLinks, Renewed, Share, SpaceLinks};
+pub use mail_address::{AddressIs, BadAddress, MailAddress, MailDoor, MailSecurity};
 pub use mail_server::{MailServer, MailServerStands, RequestIs};
 pub use names::Called;
 pub use new_ways::{Counts, MadeWays, NewWay, OthersThatWait, WayTexts};

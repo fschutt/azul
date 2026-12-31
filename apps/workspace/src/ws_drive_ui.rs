@@ -40,6 +40,9 @@ fn foot(app: &RefAny, go: Dom) -> Dom {
 
 fn remove(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let mut rows = vec![heading(&t("azworkspace-drive-sheet-remove")), plain(&t("azworkspace-drive-remove-lead"))];
+    if let Some(request) = ws.workspace.drive.request_short() {
+        rows.push(plain(&t_args("azworkspace-drive-remove-access", &[("request", Arg::from(request.as_str()))])).with_id("workspace-drive-remove-access"));
+    }
     rows.extend(said(ws));
     rows.push(foot(app, danger(app, "azworkspace-drive-remove-go", "workspace-drive-remove-go", act(DriveAct::Remove))));
     rows
