@@ -156,8 +156,8 @@ impl World {
             let place = company.place();
             (ChainId::team_log(company.account()), place.seq, place.hash)
         });
-        let hash = self.last.expect("a first entry");
-        let list = (ChainId::space(PLANS), self.place().space_chain.seq, hash);
+        let last = self.place().space_chain;
+        let list = (ChainId::space(PLANS), last.seq, last.hash);
         let ends = logs.into_iter().chain([list]);
         let rows = ends.map(|(chain, seq, hash)| RestoreRow::Chain {
             head: azlin_chain::Head { chain, seq, hash },
@@ -205,7 +205,7 @@ impl World {
             space_chain: Place {
                 seq: self.rows.last().expect("a first entry").seq,
                 hash: self.last.expect("a first entry"),
-                restores: RestoreEpoch::ZERO,
+                restores: self.restore,
             },
             team_log: self.ours.place(),
         }

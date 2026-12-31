@@ -7,7 +7,7 @@ use azlin_guest_proof::{compare, OwnRoot};
 use azlin_keys::strong::person::PersonKey;
 use azlin_known::{Read, Why};
 use azlin_regbase::{
-    document_verifier, Beside, EntryRead, Fits, Kept, PasskeyProof, Place, ReadList,
+    document_verifier, Beside, EndOfList, EntryRead, Fits, Kept, PasskeyProof, Place, ReadList,
 };
 use azlin_seams::{AccountId, ChainSeq, DeviceId, Hash48, MemberId, RestoreEpoch, Stamp};
 use azlin_spaces::PersonSays;
@@ -200,11 +200,16 @@ impl TeamLog {
     }
 
     fn line(&self, at: ChainSeq) -> Option<&Line> {
-        let found = self
-            .lines
-            .binary_search_by_key(&at, |line| line.entry.seq)
-            .ok()?;
-        self.lines.get(found).map(Arc::as_ref)
+        line(&self.lines, at)
+    }
+
+    /// The entries as they were read, without the team that comes out of them.
+    pub(super) fn read_so_far(&self) -> TeamEntries {
+        TeamEntries {
+            lines: self.lines.clone(),
+            seen: self.seen,
+            history: self.history.clone(),
+        }
     }
 
     /// The newest signed head that this device knows. It goes to the disk, so that a list which leaves something out is
@@ -478,14 +483,67 @@ impl ReadList for TeamLog {
     }
 
     fn entry(&self, seq: ChainSeq) -> EntryRead {
-        match self.line(seq) {
-            Some(line) => EntryRead::Hash(line.entry.hash),
-            None => EntryRead::NotReadYet,
-        }
+        entry(&self.lines, seq)
     }
 
     fn kept_since(&self, restores: RestoreEpoch) -> Kept {
         self.history.kept_since(restores)
+    }
+}
+
+/// The entries of a team log, for whoever compares places with them ([`Place::fits`]). A copy costs little: the entries themselves are
+/// shared with the log.
+#[derive(Clone)]
+pub(super) struct TeamEntries {
+    lines: Vec<Arc<Line>>,
+    seen: Option<SeenHead>,
+    history: History,
+}
+
+impl TeamEntries {
+    /// The end of the log by the newest signed head that this device knows.
+    pub(super) fn end(&self) -> Option<EndOfList> {
+        self.seen.map(end_by)
+    }
+}
+
+impl ReadList for TeamEntries {
+    fn restores(&self) -> RestoreEpoch {
+        self.history.newest()
+    }
+
+    fn entry(&self, seq: ChainSeq) -> EntryRead {
+        entry(&self.lines, seq)
+    }
+
+    fn kept_since(&self, restores: RestoreEpoch) -> Kept {
+        self.history.kept_since(restores)
+    }
+}
+
+impl fmt::Debug for TeamEntries {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "TeamEntries({})", self.lines.len())
+    }
+}
+
+fn line(lines: &[Arc<Line>], at: ChainSeq) -> Option<&Line> {
+    let found = lines.binary_search_by_key(&at, |line| line.entry.seq);
+    lines.get(found.ok()?).map(Arc::as_ref)
+}
+
+fn entry(lines: &[Arc<Line>], seq: ChainSeq) -> EntryRead {
+    match line(lines, seq) {
+        Some(line) => EntryRead::Hash(line.entry.hash),
+        None => EntryRead::NotReadYet,
+    }
+}
+
+/// How far a list goes by a signed head of it.
+pub(super) const fn end_by(head: SeenHead) -> EndOfList {
+    EndOfList {
+        last: head.place,
+        signed_at: head.signed,
     }
 }
 

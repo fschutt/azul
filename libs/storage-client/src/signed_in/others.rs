@@ -20,7 +20,7 @@ use azlin_chain::{DocumentVerifier, GroupTime, HeadPin, Restores, Running, Signe
 use azlin_contract::native::Status;
 use azlin_guest_proof::{Account, Head, KeyNow, Keys, NoProof, WhoIsWrong};
 use azlin_known::{Read, Why};
-use azlin_regbase::{document_verifier, Place};
+use azlin_regbase::{document_verifier, EndOfList, Fits, Place};
 use azlin_seams::{AccountId, Epoch, Hash48, MemberId, RestoreEpoch, SpaceId, Stamp};
 use azlin_spaces::{GrantRole, Grantee, LetIn, OtherTeam, SpaceState, TableName, ToAsk};
 use azlin_wire::{
@@ -155,6 +155,23 @@ impl Others {
     pub(super) fn signed(&self, account: AccountId) -> Option<Stamp> {
         let head = self.accounts.get(&account)?.team.head()?;
         Some(head.told().signed)
+    }
+
+    /// How a place in the log of another account fits what was shown of that log ([`OtherTeam::fits`]). `None`: no entry of the member list
+    /// has let in anybody of that account.
+    pub(super) fn fits(&self, account: &AccountId, place: &Place) -> Option<Fits> {
+        self.accounts
+            .get(account)
+            .map(|known| known.team.fits(place))
+    }
+
+    /// The end of the log of another account, by the newest signed head that came with a proof.
+    pub(super) fn end(&self, account: &AccountId) -> Option<EndOfList> {
+        let head = self.accounts.get(account)?.team.head()?.told();
+        Some(EndOfList {
+            last: head.place,
+            signed_at: head.signed,
+        })
     }
 
     /// For each account with a guest in this space: the highest place of its log that this device knows
