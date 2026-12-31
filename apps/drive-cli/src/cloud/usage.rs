@@ -73,7 +73,8 @@ commands:
                                  mail-server alone lists the servers; mail-server REQUEST --end
                                  --yes takes one out, and the mails that are there stay.
                                  --domain D [--host H] tells everybody's AzMail where the server
-                                 of the addresses in D is (H; without it mail.D)
+                                 of the addresses in D is (H, a name below D; without it mail.D);
+                                 --domain D --end --yes takes that back
   people                         who is in an account on storage servers. people invite --name N
                                  --out F invites somebody: F gets a line that is a secret. That
                                  person runs people come --invitation F --recovery-out P --yes,

@@ -321,7 +321,7 @@ programs made.",
     CommandSpec {
         name: "cloud mail-server",
         summary: "let your own mail server store a copy of each mail",
-        usage: "cloud mail-server [<file|-> --out FILE [--domain DOMAIN [--host HOST]] | --domain DOMAIN [--host HOST] | [REQUEST] --end --yes]",
+        usage: "cloud mail-server [<file|-> --out FILE [--domain DOMAIN [--host HOST]] | --domain DOMAIN [--host HOST] | [REQUEST | --domain DOMAIN] --end --yes]",
         details: "Lets a mail server of your own put a copy of each mail into the drive, in an account on storage servers. On the server, \
 azdrive deliver key prints one line with its public key; that line is no secret, and it comes in as a file or on standard input. The server \
 can put mails into its mailbox in the drive, and it can read nothing there. --out gets one line for AzWorkspace, which writes the \
@@ -330,12 +330,13 @@ command a second time for the same server gives it a new key: the mailbox stays,
 Without more words it lists the mail servers. REQUEST --end --yes takes one out: it stores no mail any more, and the mails that are there stay. \
 REQUEST is the first eight digits in the list; AzWorkspace shows the same ones.\n\n\
 --domain writes into the signed log of the team where the mail server of these addresses is. Then everybody's AzMail finds it. Only an owner or \
-an admin can do that. The servers of the storage can read it, and it stays in the log for good. --end --yes without a REQUEST says that there is \
-no mail server any more; the last server that is taken out says it too.",
+an admin can do that. The server has a name at the domain, because AzMail gives a password to no other one. A team with addresses at two domains \
+gives the command once for each. The servers of the storage can read it, and it stays in the log for good. --domain DOMAIN --end --yes says that \
+there is no server for these addresses any more, and --end --yes alone says it of all; the last server that is taken out says that too.",
         flags: &[
             valued("out", "FILE", "the file for the line that AzWorkspace takes"),
             valued("domain", "DOMAIN", "the part of the addresses behind the @, for example example.org"),
-            valued("host", "HOST", "the name of the mail server; without it mail.DOMAIN"),
+            valued("host", "HOST", "the name of the mail server, at the domain; without it mail.DOMAIN"),
             switch("end", "take the mail server out"),
             switch("yes", "confirm it"),
         ],
