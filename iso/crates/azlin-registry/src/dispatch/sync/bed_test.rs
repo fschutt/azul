@@ -359,7 +359,7 @@ impl Bed {
 
     // ---- heads ----
 
-    /// The entry with this number, and its object among the packs of the space.
+    /// An entry with this number that is made for the place behind the newest head, and its object among the packs of the space.
     pub fn writes_entry(&mut self, number: u64) -> (EntryRef, Named) {
         self.drawn += 1;
         let mut name = [0; EntryName::LEN];
@@ -372,7 +372,10 @@ impl Bed {
                 hash: Hash48::from_bytes(hash),
             },
             name: EntryName::from_bytes(name),
-            replaced: Replaced::Nothing,
+            replaced: match self.newest() {
+                None => Replaced::Nothing,
+                Some(at) => Replaced::Head(at.hash),
+            },
         };
         let object = Named {
             name: ObjectName::Repository {
