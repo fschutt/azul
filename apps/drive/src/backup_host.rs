@@ -58,7 +58,7 @@ const TERMS: [(&str, u32); 3] = [
 ];
 /// The sets of one server that are looked through for its newest backup.
 const SETS_LOOKED_AT: usize = 50;
-/// The public key's file in the line for the server: `azdrive keygen backups` writes it.
+/// The public key's file in the line for the server: `azdrive key create backups` writes it.
 const LOGIN_LINE: &str =
     "azdrive login --from-link drive.json --credentials credentials.json --recipient backups.pub";
 

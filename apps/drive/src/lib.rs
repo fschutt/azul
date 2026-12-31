@@ -939,7 +939,7 @@ impl Slot {
     }
 
     /// A drive in which this app seals every file before it leaves the computer: an Azlin drive, or the files of a space.
-    pub fn is_encrypted_by_us(&self) -> bool {
+    pub fn seals_here(&self) -> bool {
         self.entry.azlin().is_some() || self.entry.space().is_some()
     }
 
@@ -961,7 +961,7 @@ impl Slot {
             "folder_special"
         } else if self.is_local() {
             "storage"
-        } else if self.is_encrypted_by_us() {
+        } else if self.seals_here() {
             "cloud_done"
         } else if let Some(spec) = azul_storage::catalog::service_of(&self.entry)
             .filter(|_| !matches!(self.entry.location, DriveLocation::S3 { .. }))

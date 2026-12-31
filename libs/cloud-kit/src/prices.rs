@@ -1,6 +1,6 @@
 //! The prices of a storage operator, checked with what this computer knows of the operator before anything is shown.
 //!
-//! A token server sells from a ladder its operator signed (`azctl prices apply`). It hands out the signed ladder with
+//! A token server sells from a ladder its operator signed (`azctl price apply`). It hands out the signed ladder with
 //! the tier list ([`TiersAnswer::signed`]), and an app takes the prices for the operator's only when that signature
 //! is right and every tier on sale is the signed one: whoever can change the answer or the server's database can
 //! close a tier, and cannot sell it for another price.

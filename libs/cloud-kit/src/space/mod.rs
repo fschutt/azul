@@ -63,6 +63,7 @@ use azul_crypto::kdf::blake3_derive_key;
 use azul_storage::{
     crypto::{device::store_drive_key, DriveKey, Zeroizing},
     encrypted::AutoEncrypted,
+    footprint::Protection,
     keyring::{KeyringError, KeyringStore},
     meta::RestoreSource,
     restore::RestoreNotice,
@@ -267,5 +268,9 @@ impl KeyringStore for OneKey {
 
     fn delete(&self, _key: &str) -> Result<(), KeyringError> {
         Err(KeyringError::Failed(String::from("the key of a space cannot be taken out here")))
+    }
+
+    fn protection(&self) -> Protection {
+        Protection::Memory
     }
 }

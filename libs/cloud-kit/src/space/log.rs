@@ -525,8 +525,8 @@ impl SpaceLog {
             Moved::Yes(base) => {
                 self.are_named(&head.needs);
                 turn.note.stand_on(base.entry(), Some(state));
-                // When the disk does not take it, the note there still says that the entry is on its way. The next look after a start finds
-                // it as the head, so this is no reason to call the change lost.
+                // drop: the note on the disk still says that the entry is on its way. The next look after a start finds it as the head, so
+                // a disk that is full is no reason to call the change lost.
                 let _ = self.file.write(&turn.note);
                 self.may_write();
                 self.show(turn, base)?;

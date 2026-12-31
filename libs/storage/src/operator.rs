@@ -6,7 +6,7 @@
 //! [`crate::trust::TrustClass::Operator`]: it sends to the hosts of that card and to no other, so neither
 //! `drives.json` nor a node list nor an answer of the operator can send a signed request or a drive token elsewhere.
 //!
-//! The test cluster of a developer (`azctl dev up`) is an operator marked [`OperatorTrust::is_test`]. It is reached on
+//! The test cluster of a developer (`azctl dev start`) is an operator marked [`OperatorTrust::is_test`]. It is reached on
 //! this computer only: `127.0.0.1`, `::1` and `localhost`. An operator that is no test cluster never is.
 
 use std::fmt;

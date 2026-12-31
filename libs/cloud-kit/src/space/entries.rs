@@ -88,10 +88,10 @@ impl Entries {
         let Some(file) = self.file(&hash) else {
             return;
         };
-        // A disk that is full costs one more question to the storage later.
         if let Ok(sealed) = self.key.seal(context(&hash).as_bytes(), bytes) {
             let folder = file.parent().map(durable::create_private_dirs);
             if let Some(Ok(())) = folder {
+                // drop: a disk that is full costs one more question to the storage later
                 let _ = durable::replace_cache_private(&file, &sealed);
             }
         }
