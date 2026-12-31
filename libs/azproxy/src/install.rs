@@ -373,7 +373,8 @@ pub fn probe_script(stage: &str, instance: &Instance) -> String {
     let user_lines = match instance.mode() {
         Mode::System => String::new(),
         Mode::User => "XDG_RUNTIME_DIR=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"; export XDG_RUNTIME_DIR\n\
-             if systemctl --user show-environment >/dev/null 2>&1; then echo 'USER_SYSTEMD=1'; else echo 'USER_SYSTEMD=0'; fi\n\
+             DBUS_SESSION_BUS_ADDRESS=\"${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}\"; export DBUS_SESSION_BUS_ADDRESS\n\
+             if [ -d /run/systemd/system ] && systemctl --user show-environment >/dev/null 2>&1; then echo 'USER_SYSTEMD=1'; else echo 'USER_SYSTEMD=0'; fi\n\
              echo \"PORT_START=$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start 2>/dev/null)\"\n"
             .to_string(),
     };
@@ -384,6 +385,8 @@ pub fn probe_script(stage: &str, instance: &Instance) -> String {
          if [ \"$(id -u)\" = 0 ]; then echo 'PRIVILEGE=root'; elif sudo -n true 2>/dev/null; then echo 'PRIVILEGE=sudo'; else echo 'PRIVILEGE=none'; fi\n\
          if [ -d /run/systemd/system ]; then echo 'SYSTEMD=1'; else echo 'SYSTEMD=0'; fi\n\
          {user_lines}echo \"INSTALLED=$({binary} version 2>/dev/null | head -n 1)\"\n\
+         PATH_BIN=$(command -v azproxy 2>/dev/null || true)\n\
+         case \"$PATH_BIN\" in /*) REAL_PATH=$(readlink -f \"$PATH_BIN\" 2>/dev/null || echo \"$PATH_BIN\"); REAL_BIN=$(readlink -f \"{binary}\" 2>/dev/null || echo \"{binary}\"); if [ \"$REAL_PATH\" != \"$REAL_BIN\" ]; then echo \"SHADOW_BIN=$PATH_BIN\"; fi ;; esac\n\
          if [ -e \"{config}\" ] || [ -e \"{root}\" ]; then echo 'SETTINGS=1'; else echo 'SETTINGS=0'; fi\n\
          if command -v ss >/dev/null 2>&1; then for P in 80 443; do if [ -z \"$(ss -Hltn \"sport = :$P\" 2>/dev/null)\" ]; then echo \"FREE_$P=1\"; fi; done; fi\n\
          if mkdir -m 0700 {stage} 2>/dev/null; then echo 'STAGE=ok'; else echo 'STAGE=no'; fi\n",
@@ -411,11 +414,8 @@ pub fn parse_probe(output: &Output, mode: Mode) -> Result<Facts, Failure> {
     if mode == Mode::System && (value("PRIVILEGE") == "none" || value("PRIVILEGE").is_empty()) {
         return Err(unfit("no-sudo", "the user is not root and sudo asks for a password; use root, allow sudo without a password for this user, or install the proxy as a service of this user: --mode user"));
     }
-    if value("SYSTEMD") != "1" {
+    if mode == Mode::System && value("SYSTEMD") != "1" {
         return Err(unfit("no-systemd", "it does not run systemd; this version installs a systemd service only"));
-    }
-    if mode == Mode::User && value("USER_SYSTEMD") != "1" {
-        return Err(unfit("no-user-systemd", "the user has no systemd manager of its own (systemctl --user does not answer). Let it keep one: as root on the server run loginctl enable-linger USER"));
     }
     if value("STAGE") != "ok" {
         return Err(unfit("no-stage", "a private folder cannot be made in /tmp"));
@@ -539,10 +539,119 @@ pub fn install_script(stage: &str, sha256: &str, bind: &str, port: u16, force_co
         ),
         Mode::User => (String::new(), "install -d -m 0700 \"$ROOT\"\ninstall -d -m 0755 \"$(dirname \"$BIN\")\" \"$(dirname \"$UNIT\")\"\n".to_string(), String::new(), "systemctl --user"),
     };
-    // A service of the user lives on after the user signs out only when the manager of the user lingers.
-    let linger = match instance.mode() {
-        Mode::System => "",
-        Mode::User => "if [ \"$(loginctl show-user \"$(id -un)\" -p Linger --value 2>/dev/null || true)\" = yes ]; then echo 'LINGER=yes'; elif loginctl enable-linger >/dev/null 2>&1; then echo 'LINGER=yes'; CHANGED=1; else echo 'LINGER=no'; fi\n",
+    // A service of the user uses systemd when its manager answers and lingers; otherwise it runs detached under azlin-service-parent.
+    let service_block = match instance.mode() {
+        Mode::System => format!(
+            "$SUDO \"$BIN\" print-unit --root \"$ROOT\"{instance_flag} > \"$STAGE/unit\"\n\
+             if ! $SUDO test -f \"$UNIT\" || ! $SUDO cmp -s \"$STAGE/unit\" \"$UNIT\"; then\n\
+               $SUDO install -m 0644 \"$STAGE/unit\" \"$UNIT\"\n\
+               {systemctl} daemon-reload\n\
+               UNIT_CHANGED=1\n\
+               CHANGED=1\n\
+             fi\n\
+             {systemctl} enable {service} >/dev/null 2>&1 || true\n\
+             ACTIVE=$({query} is-active {service} 2>/dev/null || true)\n\
+             RUN_CHANGED=0\n\
+             if [ \"$ACTIVE\" = active ]; then\n\
+               MAINPID=$({query} show -p MainPID --value {service} 2>/dev/null || true)\n\
+               case \"$MAINPID\" in\n\
+                 ''|0|*[!0-9]*) ;;\n\
+                 *)\n\
+                   if $SUDO test -r \"/proc/$MAINPID/exe\" && ! $SUDO cmp -s \"$STAGE/azproxy\" \"/proc/$MAINPID/exe\" 2>/dev/null; then\n\
+                     RUN_CHANGED=1\n\
+                     CHANGED=1\n\
+                   fi\n\
+                   ;;\n\
+               esac\n\
+             fi\n\
+             if [ \"$ACTIVE\" != active ]; then\n\
+               {systemctl} start {service}\n\
+               CHANGED=1\n\
+             elif [ \"$BIN_CHANGED\" = 1 ] || [ \"$CONF_CHANGED\" = 1 ] || [ \"$UNIT_CHANGED\" = 1 ] || [ \"$RUN_CHANGED\" = 1 ]; then\n\
+               {systemctl} restart {service}\n\
+             fi\n"
+        ),
+        Mode::User => format!(
+            "USER_SYSTEMD=0\n\
+             if [ -d /run/systemd/system ] && systemctl --user show-environment >/dev/null 2>&1; then USER_SYSTEMD=1; fi\n\
+             LINGER=no\n\
+             if [ \"$USER_SYSTEMD\" = 1 ]; then\n\
+               if [ \"$(loginctl show-user \"$(id -un)\" -p Linger --value 2>/dev/null || true)\" = yes ]; then\n\
+                 LINGER=yes\n\
+               elif loginctl enable-linger >/dev/null 2>&1; then\n\
+                 LINGER=yes\n\
+                 CHANGED=1\n\
+               fi\n\
+             fi\n\
+             PID_FILE=\"$ROOT/serve.pid\"\n\
+             OLD_PID=''\n\
+             if [ -f \"$PID_FILE\" ]; then\n\
+               P=$(cat \"$PID_FILE\" 2>/dev/null || true)\n\
+               case \"$P\" in ''|*[!0-9]*) ;; *) if kill -0 \"$P\" 2>/dev/null; then OLD_PID=$P; fi ;; esac\n\
+             fi\n\
+             stop_old_pid() {{\n\
+               if [ -n \"$OLD_PID\" ]; then\n\
+                 kill -TERM \"$OLD_PID\" 2>/dev/null || true\n\
+                 for _ in $(seq 1 15); do kill -0 \"$OLD_PID\" 2>/dev/null || break; sleep 1; done\n\
+                 if kill -0 \"$OLD_PID\" 2>/dev/null; then kill -KILL \"$OLD_PID\" 2>/dev/null || true; sleep 1; fi\n\
+               fi\n\
+               rm -f -- \"$PID_FILE\"\n\
+             }}\n\
+             if [ \"$USER_SYSTEMD\" = 1 ] && [ \"$LINGER\" = yes ]; then\n\
+               stop_old_pid\n\
+               $SUDO \"$BIN\" print-unit --root \"$ROOT\"{instance_flag} > \"$STAGE/unit\"\n\
+               if ! $SUDO test -f \"$UNIT\" || ! $SUDO cmp -s \"$STAGE/unit\" \"$UNIT\"; then\n\
+                 $SUDO install -m 0644 \"$STAGE/unit\" \"$UNIT\"\n\
+                 {systemctl} daemon-reload\n\
+                 UNIT_CHANGED=1\n\
+                 CHANGED=1\n\
+               fi\n\
+               {systemctl} enable {service} >/dev/null 2>&1 || true\n\
+               ACTIVE=$({query} is-active {service} 2>/dev/null || true)\n\
+               RUN_CHANGED=0\n\
+               if [ \"$ACTIVE\" = active ]; then\n\
+                 MAINPID=$({query} show -p MainPID --value {service} 2>/dev/null || true)\n\
+                 case \"$MAINPID\" in\n\
+                   ''|0|*[!0-9]*) ;;\n\
+                   *)\n\
+                     if [ -r \"/proc/$MAINPID/exe\" ] && ! cmp -s \"$STAGE/azproxy\" \"/proc/$MAINPID/exe\" 2>/dev/null; then\n\
+                       RUN_CHANGED=1\n\
+                       CHANGED=1\n\
+                     fi\n\
+                     ;;\n\
+                 esac\n\
+               fi\n\
+               if [ \"$ACTIVE\" != active ]; then\n\
+                 {systemctl} start {service}\n\
+                 CHANGED=1\n\
+               elif [ \"$BIN_CHANGED\" = 1 ] || [ \"$CONF_CHANGED\" = 1 ] || [ \"$UNIT_CHANGED\" = 1 ] || [ \"$RUN_CHANGED\" = 1 ]; then\n\
+                 {systemctl} restart {service}\n\
+               fi\n\
+             else\n\
+               if [ \"$USER_SYSTEMD\" = 1 ]; then {systemctl} disable --now {service} >/dev/null 2>&1 || true; fi\n\
+               RUN_CHANGED=0\n\
+               if [ -n \"$OLD_PID\" ] && [ -r \"/proc/$OLD_PID/exe\" ] && ! cmp -s \"$STAGE/azproxy\" \"/proc/$OLD_PID/exe\" 2>/dev/null; then\n\
+                 RUN_CHANGED=1\n\
+                 CHANGED=1\n\
+               fi\n\
+               if [ -z \"$OLD_PID\" ] || [ \"$BIN_CHANGED\" = 1 ] || [ \"$CONF_CHANGED\" = 1 ] || [ \"$RUN_CHANGED\" = 1 ]; then\n\
+                 stop_old_pid\n\
+                 (\n\
+                   umask 077\n\
+                   unset INVOCATION_ID SYSTEMD_EXEC_PID WATCHDOG_PID\n\
+                   if command -v setsid >/dev/null 2>&1; then\n\
+                     setsid \"$BIN\" serve --config \"$CONF\" --root \"$ROOT\" </dev/null >>\"$ROOT/serve.log\" 2>&1 8<&- &\n\
+                   else\n\
+                     nohup \"$BIN\" serve --config \"$CONF\" --root \"$ROOT\" </dev/null >>\"$ROOT/serve.log\" 2>&1 8<&- &\n\
+                   fi\n\
+                   echo $! > \"$PID_FILE\"\n\
+                 )\n\
+                 CHANGED=1\n\
+               fi\n\
+             fi\n\
+             echo \"USER_SYSTEMD=$USER_SYSTEMD\"\n\
+             echo \"LINGER=$LINGER\"\n"
+        ),
     };
     format!(
         r#"set -eu
@@ -619,22 +728,7 @@ case "$CONTROL_RC:$CONTROL_OUT" in
 esac
 {owner}printf '%s\n' "$KEYS" | grep -E '^(BRIDGE_PUBLIC|LINK_ID)='
 case "$KEYS" in *AZ-STATE=changed*) CHANGED=1 ;; esac
-$SUDO "$BIN" print-unit --root "$ROOT"{instance_flag} > "$STAGE/unit"
-if ! $SUDO test -f "$UNIT" || ! $SUDO cmp -s "$STAGE/unit" "$UNIT"; then
-  $SUDO install -m 0644 "$STAGE/unit" "$UNIT"
-  {systemctl} daemon-reload
-  UNIT_CHANGED=1
-  CHANGED=1
-fi
-{systemctl} enable {service} >/dev/null 2>&1 || true
-ACTIVE=$({query} is-active {service} 2>/dev/null || true)
-if [ "$ACTIVE" != active ]; then
-  {systemctl} start {service}
-  CHANGED=1
-elif [ "$BIN_CHANGED" = 1 ] || [ "$CONF_CHANGED" = 1 ] || [ "$UNIT_CHANGED" = 1 ]; then
-  {systemctl} restart {service}
-fi
-{linger}echo "VERSION=$("$BIN" version | head -n 1)"
+{service_block}echo "VERSION=$("$BIN" version | head -n 1)"
 if [ "$CHANGED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchanged'; fi
 "#,
         stage = sh_quote(stage),
@@ -657,17 +751,38 @@ if [ "$CHANGED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchang
 #[must_use]
 pub fn check_script(instance: &Instance) -> String {
     let (service, config, root, binary, journal) = (instance.service(), instance.config_path(), instance.root(), instance.binary(), instance.journal());
-    let (privilege, query) = match instance.mode() {
-        Mode::System => ("if [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n".to_string(), "systemctl"),
-        Mode::User => (instance.privilege(), "systemctl --user"),
+    let (privilege, state_fn, log_lines) = match instance.mode() {
+        Mode::System => (
+            "if [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n".to_string(),
+            format!("service_state() {{ systemctl is-active {service} 2>/dev/null || true; }}\n"),
+            format!("{journal} -n 12 --no-pager 2>&1 | sed 's/^/LOG=/' || true"),
+        ),
+        Mode::User => (
+            instance.privilege(),
+            format!(
+                "ROOT={root}\n\
+                 pid_alive() {{\n\
+                   [ -f \"$ROOT/serve.pid\" ] || return 1\n\
+                   P=$(cat \"$ROOT/serve.pid\" 2>/dev/null || true)\n\
+                   case \"$P\" in ''|*[!0-9]*) return 1 ;; esac\n\
+                   kill -0 \"$P\" 2>/dev/null\n\
+                 }}\n\
+                 service_state() {{\n\
+                   S=$(systemctl --user is-active {service} 2>/dev/null || true)\n\
+                   if [ \"$S\" = active ] || pid_alive; then echo active; else echo \"${{S:-inactive}}\"; fi\n\
+                 }}\n"
+            ),
+            format!("if [ -f \"$ROOT/serve.log\" ]; then tail -n 12 \"$ROOT/serve.log\" 2>&1 | sed 's/^/LOG=/' || true; else {journal} -n 12 --no-pager 2>&1 | sed 's/^/LOG=/' || true; fi"),
+        ),
     };
     format!(
         r#"set -u
-{privilege}for _ in $(seq 1 20); do
-  if [ "$({query} is-active {service} 2>/dev/null || true)" = active ]; then break; fi
+{privilege}{state_fn}for _ in $(seq 1 20); do
+  if [ "$(service_state)" = active ]; then break; fi
   sleep 1
 done
-echo "SERVICE=$({query} is-active {service} 2>/dev/null || true)"
+STATE=$(service_state)
+echo "SERVICE=$STATE"
 PORT=$(sed -n 's/^port //p' {config} | head -n 1)
 HOST=$(sed -n 's/^bind //p' {config} | head -n 1)
 case "$HOST" in 0.0.0.0) HOST=127.0.0.1 ;; '::') HOST='::1' ;; esac
@@ -681,7 +796,13 @@ echo "BIND=$(sed -n 's/^bind //p' {config} | head -n 1)"
 echo "PORT=$PORT"
 echo "HTTP=$CODE"
 if grep -q '^https-bind ' {config}; then echo 'HTTPS=on'; else echo 'HTTPS=off'; fi
-echo "REDIRECT=$(sed -n 's/^redirect-port //p' {config} | head -n 1)"
+HTTPS_PORT=$(sed -n 's/^https-port //p' {config} | head -n 1)
+REDIRECT_PORT=$(sed -n 's/^redirect-port //p' {config} | head -n 1)
+echo "HTTPS_PORT=$HTTPS_PORT"
+echo "REDIRECT=$REDIRECT_PORT"
+case "$HTTPS_PORT" in ''|0|*[!0-9]*) HTTPS_PORT=443 ;; esac
+CHECK_PORTS="$HTTPS_PORT"
+case "$REDIRECT_PORT" in ''|0|*[!0-9]*) ;; *) if [ "$REDIRECT_PORT" != "$CHECK_PORTS" ]; then CHECK_PORTS="$CHECK_PORTS $REDIRECT_PORT"; fi ;; esac
 if $SUDO find {root}/networks -maxdepth 5 -name bundle.pem -path '*/sites/*/tls/*' 2>/dev/null | grep -q .; then echo 'CERTIFICATE=present'; else echo 'CERTIFICATE=none'; fi
 FIREWALL=none
 CLOSED=''
@@ -695,32 +816,35 @@ if command -v ufw > /dev/null 2>&1; then
   fi
 fi
 if [ "$FIREWALL" != ufw ] && command -v firewall-cmd > /dev/null 2>&1; then
-  if STATE=$($SUDO env LC_ALL=C firewall-cmd --state 2>&1); then
-    if [ "$STATE" = running ]; then FIREWALL=firewalld; else FIREWALL=not-known; fi
-  elif [ "$STATE" != 'not running' ]; then
+  if STATE_FW=$($SUDO env LC_ALL=C firewall-cmd --state 2>&1); then
+    if [ "$STATE_FW" = running ]; then FIREWALL=firewalld; else FIREWALL=not-known; fi
+  elif [ "$STATE_FW" != 'not running' ]; then
     FIREWALL=not-known
   fi
 fi
 if [ "$FIREWALL" = not-known ]; then
-  CLOSED=' 443 80'
+  CLOSED=" $CHECK_PORTS"
 elif [ "$FIREWALL" = ufw ]; then
-  for P in 443 80; do
+  for P in $CHECK_PORTS; do
     printf '%s\n' "$SAID" | grep -Eq "^$P(/tcp)?[[:space:]]+ALLOW" || CLOSED="$CLOSED $P"
   done
 elif [ "$FIREWALL" = firewalld ]; then
   PORTS=$($SUDO firewall-cmd --list-ports 2>/dev/null || true)
   SERVICES=$($SUDO firewall-cmd --list-services 2>/dev/null || true)
-  for P in 443 80; do
-    if [ "$P" = 443 ]; then NAMED=https; else NAMED=http; fi
+  for P in $CHECK_PORTS; do
+    NAMED=''
+    if [ "$P" = 443 ]; then NAMED=https; elif [ "$P" = 80 ]; then NAMED=http; fi
     case " $PORTS " in *" $P/tcp "*) continue ;; esac
-    case " $SERVICES " in *" $NAMED "*) continue ;; esac
+    if [ -n "$NAMED" ]; then
+      case " $SERVICES " in *" $NAMED "*) continue ;; esac
+    fi
     CLOSED="$CLOSED $P"
   done
 fi
 echo "FIREWALL=$FIREWALL"
 echo "FIREWALL_CLOSED=$CLOSED"
-if [ "$({query} is-active {service} 2>/dev/null || true)" != active ]; then
-  {journal} -n 12 --no-pager 2>&1 | sed 's/^/LOG=/' || true
+if [ "$STATE" != active ]; then
+  {log_lines}
 fi
 "#
     )
@@ -729,8 +853,8 @@ fi
 /// The sentence about the firewall of the server: `ufw` or `firewalld` is on and does not list the port of HTTPS (443) or of the
 /// redirect (80), or the server did not say it. `None` when there is no such firewall or both ports are listed. The ports may be open by a rule that is
 /// not named for them (an application profile), so the sentence says what to do if visitors cannot connect.
-fn firewall_sentence(which: Option<&str>, closed: Option<&str>) -> Option<String> {
-    let ports: Vec<&str> = closed?.split_whitespace().filter(|port| matches!(*port, "443" | "80")).collect();
+fn firewall_sentence(which: Option<&str>, closed: Option<&str>, configured: &[u16]) -> Option<String> {
+    let ports: Vec<&str> = closed?.split_whitespace().filter(|port| port.parse::<u16>().ok().is_some_and(|n| n != 0 && configured.contains(&n))).collect();
     if ports.is_empty() {
         return None;
     }
@@ -886,6 +1010,9 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     // The folder is taken away again when anything stops the install before the script that does it itself.
     let mut staged = crate::remote::Stage::new(&remote, &stage);
     let facts = parse_probe(&probed, mode)?;
+    if let Some(shadow) = pick(&probed, "SHADOW_BIN").filter(|path| !path.is_empty()) {
+        on(&Event::Note(format!("warning: {shadow} on PATH shadows {}", instance.binary().replace("$HOME", "~"))));
+    }
     // A new server that the Internet reaches is there for visitors. One that has settings keeps them, and a port that another program has is not taken.
     let by_itself = facts.is_fresh && facts.web_ports_free && mode == Mode::System && args.bind.is_none() && args.port.is_none() && https.is_none() && home.record(&name).is_err() && is_public_host(host);
     let https = if by_itself { https_lines(&InstallArgs { https_bind: Some("0.0.0.0".to_string()), ..args.clone() })? } else { https };
@@ -894,6 +1021,9 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
         if !low.is_empty() {
             let list = low.iter().map(u16::to_string).collect::<Vec<_>>().join(" and ");
             return Err(Failure::new(exit::REFUSED, "low-port", format!("a service of the user cannot listen on port {list}: this server lets a user take ports from {} up. Give ports from {} up (--port, --https-port, --redirect-port), or as root on the server let every user take them: sysctl -w net.ipv4.ip_unprivileged_port_start={}", facts.port_start, facts.port_start, low.iter().min().copied().unwrap_or(80))));
+        }
+        if args.https_bind.is_none() || args.redirect_port.is_none() {
+            on(&Event::Note(format!("warning: user-mode install without --https-bind / --redirect-port: mesh peer TLS rides on redirect-port (default 80; unprivileged >= {} in user mode, unless already configured)", facts.port_start)));
         }
     }
     // The files of the runner are found and read as soon as the CPU is known: a missing one stops the install before the proxy is copied.
@@ -960,7 +1090,20 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     let follows = home.record(&name).ok().and_then(|known| known.object);
     let wants_certificate = pick(&checked, "HTTPS").is_some_and(|word| word == "on") && pick(&checked, "CERTIFICATE").is_none_or(|word| word == "none");
     let https_on = pick(&checked, "HTTPS").is_some_and(|word| word == "on");
-    let firewall = if https_on { firewall_sentence(pick(&checked, "FIREWALL").as_deref(), pick(&checked, "FIREWALL_CLOSED").as_deref()) } else { None };
+    let firewall = if https_on {
+        let https_port = pick(&checked, "HTTPS_PORT").and_then(|p| p.parse::<u16>().ok()).filter(|p| *p != 0).unwrap_or(443);
+        let redirect_port = match pick(&checked, "REDIRECT") {
+            None => Some(80),
+            Some(text) => text.parse::<u16>().ok().filter(|p| *p != 0),
+        };
+        let mut configured = vec![https_port];
+        if let Some(redirect) = redirect_port {
+            configured.push(redirect);
+        }
+        firewall_sentence(pick(&checked, "FIREWALL").as_deref(), pick(&checked, "FIREWALL_CLOSED").as_deref(), &configured)
+    } else {
+        None
+    };
     let next = if follows.is_some() {
         format!("azproxy status --proxy {name}")
     } else {

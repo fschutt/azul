@@ -249,7 +249,7 @@ impl Instance {
     pub fn privilege(&self) -> String {
         match self.mode {
             Mode::System => system_privilege(&self.user()),
-            Mode::User => "SUDO=''; AS=''\nXDG_RUNTIME_DIR=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"; export XDG_RUNTIME_DIR\ncd /\n".to_string(),
+            Mode::User => "SUDO=''; AS=''\nXDG_RUNTIME_DIR=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"; export XDG_RUNTIME_DIR\nDBUS_SESSION_BUS_ADDRESS=\"${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}\"; export DBUS_SESSION_BUS_ADDRESS\ncd /\n".to_string(),
         }
     }
 

@@ -600,16 +600,17 @@ fn the_firewall_is_named_when_https_is_on_and_a_port_is_not_listed() {
 
 #[test]
 fn the_sentence_about_the_firewall_names_the_command_of_the_firewall_that_is_on() {
-    assert_eq!(firewall_sentence(Some("none"), Some("")), None);
-    assert_eq!(firewall_sentence(Some("ufw"), Some("")), None);
-    assert_eq!(firewall_sentence(Some("ufw"), None), None);
-    assert_eq!(firewall_sentence(None, Some(" 443")), None);
-    assert_eq!(firewall_sentence(Some("ufw"), Some(" 22 9999")), None, "only the two ports of visitors count");
-    assert_eq!(firewall_sentence(Some("ufw"), Some(" 80")).as_deref(), Some("the firewall of the server (ufw) does not list port 80: if visitors cannot connect, open it: sudo ufw allow 80/tcp"));
-    let sentence = firewall_sentence(Some("firewalld"), Some(" 443 80")).unwrap();
+    assert_eq!(firewall_sentence(Some("none"), Some(""), &[443, 80]), None);
+    assert_eq!(firewall_sentence(Some("ufw"), Some(""), &[443, 80]), None);
+    assert_eq!(firewall_sentence(Some("ufw"), None, &[443, 80]), None);
+    assert_eq!(firewall_sentence(None, Some(" 443"), &[443, 80]), None);
+    assert_eq!(firewall_sentence(Some("ufw"), Some(" 22 9999"), &[443, 80]), None, "only the configured ports of visitors count");
+    assert_eq!(firewall_sentence(Some("ufw"), Some(" 80"), &[443, 80]).as_deref(), Some("the firewall of the server (ufw) does not list port 80: if visitors cannot connect, open it: sudo ufw allow 80/tcp"));
+    assert_eq!(firewall_sentence(Some("ufw"), Some(" 8443 8080"), &[8443, 8080]).as_deref(), Some("the firewall of the server (ufw) does not list port 8443 and 8080: if visitors cannot connect, open them: sudo ufw allow 8443/tcp && sudo ufw allow 8080/tcp"));
+    let sentence = firewall_sentence(Some("firewalld"), Some(" 443 80"), &[443, 80]).unwrap();
     assert!(sentence.contains("(firewalld)") && sentence.contains("sudo firewall-cmd --permanent --add-port=443/tcp && sudo firewall-cmd --permanent --add-port=80/tcp && sudo firewall-cmd --reload"), "{sentence}");
-    assert_eq!(firewall_sentence(Some("not-known"), Some(" 443 80")).as_deref(), Some("the server did not say whether its firewall lets port 443 and 80 in: if visitors cannot connect, look at the firewall"));
-    assert_eq!(firewall_sentence(Some("pf"), Some(" 443")), None);
+    assert_eq!(firewall_sentence(Some("not-known"), Some(" 443 80"), &[443, 80]).as_deref(), Some("the server did not say whether its firewall lets port 443 and 80 in: if visitors cannot connect, look at the firewall"));
+    assert_eq!(firewall_sentence(Some("pf"), Some(" 443"), &[443, 80]), None);
 }
 
 #[test]
@@ -715,23 +716,28 @@ fn a_service_of_the_user_lives_in_the_home_of_the_user_and_needs_no_sudo() {
     assert!(!check.contains("sudo -n"), "{check}");
     let probe = probe_script("/tmp/x", &user);
     assert!(probe.contains("systemctl --user show-environment") && probe.contains("ip_unprivileged_port_start") && probe.contains("$HOME/.local/bin/azproxy version"), "{probe}");
+    assert!(script.contains("setsid \"$BIN\" serve --config \"$CONF\" --root \"$ROOT\"") && script.contains("serve.pid") && script.contains("/proc/$MAINPID/exe"), "{script}");
+    assert!(check.contains("serve.pid") && check.contains("HTTPS_PORT="), "{check}");
+    assert!(probe.contains("DBUS_SESSION_BUS_ADDRESS") && probe.contains("SHADOW_BIN="), "{probe}");
     // The scripts of a service of the system stay as they were.
     assert!(!probe_script("/tmp/x", &Instance::default()).contains("systemctl --user"));
     assert!(!install_script("/tmp/x", "ab", "0.0.0.0", 1, true, None, None, CONTROL, &Instance::default()).contains("systemctl --user"));
 }
 
 #[test]
-fn the_probe_of_a_service_of_the_user_needs_a_manager_of_the_user_and_no_sudo() {
+fn the_probe_of_a_service_of_the_user_allows_detached_fallback_without_systemd() {
     let facts = |text: &str| parse_probe(&Output { stdout: text.to_string(), ..Output::default() }, Mode::User);
     let no_sudo = PROBE_OK.replace("PRIVILEGE=sudo", "PRIVILEGE=none");
     let ok = facts(&format!("{no_sudo}USER_SYSTEMD=1\nPORT_START=80\n")).unwrap();
     assert_eq!(ok.port_start, 80);
     assert_eq!(facts(&format!("{no_sudo}USER_SYSTEMD=1\nPORT_START=\n")).unwrap().port_start, 1024);
-    assert_eq!(facts(&format!("{no_sudo}USER_SYSTEMD=0\n")).unwrap_err().code, "no-user-systemd");
-    assert_eq!(facts(&no_sudo).unwrap_err().code, "no-user-systemd");
-    let refused = parse_probe(&Output { stdout: no_sudo, ..Output::default() }, Mode::System).unwrap_err();
+    assert!(facts(&format!("{no_sudo}USER_SYSTEMD=0\n")).is_ok());
+    assert!(facts(&no_sudo).is_ok());
+    assert!(facts(&no_sudo.replace("SYSTEMD=1", "SYSTEMD=0")).is_ok());
+    let refused = parse_probe(&Output { stdout: no_sudo.clone(), ..Output::default() }, Mode::System).unwrap_err();
     assert_eq!(refused.code, "no-sudo");
     assert!(refused.message.contains("--mode user"), "{}", refused.message);
+    assert_eq!(parse_probe(&Output { stdout: PROBE_OK.replace("SYSTEMD=1", "SYSTEMD=0"), ..Output::default() }, Mode::System).unwrap_err().code, "no-systemd");
 }
 
 #[test]

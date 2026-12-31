@@ -170,7 +170,7 @@ impl Seen {
     }
 }
 
-/// The shell function that says what a service runs: `az_program NAME FILE SERVICE` prints `NAME_VERSION`, `NAME_SHA`,
+/// The shell function that says what a service runs: `az_program NAME FILE SERVICE [PIDFILE]` prints `NAME_VERSION`, `NAME_SHA`,
 /// `NAME_ACTIVE` and, when another program is kept beside it, `NAME_KEPT`.
 pub(crate) fn program_function(query: &str) -> String {
     format!(
@@ -180,8 +180,13 @@ az_program() {{
   SHA=''
   if [ -n "$3" ]; then
     P=$({query} show -p MainPID --value "$3" 2>/dev/null || true)
+    ACT=$({query} is-active "$3" 2>/dev/null || true)
+    if [ "$ACT" != active ] && [ -n "${{4:-}}" ] && [ -f "$4" ]; then
+      PF=$(cat "$4" 2>/dev/null || true)
+      case "$PF" in ''|*[!0-9]*) ;; *) if kill -0 "$PF" 2>/dev/null; then P=$PF; ACT=active; fi ;; esac
+    fi
     if [ -n "$P" ] && [ "$P" != 0 ]; then SHA=$(az_sha "/proc/$P/exe"); fi
-    echo "$1_ACTIVE=$({query} is-active "$3" 2>/dev/null || true)"
+    echo "$1_ACTIVE=$ACT"
   fi
   FILE=$(az_sha "$2")
   echo "$1_SHA=${{SHA:-$FILE}}"
@@ -220,9 +225,9 @@ pub fn look_script(instance: &Instance) -> Result<String, Failure> {
         r#"set -u
 {privilege}{functions}ROOT={root}
 echo "ARCH=$(uname -m)"
-az_program AZPROXY {binary} {service}
-{runner_line}for B in "$HOME/.local/bin/azci" /usr/local/bin/azci; do
-  if [ -x "$B" ]; then
+az_program AZPROXY {binary} {service}{pidfile}
+{runner_line}for B in "$HOME/.local/bin/azci" /usr/local/bin/azci "$(command -v azci 2>/dev/null || true)"; do
+  if [ -n "$B" ] && [ -x "$B" ]; then
     echo "AZCI_VERSION=$("$B" --version 2>/dev/null | head -n 1)"
     echo "AZCI_SHA=$(az_sha "$B")"
     break
@@ -243,6 +248,10 @@ done
         root = instance.root_word(),
         binary = instance.binary(),
         service = instance.service(),
+        pidfile = match instance.mode() {
+            Mode::System => "",
+            Mode::User => " \"$ROOT/serve.pid\"",
+        },
         // the app runner is a service of the system: a proxy that is a service of the user has none
         runner_line = match instance.mode() {
             Mode::System => format!("{runner_as}if $SUDO test -f /etc/systemd/system/{service}; then az_program AZRUN {} {service}; if $SUDO test -f {ENGINE_PATH}; then echo \"ENGINE_SHA=$(az_sha {ENGINE_PATH})\"; fi; $RAS ls -1 {home}/tools 2>/dev/null | grep -E '^[0-9a-f]{{64}}$' | head -n {MAX_TOOLS} | sed 's/^/TOOL=/'; fi\n", azrun::unit::BINARY_PATH, runner_as = crate::upgrade::runner_as(&names.user()), service = names.service(), home = names.home()),
@@ -344,7 +353,25 @@ for D in /etc/systemd/system "$HOME/.config/systemd/user"; do
   MODE=user; if [ "$D" = /etc/systemd/system ]; then MODE=system; fi
   ls -1 "$D" 2>/dev/null | sed -n -e 's/^azproxy\.service$/-/p' -e 's/^azproxy-\([a-z0-9-]*\)\.service$/\1/p' | head -n {FOUND_MOST} | sed "s/^/PROXY=$MODE /"
 done
-if [ -x "$HOME/.local/bin/azci" ]; then echo "AZCI=$("$HOME/.local/bin/azci" --version 2>/dev/null | head -n 1)"; fi
+USER_UNITS="$HOME/.config/systemd/user"
+for R in "$HOME/.local/share/azproxy" "$HOME/.local/share"/azproxy-*; do
+  [ ! -L "$R" ] && [ -f "$R/serve.pid" ] || continue
+  P=$(cat "$R/serve.pid" 2>/dev/null || true)
+  case "$P" in ''|*[!0-9]*) continue ;; esac
+  kill -0 "$P" 2>/dev/null || continue
+  BASE=$(basename "$R")
+  case "$BASE" in
+    azproxy) NAME='-'; UNIT="$USER_UNITS/azproxy.service" ;;
+    azproxy-*) NAME=${{BASE#azproxy-}}; UNIT="$USER_UNITS/azproxy-$NAME.service" ;;
+    *) continue ;;
+  esac
+  case "$NAME" in -|[a-z0-9-]*) ;; *) continue ;; esac
+  [ -e "$UNIT" ] && continue
+  echo "PROXY=user $NAME"
+done | head -n {FOUND_MOST}
+for B in "$HOME/.local/bin/azci" /usr/local/bin/azci "$(command -v azci 2>/dev/null || true)"; do
+  if [ -n "$B" ] && [ -x "$B" ]; then echo "AZCI=$("$B" --version 2>/dev/null | head -n 1)"; break; fi
+done
 "#
     )
 }

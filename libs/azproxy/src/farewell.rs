@@ -190,17 +190,45 @@ pub fn look_script(instance: &Instance) -> Result<String, Failure> {
 ///
 /// As [`look_script`].
 pub fn remove_script(instance: &Instance) -> Result<String, Failure> {
+    let (pid_init, pid_again, pid_stop) = match instance.mode() {
+        Mode::System => ("", "", ""),
+        Mode::User => (
+            "PID_RAN=''; PID_FILE=\"$ROOT/serve.pid\"\n\
+             if [ -f \"$PID_FILE\" ]; then\n\
+               PF=$(cat \"$PID_FILE\" 2>/dev/null || true)\n\
+               case \"$PF\" in ''|*[!0-9]*) ;; *) if kill -0 \"$PF\" 2>/dev/null; then PID_RAN=1; fi ;; esac\n\
+             fi\n",
+            "  if [ -n \"$PID_RAN\" ] && is_there \"$BIN\" && is_there \"$CONFIG\" && is_there \"$ROOT\"; then\n\
+               ( umask 077; unset INVOCATION_ID SYSTEMD_EXEC_PID WATCHDOG_PID; if command -v setsid >/dev/null 2>&1; then setsid \"$BIN\" serve --config \"$CONFIG\" --root \"$ROOT\" </dev/null >>\"$ROOT/serve.log\" 2>&1 & else nohup \"$BIN\" serve --config \"$CONFIG\" --root \"$ROOT\" </dev/null >>\"$ROOT/serve.log\" 2>&1 & fi; echo $! > \"$PID_FILE\" )\n\
+             fi\n",
+            "if [ -f \"$PID_FILE\" ]; then\n\
+               PF=$(cat \"$PID_FILE\" 2>/dev/null || true)\n\
+               case \"$PF\" in\n\
+                 ''|*[!0-9]*) rm -f -- \"$PID_FILE\" ;;\n\
+                 *)\n\
+                   if kill -0 \"$PF\" 2>/dev/null; then\n\
+                     kill -TERM \"$PF\" 2>/dev/null || true\n\
+                     for _ in $(seq 1 15); do kill -0 \"$PF\" 2>/dev/null || break; sleep 1; done\n\
+                     if kill -0 \"$PF\" 2>/dev/null; then kill -KILL \"$PF\" 2>/dev/null || true; sleep 1; fi\n\
+                     if kill -0 \"$PF\" 2>/dev/null; then again; echo 'AZ-ERROR=stop' >&2; exit 42; fi\n\
+                   fi\n\
+                   rm -f -- \"$PID_FILE\"\n\
+                   ;;\n\
+               esac\n\
+             fi\n",
+        ),
+    };
     Ok(format!(
         r#"{head}trap '' PIPE
 {KEEP}RAN=''; ENABLED=''
-for S in $SERVICE $RUNNER $WATCH; do
+{pid_init}for S in $SERVICE $RUNNER $WATCH; do
   if ctl is-enabled "$S" >/dev/null 2>&1; then ENABLED="$ENABLED $S"; fi
   case "$(ctl is-active "$S" 2>/dev/null)" in active|activating|reloading) RAN="$RAN $S";; esac
 done
 again() {{
   for S in $ENABLED; do ctl enable "$S" >/dev/null 2>&1; done
   for S in $RAN; do ctl start "$S" >/dev/null 2>&1; done
-}}
+{pid_again}}}
 # a connection that ends here leaves the server as it was
 trap 'again; exit 45' HUP INT TERM
 # The watch is told first that it ends: it takes the decoy files away that it put into the folders of keys, and tells the owner. systemd starts it
@@ -214,10 +242,10 @@ fi
 for S in $WATCH $SERVICE $RUNNER; do
   case "$S" in "$SERVICE") FILE="$UNIT";; "$RUNNER") FILE="$RUNIT";; *) FILE="$WUNIT";; esac
   # without its file it is no service of this server, unless it still runs
-  if ! is_there "$FILE"; then case "$(ctl is-active "$S" 2>/dev/null)" in inactive|failed|unknown) continue;; esac; fi
+  if ! is_there "$FILE"; then case "$(ctl is-active "$S" 2>/dev/null)" in ''|inactive|failed|unknown) continue;; esac; fi
   if ! ctl disable --now "$S" >/dev/null 2>&1; then again; echo 'AZ-ERROR=stop' >&2; exit 42; fi
 done
-KEPT=''
+{pid_stop}KEPT=''
 if data; then
   if SAID=$(keep --to "{to}"); then
     KEPT=$(printf '%s\n' "$SAID" | sed -n 's/^KEPT=//p' | head -n 1)

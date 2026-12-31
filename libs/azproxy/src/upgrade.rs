@@ -177,6 +177,41 @@ fn script(task: Task, stage: &str, sent: &[Sent], serial: u128, only: &[String],
         Mode::System => (azrun::unit::BINARY_PATH, runner_unit, ENGINE_PATH),
         Mode::User => ("", String::new(), ""),
     };
+    let (runs_fn, up_body, start_body, active_block) = match instance.mode() {
+        Mode::System => (
+            format!("runs() {{ P=$({query} show -p MainPID --value \"$1\" 2>/dev/null); if [ -n \"$P\" ] && [ \"$P\" != 0 ]; then sha \"/proc/$P/exe\"; else sha \"$2\"; fi; }}", query = query_of(instance)),
+            format!(
+                "  for _ in $(seq 1 30); do\n    if [ \"$({query} is-active \"$1\" 2>/dev/null)\" = active ]; then break; fi\n    sleep 1\n  done\n  P1=$({query} show -p MainPID --value \"$1\" 2>/dev/null)\n  sleep 3\n  [ \"$({query} is-active \"$1\" 2>/dev/null)\" = active ] && [ \"$P1\" = \"$({query} show -p MainPID --value \"$1\" 2>/dev/null)\" ]",
+                query = query_of(instance)
+            ),
+            format!(
+                "  {systemctl} daemon-reload\n  if [ \"$RUNNER\" = 1 ] && [ -n \"$WANT_RUNNER$WANT_ENGINE\" ] && [ \"$RWAS\" != inactive ]; then {systemctl} restart \"$RSERVICE\"; fi\n  {systemctl} restart \"$SERVICE\"",
+                systemctl = instance.systemctl()
+            ),
+            format!("  ACTIVE=$({query} is-active \"$SERVICE\" 2>/dev/null)", query = query_of(instance)),
+        ),
+        Mode::User => {
+            let query = query_of(instance);
+            let systemctl = instance.systemctl();
+            (
+                format!(
+                    "pid_num() {{\n  [ -f \"$ROOT/serve.pid\" ] || return 1\n  PF=$(cat \"$ROOT/serve.pid\" 2>/dev/null || true)\n  case \"$PF\" in ''|*[!0-9]*) return 1 ;; esac\n  if kill -0 \"$PF\" 2>/dev/null; then echo \"$PF\"; else return 1; fi\n}}\n\
+                     detached() {{ [ -f \"$ROOT/serve.pid\" ] && [ \"$({query} is-active \"$SERVICE\" 2>/dev/null || true)\" != active ]; }}\n\
+                     stop_pid() {{\n  [ -f \"$ROOT/serve.pid\" ] || return 0\n  PF=$(cat \"$ROOT/serve.pid\" 2>/dev/null || true)\n  case \"$PF\" in ''|*[!0-9]*) rm -f -- \"$ROOT/serve.pid\"; return 0 ;; esac\n  if kill -0 \"$PF\" 2>/dev/null; then\n    kill -TERM \"$PF\" 2>/dev/null || true\n    for _ in $(seq 1 15); do kill -0 \"$PF\" 2>/dev/null || break; sleep 1; done\n    if kill -0 \"$PF\" 2>/dev/null; then kill -KILL \"$PF\" 2>/dev/null || true; sleep 1; fi\n  fi\n  rm -f -- \"$ROOT/serve.pid\"\n}}\n\
+                     runs() {{\n  P=$({query} show -p MainPID --value \"$1\" 2>/dev/null || true)\n  if {{ [ -z \"$P\" ] || [ \"$P\" = 0 ]; }} && [ \"$1\" = \"$SERVICE\" ] && PF=$(pid_num); then P=$PF; fi\n  if [ -n \"$P\" ] && [ \"$P\" != 0 ]; then sha \"/proc/$P/exe\"; else sha \"$2\"; fi\n}}"
+                ),
+                format!(
+                    "  if [ \"$1\" = \"$SERVICE\" ] && detached; then\n    P1=''\n    for _ in $(seq 1 30); do\n      if P1=$(pid_num); then break; fi\n      sleep 1\n    done\n    [ -n \"$P1\" ] || return 1\n    sleep 3\n    [ \"$P1\" = \"$(pid_num 2>/dev/null || true)\" ]\n    return\n  fi\n  for _ in $(seq 1 30); do\n    if [ \"$({query} is-active \"$1\" 2>/dev/null)\" = active ]; then break; fi\n    sleep 1\n  done\n  P1=$({query} show -p MainPID --value \"$1\" 2>/dev/null)\n  sleep 3\n  [ \"$({query} is-active \"$1\" 2>/dev/null)\" = active ] && [ \"$P1\" = \"$({query} show -p MainPID --value \"$1\" 2>/dev/null)\" ]"
+                ),
+                format!(
+                    "  if detached; then\n    stop_pid\n    (\n      umask 077\n      unset INVOCATION_ID SYSTEMD_EXEC_PID WATCHDOG_PID\n      if command -v setsid >/dev/null 2>&1; then\n        setsid \"$BIN\" serve --config \"$CONF\" --root \"$ROOT\" </dev/null >>\"$ROOT/serve.log\" 2>&1 8<&- &\n      else\n        nohup \"$BIN\" serve --config \"$CONF\" --root \"$ROOT\" </dev/null >>\"$ROOT/serve.log\" 2>&1 8<&- &\n      fi\n      echo $! > \"$ROOT/serve.pid\"\n    )\n    return 0\n  fi\n  {systemctl} daemon-reload\n  if [ \"$RUNNER\" = 1 ] && [ -n \"$WANT_RUNNER$WANT_ENGINE\" ] && [ \"$RWAS\" != inactive ]; then {systemctl} restart \"$RSERVICE\"; fi\n  {systemctl} restart \"$SERVICE\""
+                ),
+                format!(
+                    "  if detached; then\n    if pid_num >/dev/null; then ACTIVE=active; else ACTIVE=failed; fi\n  else\n    ACTIVE=$({query} is-active \"$SERVICE\" 2>/dev/null)\n  fi"
+                ),
+            )
+        }
+    };
     Ok(format!(
         r#"{privilege}STAGE={stage}
 BIN={binary}
@@ -207,7 +242,7 @@ MIXED=0
 if ! [ -d "$STAGE" ]; then echo 'AZ-ERROR=late' >&2; exit 52; fi
 : > "$STAGE/began"
 sha() {{ $SUDO sha256sum "$1" 2>/dev/null | awk '{{ print $1 }}'; }}
-runs() {{ P=$({query} show -p MainPID --value "$1" 2>/dev/null); if [ -n "$P" ] && [ "$P" != 0 ]; then sha "/proc/$P/exe"; else sha "$2"; fi; }}
+{runs_fn}
 # a second name for a file: it needs no room, so a full disk does not stop the way back
 second() {{ $SUDO ln -f -- "$1" "$2" 2>/dev/null || $SUDO cp -p -- "$1" "$2"; }}
 # FILE NEW MODE: the new file beside the old one, and a second name for the old one; nothing is replaced yet
@@ -274,19 +309,11 @@ safe() {{
 }}
 answers() {{ [ -n "$("$1" probe --host "$HOST" --port "$PORT" 2>/dev/null | sed -n 's/^AZ-HTTP=//p')" ]; }}
 up() {{
-  for _ in $(seq 1 30); do
-    if [ "$({query} is-active "$1" 2>/dev/null)" = active ]; then break; fi
-    sleep 1
-  done
-  P1=$({query} show -p MainPID --value "$1" 2>/dev/null)
-  sleep 3
-  [ "$({query} is-active "$1" 2>/dev/null)" = active ] && [ "$P1" = "$({query} show -p MainPID --value "$1" 2>/dev/null)" ]
+{up_body}
 }}
 # the runner starts again only when it or its engine changed: every app of the server would start with it. One that somebody stopped stays stopped
 start() {{
-  {systemctl} daemon-reload
-  if [ "$RUNNER" = 1 ] && [ -n "$WANT_RUNNER$WANT_ENGINE" ] && [ "$RWAS" != inactive ]; then {systemctl} restart "$RSERVICE"; fi
-  {systemctl} restart "$SERVICE"
+{start_body}
 }}
 healthy() {{
   # the runner has to run when it ran before, or was started again
@@ -367,7 +394,7 @@ main() {{
   elif ! $SUDO test -x "$BIN.prev" && ! {{ [ "$RUNNER" = 1 ] && {{ $SUDO test -x "$RBIN.prev" || $SUDO test -x "$ENGINE.prev"; }}; }}; then echo 'AZ-ERROR=nothing-kept'; return 48
   fi
   # a proxy that somebody stopped is not started by an update
-  ACTIVE=$({query} is-active "$SERVICE" 2>/dev/null)
+{active_block}
   if [ "$ACTIVE" = inactive ]; then echo 'AZ-ERROR=stopped'; return 43; fi
   if [ "$RUNNER" = 1 ]; then RWAS=$({query} is-active "$RSERVICE" 2>/dev/null); fi
   if ! cp "$BIN" "$STAGE/old"; then echo 'AZ-ERROR=disk'; return 49; fi
@@ -478,7 +505,6 @@ exit $RC
             Task::Back => "back",
         },
         query = query_of(instance),
-        systemctl = instance.systemctl(),
         instance_flag = instance.instance_flag(),
     ))
 }
@@ -1120,6 +1146,26 @@ pub fn command(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, names
 /// The script of the second look: the service is active and was not started again since the update, and each site is asked once
 /// more. The service is looked at last: a program that falls over with the first visitors is seen.
 fn watch_script(instance: &Instance) -> String {
+    let status_block = match instance.mode() {
+        Mode::System => format!(
+            "echo \"RESTARTS=$({query} show -p NRestarts --value {service} 2>/dev/null)\"\necho \"SERVICE=$({query} is-active {service} 2>/dev/null)\"",
+            query = query_of(instance),
+            service = instance.service()
+        ),
+        Mode::User => format!(
+            "ACT=$({query} is-active {service} 2>/dev/null || true)\n\
+             if [ \"$ACT\" != active ] && [ -f \"$ROOT/serve.pid\" ]; then\n\
+               PF=$(cat \"$ROOT/serve.pid\" 2>/dev/null || true)\n\
+               case \"$PF\" in ''|*[!0-9]*) ACT=inactive ;; *) if kill -0 \"$PF\" 2>/dev/null; then ACT=active; else ACT=failed; fi ;; esac\n\
+               echo 'RESTARTS=0'\n\
+             else\n\
+               echo \"RESTARTS=$({query} show -p NRestarts --value {service} 2>/dev/null)\"\n\
+             fi\n\
+             echo \"SERVICE=$ACT\"",
+            query = query_of(instance),
+            service = instance.service()
+        ),
+    };
     format!(
         r#"set -u
 {privilege}BIN={binary}
@@ -1135,15 +1181,12 @@ for S in $({HOSTS} | head -n {SITES_MOST}); do
   if [ "$N" -ge {SITES_AT_ONCE} ]; then wait; N=0; fi
 done
 wait
-echo "RESTARTS=$({query} show -p NRestarts --value {service} 2>/dev/null)"
-echo "SERVICE=$({query} is-active {service} 2>/dev/null)"
+{status_block}
 "#,
         privilege = instance.privilege(),
         binary = instance.binary(),
         config = instance.config_path(),
         root = instance.root_word(),
-        query = query_of(instance),
-        service = instance.service(),
     )
 }
 
