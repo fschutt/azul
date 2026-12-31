@@ -1083,7 +1083,7 @@ pub(crate) fn deploy_reachability_status(server_host: &str, probe: &dyn Fn(&str,
 
 /// Probes external TCP ports 80 and 443 on `server_host`; only invokes `local_open` if a port fails
 /// externally, and formats crisp warnings distinguishing local bind/sudo from hoster firewall blocks.
-#[cfg(feature = "install")]
+#[cfg(all(feature = "install", test))]
 pub(crate) fn deploy_reachability_warnings(server_host: &str, probe: &dyn Fn(&str, u16) -> Result<(), String>, local_open: &dyn Fn(&[u16]) -> Vec<u16>) -> Vec<String> {
     deploy_reachability_status(server_host, probe, local_open).0
 }
@@ -1130,11 +1130,16 @@ pub(crate) fn handle_deploy_closed_ports(
         let _ = writeln!(err, "azproxy: to open port {list}, run: {fix_cmd}");
         return;
     }
-    if !confirm(&format!("azproxy: open port {list} on {} now (requires sudo)?", record.login)) {
+    let server_label = if record.name.is_empty() || record.login.contains(&record.name) {
+        record.login.clone()
+    } else {
+        format!("{} ({})", record.name, record.login)
+    };
+    if !confirm(&format!("azproxy: open port {list} on {server_label} now (requires sudo)?")) {
         let _ = writeln!(err, "azproxy: to open them later, run: {fix_cmd}");
         return;
     }
-    let Some(password) = ask_password(closed_local, &record.login) else {
+    let Some(password) = ask_password(closed_local, &server_label) else {
         let _ = writeln!(err, "azproxy: sudo password not provided; to open them later, run: {fix_cmd}");
         return;
     };
@@ -1144,7 +1149,7 @@ pub(crate) fn handle_deploy_closed_ports(
         let _ = writeln!(err, "azproxy: to open them later, run: {fix_cmd}");
         return;
     }
-    let _ = writeln!(err, "azproxy: enabled privileged port {list} on {} (persisted in {})", record.login, crate::install::SYSCTL_PORTS_CONF);
+    let _ = writeln!(err, "azproxy: enabled privileged port {list} on {server_label} (persisted in {})", crate::install::SYSCTL_PORTS_CONF);
     let (after_warnings, still_closed) = deploy_reachability_status(server_host, probe, local_open);
     if after_warnings.is_empty() {
         let _ = writeln!(err, "azproxy: port {list} on {server_host} now reachable");
