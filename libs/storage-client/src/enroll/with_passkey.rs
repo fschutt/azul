@@ -13,10 +13,11 @@
 //!    The time counts from now on again: when she has looked for her key for eleven minutes, the log is read again first.
 //! 4. [`AdminOrder::needs`] says what is still missing. A company can ask for two people, and then it waits for the second one all
 //!    the same. The program says that, and never "done".
-//! 5. [`AdminOrder::change`] is what the servers get.
+//! 5. [`AdminOrder::to_send`] is what the servers get. When Bob has written something else into the log meanwhile, the device
+//!    reads on and calls it again: the same order goes in inside another entry, and Anna hears nothing of that.
 //!
-//! The answer is for this order at this place of the log. When it is good for nothing any more, [`AskAgain`] says why, and the
-//! program shows that to the person before it asks her again. No function here asks twice by itself.
+//! Her answer ends when somebody has changed what the order is about, or after a day. Then [`AskAgain`] says why, and the program
+//! shows that to the person before it asks her again. No function here asks twice by itself.
 //!
 //! She can also say no, or have no sensor ([`NotConfirmed`](azlin_webauthn::NotConfirmed)). The order is still there then. If
 //! [`AdminOrder::needs`] says that it can wait, she may send it without a passkey, and that is for her to say.
@@ -25,7 +26,7 @@ use azlin_regbase::{CosignedBy, PasskeyDocument, PasskeyId, PasskeyProof, Passke
 use azlin_seams::{Entropy, Hash48, MemberId};
 use azlin_teamlog::{Op, PasskeyParty, PasskeyRefusal, Refusal, TeamState};
 use azlin_webauthn::{PasskeyAnswer, PasskeyQuestion, WebauthnError};
-use azlin_wire::verbs::{TeamChange, TeamEntry};
+use azlin_wire::verbs::TeamEntry;
 
 use super::{
     entry::{Inside, NoEntry, WithKey},
@@ -33,7 +34,7 @@ use super::{
     new_set::{NewSet, NoNewSet, SetCounts, SetSooner},
     note::DeviceNote,
     person::{change_of, older_of, person_in, seal},
-    rules::{AdminOrder, Needs, NotOrdered, Sooner},
+    rules::{AdminOrder, Needs, NotOrdered, Sooner, ToSend},
 };
 
 /// Whether the person at this computer is asked for a passkey about an order.
@@ -52,9 +53,14 @@ pub enum ToAsk {
 /// Why the answer of a passkey is good for nothing any more. The program says it to the person before it asks her once more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AskAgain {
-    /// Somebody else has changed the account since the order was signed. It is made again behind that change, and it can mean
-    /// something else now: the one who was to become an admin may have been taken out. So the program shows it again too.
+    /// Since the order was signed, somebody else has changed what it is about: Carol, one of those who signed, or the rules. It is
+    /// made again behind that change, and it can mean something else now. So the program shows it again too.
     SomebodyElse,
+    /// It was signed more than a day ago. Nobody knows whether she still wants it.
+    TooOld,
+    /// The storage came back from a copy since it was signed. An entry that was lost with that may have counted already, so
+    /// everybody signs again.
+    CameBack,
     /// The end of the log was read more than ten minutes ago, and somebody could have been taken out since then. The program reads
     /// the log again.
     TooLate,
@@ -69,15 +75,15 @@ impl AskAgain {
     #[must_use]
     pub const fn why(why: &NoEntry) -> Option<AskAgain> {
         match why {
-            // A restore of the servers also moves the end of the log. What somebody else wrote and is about something else ends
-            // no order: its device carries it ([`AdminOrder::to_send`]).
-            NoEntry::Refused(
-                Refusal::Chain(_)
-                | Refusal::EpochNotAnnounced { .. }
-                | Refusal::ChangedSince { .. }
-                | Refusal::OrderTooOld
-                | Refusal::NotOfThisLog,
-            ) => Some(AskAgain::SomebodyElse),
+            // What somebody else wrote and is about something else ends no order: its device carries it ([`AdminOrder::to_send`]).
+            // A set of ways back is not carried, so it ends with every entry.
+            NoEntry::Refused(Refusal::Chain(_) | Refusal::ChangedSince { .. }) => {
+                Some(AskAgain::SomebodyElse)
+            }
+            NoEntry::Refused(Refusal::OrderTooOld) => Some(AskAgain::TooOld),
+            NoEntry::Refused(Refusal::NotOfThisLog | Refusal::EpochNotAnnounced { .. }) => {
+                Some(AskAgain::CameBack)
+            }
             NoEntry::LogOld => Some(AskAgain::TooLate),
             NoEntry::Refused(_)
             | NoEntry::Empty
@@ -178,24 +184,28 @@ impl AdminOrder {
     ///
     /// # Errors
     ///
-    /// [`NotOrdered::NotAnOrder`]: this order lets no device of hers in, or somebody else has signed it first. Otherwise as for
-    /// [`AdminOrder::change`].
-    pub fn change_with_her_key(
+    /// [`NotOrdered::NotAnOrder`]: this order lets no device of hers in, or another device has signed it first. The servers take no
+    /// key that another device has sealed. Otherwise as for [`AdminOrder::to_send`].
+    pub fn to_send_with_her_key(
         &self,
         inside: &WithKey<'_>,
         ent: &mut dyn Entropy,
-    ) -> Result<TeamChange, NotOrdered> {
+    ) -> Result<ToSend, NotOrdered> {
         let me = inside.own()?.member;
         let for_her = matches!(self.order(), Op::DeviceAdd { member, .. } if *member == me);
-        if !for_her || self.asked_by(inside) != Some(me) {
+        if !for_her || !self.begun_on(inside.me.id()) {
             return Err(NotOrdered::NotAnOrder);
         }
-        let alone = self.change(inside)?;
+        let alone = match self.to_send(inside, ent)? {
+            ToSend::Change(change) => change,
+            stands @ ToSend::InTheLog { .. } => return Ok(stands),
+        };
         let signed = inside.tried(alone.entries.as_slice().to_vec())?;
         let person = person_in(&signed.after, &me, inside.now)?;
         let older = older_of(&person);
         let envelopes = seal(inside, inside.stored, &person, inside.person, older, ent)?;
-        Ok(change_of(signed.entries, envelopes, &person, alone.note)?)
+        let with_key = change_of(signed.entries, envelopes, &person, alone.note)?;
+        Ok(ToSend::Change(with_key))
     }
 }
 
