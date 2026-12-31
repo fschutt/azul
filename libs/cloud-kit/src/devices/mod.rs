@@ -14,6 +14,7 @@
 //! | `folder.rs` | the folder of the account on this computer: whose it is, and where the keys are |
 //! | `voice.rs` | how this computer proves on a connection who it is, and gets its next credential |
 //! | `sign_up.rs` | a new account, and its first space |
+//! | `after_restore.rs` | which restore of the storage a new account names |
 //! | `join.rs` | this computer comes into an account |
 //! | `way_back.rs` | somebody comes back with the paper or two cards, because no device of hers is left |
 //! | `anew.rs` | the key of a person whom a colleague has let in again |
@@ -46,6 +47,7 @@
 //! Without a server a drive does not open, for the lists and the keys of its space are read anew at each start. A space of another account
 //! that somebody shares with this person has no drive here. The records of a restored storage are not read here.
 
+mod after_restore;
 mod anew;
 mod change;
 mod coming;
