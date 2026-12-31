@@ -74,7 +74,7 @@ fn bed_for(who: &Who, json: &str, secrets: &[(&str, &str)], straight: bool, answ
     let (vault, job) = Vault::new(&values, &rules.stand_ins, BTreeSet::new()).unwrap();
     let sent = Sent::default();
     let own = Own { github: Some("acme/site".to_string()), npm: BTreeSet::from(["site".to_string()]), ..Own::default() };
-    let setup = Setup { rules, vault: Arc::new(vault), own, provider: Some(Box::new(One)), world: Box::new(Fake(sent.clone(), Box::new(answer))), log: None, token: "ghs_run".to_string(), straight, public_only: false };
+    let setup = Setup { rules, vault: Arc::new(vault), own, provider: Some(Box::new(One)), world: Box::new(Fake(sent.clone(), Box::new(answer))), log: None, token: "ghs_run".to_string(), straight, public_only: false, allow_write: None };
     Bed { door: Door::open("test", 600, setup).unwrap(), sent, job }
 }
 
@@ -296,7 +296,7 @@ fn a_host_that_only_the_workflows_name_is_closed_to_a_job_with_a_secret() {
         let (vault, job) = Vault::new(&values, &rules.stand_ins, BTreeSet::new()).unwrap();
         let (sent, answer) = (Sent::default(), |_: &str| (200, vec![("Content-Length".to_string(), "2".to_string())], "ok".to_string()));
         let world = Box::new(Fake(sent.clone(), Box::new(answer)));
-        let door = Door::open("test", 600, Setup { rules, vault: Arc::new(vault), own: Own::default(), provider: None, world, log: None, token: String::new(), straight: false, public_only: false }).unwrap();
+        let door = Door::open("test", 600, Setup { rules, vault: Arc::new(vault), own: Own::default(), provider: None, world, log: None, token: String::new(), straight: false, public_only: false, allow_write: None }).unwrap();
         let bed = Bed { door, sent, job };
         let pass = bed.step();
         let status = bed.ask(&pass, "named.example.com", &get("named.example.com", "/", "")).0;
@@ -312,7 +312,7 @@ fn a_native_job_reaches_public_addresses_only() {
     let rules = Rules { asks: [Ask::Open { who: build() }].into(), ..unapproved(None) }.of_job(&build());
     let (vault, _) = Vault::new(&Values::default(), &rules.stand_ins, BTreeSet::new()).unwrap();
     let world = Box::new(Fake(Sent::default(), Box::new(|_: &str| (200, Vec::new(), String::new()))));
-    let door = Door::open("test", 600, Setup { rules, vault: Arc::new(vault), own: Own::default(), provider: None, world, log: None, token: String::new(), straight: true, public_only: true }).unwrap();
+    let door = Door::open("test", 600, Setup { rules, vault: Arc::new(vault), own: Own::default(), provider: None, world, log: None, token: String::new(), straight: true, public_only: true, allow_write: None }).unwrap();
     let bed = Bed { door, sent: Sent::default(), job: Values::default() };
     let pass = bed.step();
     let far = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -326,7 +326,7 @@ fn an_approved_line_that_names_a_host_of_this_machine_opens_it_for_no_native_job
     let rules = Rules { asks: [Ask::Allow { who: build(), host: "localhost".to_string(), classical: false }].into(), ..unapproved(None) }.of_job(&build());
     let (vault, _) = Vault::new(&Values::default(), &rules.stand_ins, BTreeSet::new()).unwrap();
     let world = Box::new(Fake(Sent::default(), Box::new(|_: &str| (200, Vec::new(), String::new()))));
-    let door = Door::open("test", 600, Setup { rules, vault: Arc::new(vault), own: Own::default(), provider: None, world, log: None, token: String::new(), straight: true, public_only: true }).unwrap();
+    let door = Door::open("test", 600, Setup { rules, vault: Arc::new(vault), own: Own::default(), provider: None, world, log: None, token: String::new(), straight: true, public_only: true, allow_write: None }).unwrap();
     let bed = Bed { door, sent: Sent::default(), job: Values::default() };
     let pass = bed.step();
     let far = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -551,7 +551,7 @@ fn the_log_of_the_door_names_the_secret_and_the_host_before_it_goes() {
     let sent = Sent::default();
     let world = Fake(sent.clone(), Box::new(|_| (200, Vec::new(), String::new())));
     let log = Log::open(&store, serde_json::json!({"job": "build"})).unwrap();
-    let setup = Setup { rules, vault: Arc::new(vault), own: Own::default(), provider: None, world: Box::new(world), log: Some(log), token: "ghs_run".to_string(), straight: false, public_only: false };
+    let setup = Setup { rules, vault: Arc::new(vault), own: Own::default(), provider: None, world: Box::new(world), log: Some(log), token: "ghs_run".to_string(), straight: false, public_only: false, allow_write: None };
     let bed = Bed { door: Door::open("test", 60, setup).unwrap(), sent, job };
     let pass = bed.step();
     let bearer = format!("Authorization: Bearer {}\r\n", *bed.job["NPM_TOKEN"]);

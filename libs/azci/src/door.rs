@@ -199,6 +199,8 @@ pub struct Setup {
     pub straight: bool,
     /// What goes straight on reaches public addresses only: always, but for a test with a server of its own.
     pub public_only: bool,
+    /// When set, a non-GET/HEAD/OPTIONS request to `(host, path)` is refused unless this returns `true`.
+    pub allow_write: Option<Box<dyn Fn(&str, &str) -> bool + Send + Sync>>,
 }
 
 /// The name under which a native job pushes to its repository (`https://azci.invalid/OWNER/NAME`): only this door knows it, so a push that misses the
@@ -994,6 +996,13 @@ impl Visit<'_> {
         let mut body = Body::new(stream, head.length);
         let mut front = Vec::new();
         let writes = !matches!(head.method.as_str(), "GET" | "HEAD" | "OPTIONS");
+        if writes && setup.allow_write.as_ref().is_some_and(|allow| !allow(&to.host, head.path())) {
+            let why = format!("{} {} is not allowed for this job", head.method, shown(head.path()));
+            self.refused(host, &head.method, head.path(), &why);
+            body.skip(MOST_REFUSED);
+            let _ = http::write_answer(stream.get_mut(), &head.method, &Answer::error(403, &format!("azci: {why}")), false);
+            return false;
+        }
         if writes && (&mut body).take(door_own::FRONT).read_to_end(&mut front).is_err() {
             return false;
         }

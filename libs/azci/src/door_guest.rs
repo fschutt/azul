@@ -282,7 +282,7 @@ pub fn for_hosts(name: &str, hosts: &[&str], seconds: u64) -> Result<(Door, Vec<
     // it is no job, and its door is for nobody else
     let rules = Rules { derived: hosts.iter().map(|host| (Who::Command, (*host).to_string())).collect(), ..Default::default() }.of_job(&Who::Command);
     let (vault, _) = Vault::new(&Values::default(), &BTreeMap::new(), BTreeSet::new())?;
-    let setup = Setup { rules, vault: Arc::new(vault), own: Own::default(), provider: None, world: Box::new(Web::new(&[])?), log: None, token: door_secrets::word("ghs_")?, straight: true, public_only: true };
+    let setup = Setup { rules, vault: Arc::new(vault), own: Own::default(), provider: None, world: Box::new(Web::new(&[])?), log: None, token: door_secrets::word("ghs_")?, straight: true, public_only: true, allow_write: None };
     let door = Door::open(name, seconds, setup)?;
     let pass = door.step(1, "packages", false, false)?;
     let proxy = format!("http://azci:{}@{}", pass.word.trim_start_matches("Bearer "), door.address());
@@ -363,7 +363,7 @@ impl Keeper {
         }
         let by = (ask.facts.field("repository").unwrap_or("").to_string(), token.clone());
         let packages = Some(crate::git_packages::Way { store: ask.store.root.clone(), rules: loaded.rules.clone(), classical: classical.clone() });
-        let setup = Setup { rules: loaded.rules, vault: vault.clone(), own, provider, world: Box::new(Web::new(&classical)?), log: Some(Log::open(&ask.store.root, about)?), token, straight: ask.native, public_only: true };
+        let setup = Setup { rules: loaded.rules, vault: vault.clone(), own, provider, world: Box::new(Web::new(&classical)?), log: Some(Log::open(&ask.store.root, about)?), token, straight: ask.native, public_only: true, allow_write: None };
         let door = Door::open("azci run", ask.seconds.saturating_add(3600), setup)?;
         Ok((Keeper { vault, door: Some(door), notes, strict, answers, own: by, waiting, loopback: None, sockets: Vec::new(), has_services: false, packages }, packed, names))
     }

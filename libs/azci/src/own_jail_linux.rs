@@ -56,19 +56,19 @@ fn handle(folder: RawFd, path: &Path, resolve: u64) -> Done<OwnedFd> {
 }
 
 /// Opens a file for reading. A link on the way or in its place is an error, and a pipe in its place keeps nobody waiting.
-pub fn opened(path: &Path) -> Done<fs::File> {
+pub fn opened(path: &Path) -> Result<fs::File, String> {
     open2(libc::AT_FDCWD, path, libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY, NO_LINKS).map(fs::File::from)
 }
 
 /// A second name for the file behind a handle. The system allows none on another disk, and none for a file of somebody else.
-pub fn second_name(file: &fs::File, to: &Path) -> Done {
+pub fn second_name(file: &fs::File, to: &Path) -> Result<(), String> {
     let (from, to) = (words(format!("/proc/self/fd/{}", file.as_raw_fd()))?, words(to.as_os_str().as_bytes())?);
     // SAFETY: both names live until the call returns.
     checked("a second name", libc::c_long::from(unsafe { libc::linkat(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::AT_SYMLINK_FOLLOW) })).map(drop)
 }
 
 /// Makes the folder `at` below `top` when it is not there. A link on the way is an error.
-pub fn folder_below(top: &Path, at: &Path) -> Done {
+pub fn folder_below(top: &Path, at: &Path) -> Result<(), String> {
     place(&handle(libc::AT_FDCWD, top, NO_LINKS)?, at.to_str().ok_or_else(|| format!("{}: the name is not UTF-8", at.display()))?, true).map(drop)
 }
 

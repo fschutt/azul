@@ -145,7 +145,7 @@ fn run_line(gh: &Path, line: &Value) -> Value {
     fs::create_dir_all(&home).unwrap();
     let asks = Arc::new(Mutex::new(Vec::new()));
     let (vault, _) = Vault::new(&Values::new(), &std::collections::BTreeMap::new(), std::collections::BTreeSet::new()).unwrap();
-    let setup = Setup { rules: Rules::default().of_job(&crate::azci_json::Who::Command), vault: Arc::new(vault), own: Own::default(), provider: Some(Box::new(Heard { local: bed.local, asks: asks.clone() })), world: Box::new(Nowhere), log: None, token: "ghs_run".to_string(), straight: false, public_only: false };
+    let setup = Setup { rules: Rules::default().of_job(&crate::azci_json::Who::Command), vault: Arc::new(vault), own: Own::default(), provider: Some(Box::new(Heard { local: bed.local, asks: asks.clone() })), world: Box::new(Nowhere), log: None, token: "ghs_run".to_string(), straight: false, public_only: false, allow_write: None };
     let door = Door::open("lines", 600, setup).unwrap();
     let pass = door.step(1, "gh", false, false).unwrap();
     fs::write(home.join("ca.pem"), door.certificate()).unwrap();
