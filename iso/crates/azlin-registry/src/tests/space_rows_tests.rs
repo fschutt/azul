@@ -3,8 +3,8 @@
 
 use azlin_chain::{ChainId, Head};
 use azlin_keys::{ChainSeq, Epoch, KeyId, UnixTime};
-use azlin_regbase::{AccountId, DeviceId, MemberId, SignerId, SpaceId};
-use azlin_seams::{ByteCount, GroupId, Hash32, Hash48};
+use azlin_regbase::{AccountId, DeviceId, MemberId, Place, SignerId, SpaceId};
+use azlin_seams::{ByteCount, GroupId, Hash32, Hash48, RestoreEpoch};
 use azlin_space_log::{Author, EntryNumber, Home, LogPoint};
 use azlin_spaces::{
     Actor, Authority, Deletes, Grant, GrantRole, GrantState, Grantee, HistoryDays, HistoryMode,
@@ -155,7 +155,11 @@ fn rows() -> Vec<SpaceRowOf> {
     let link = Grantee::Capability(Hash32::from_bytes([6; 32]));
     let elsewhere = Home::Elsewhere {
         account: MALLORY,
-        log: ChainSeq::new(12),
+        log: Place {
+            seq: ChainSeq::new(12),
+            hash: Hash48::from_bytes([12; 48]),
+            restores: RestoreEpoch::new(1),
+        },
     };
     let judged = Judged {
         by: Actor {

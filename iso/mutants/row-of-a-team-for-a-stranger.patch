@@ -1,0 +1,15 @@
+# row: RESTORE-GET
+# why: somebody who was taken out, or whose credential is over, hears how far the log of the team went
+# killers: azinit:s3d::native::restores::tests::a_stranger_sees_no_row_of_a_team
+# replay: iso/scripts/mutants.sh --patch iso/mutants/row-of-a-team-for-a-stranger.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/native/restores.rs
++++ b/iso/crates/azinit/src/s3d/native/restores.rs
+@@ -143,7 +143,7 @@
+             right,
+             about: About::Account,
+         };
+-        if let May::Yes(_) = may(rows, teams, &whether, now)? {
++        if may(rows, teams, &whether, now).is_ok() {
+             return Ok(Some(known.who.account));
+         }
+     }

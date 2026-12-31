@@ -30,7 +30,7 @@ use crate::carry::{Row, What, Whom};
 use crate::devices::{Device, DeviceState, PublicKeys};
 use crate::groups::{Group, Groups};
 use crate::members::{AppSpec, Away, InRole, Invite, KeyStands, LogMoment, Member, WaySet};
-use crate::ops::{Names, NextGroupKey, WayKeys};
+use crate::ops::{NameOf, Names, NextGroupKey, WayKeys};
 use crate::state::{Delegation, EntitlementFacts, Life, PendingOpen, RefusedKey, TeamState};
 use crate::waiting::Waiting;
 
@@ -627,6 +627,14 @@ fn whom(enc: &mut Enc, value: &Whom) {
             enc.u8(8);
             enc.u64(asked.get());
         }
+        Whom::Name(NameOf::Member { member }) => {
+            enc.u8(9);
+            enc.raw(member.as_bytes());
+        }
+        Whom::Name(NameOf::Device { device }) => {
+            enc.u8(10);
+            enc.raw(device.as_bytes());
+        }
     }
 }
 
@@ -750,14 +758,15 @@ impl TeamState {
             }
         }
         enc.opt(genesis_hash.as_ref(), |enc, hash| enc.raw(hash.as_bytes()));
-        // The chain: the head (the chain id is the account's), the leader's stamp of the newest entry
-        // and the restore epoch.
+        // The chain: the head (the chain id is the account's), the leader's stamp of the newest entry,
+        // the restore epoch and the stamps of all entries.
         enc.opt(tip.head(), |enc, head| {
             enc.u64(head.seq.get());
             enc.raw(head.hash.as_bytes());
         });
         enc.opt(tip.last_at(), |enc, at| enc.u64(at.as_secs()));
         enc.u64(tip.epoch().get());
+        enc.opt(tip.times(), |enc, times| enc.raw(times.as_bytes()));
         enc.count(members.len());
         for value in members.values() {
             member(&mut enc, value);

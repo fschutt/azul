@@ -68,7 +68,7 @@ impl Left {
     }
 }
 
-/// What `status` (a node's `/admin/status`) says of `n`'s strong key.
+/// What a node says itself (`status`) of its strong key.
 fn says(n: &Node, status: Result<azlin_proto::admin_doc::NodeAdminStatus, String>) -> Says {
     if keys::is_strong(&n.box_pubkey) {
         return Says::Done;
@@ -179,7 +179,7 @@ pub async fn rotate(
     let ops = Ops::new(cfg.clone(), env.to_string())?;
     let mut asked = Vec::new();
     for n in ops.ctl.nodes(None).await? {
-        let status = ops.node_status(&n).await;
+        let status = ops.node_status(&n).await.map_err(|e| format!("{e:#}"));
         asked.push((n.clone(), says(&n, status)));
     }
     let l = left(

@@ -45,10 +45,12 @@ use rusqlite::{params, Connection, OptionalExtension, ToSql};
 
 use super::db::{agreed_time_of, MetaDb, MetaError};
 
+pub mod account;
 mod as_guest;
 pub mod checks;
 pub mod deletions;
 mod erase;
+mod held;
 pub mod issue;
 pub mod look;
 pub mod map;
@@ -570,6 +572,14 @@ impl<'a> SqlRegistry<'a> {
             Change::TakeOut(out) => self.take_out(out),
         }
     }
+
+    fn write_all(&self, changes: &[Change]) -> Result<(), StoreError> {
+        let moving = self.moving(changes)?;
+        for change in changes {
+            self.write(change)?;
+        }
+        self.holds_now(&moving)
+    }
 }
 
 /// What a commit refuses before it writes, the same as the registry in memory: these four have a bound that their
@@ -598,7 +608,7 @@ impl RegistryStore for SqlRegistry<'_> {
         }
         check_taken(changes, |account| self.is_being_erased(account))?;
         self.ran(self.conn.execute_batch("savepoint reg_commit"))?;
-        let written = changes.iter().try_for_each(|change| self.write(change));
+        let written = self.write_all(changes);
         if written.is_ok() {
             return self.ran(self.conn.execute_batch("release reg_commit"));
         }

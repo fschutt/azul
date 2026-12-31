@@ -716,6 +716,10 @@ const MUTANTS: &[(&str, &str)] = &[
         "a_new_manager_takes_the_role_from_nobody_before_him",
     ),
     (
+        "spaces_one_passkey_for_two_people",
+        "an_order_of_two_administrators_needs_the_passkeys_of_both",
+    ),
+    (
         "spaces_override_any_role",
         "admin_override_adds_managers_only_and_only_to_an_orphaned_space",
     ),
@@ -871,6 +875,10 @@ const MUTANTS: &[(&str, &str)] = &[
     (
         "spaces_waits_unlimited",
         "sixty_four_orders_of_one_person_wait_and_no_more",
+    ),
+    (
+        "spaces_was_out_unseen",
+        "an_entry_from_before_somebody_came_back_is_not_beyond_doubt",
     ),
     (
         "spaces_writer_at_his_own_place",

@@ -6,7 +6,8 @@
 use std::future::Future;
 
 use azlin_seams::{AccountId, Epoch, SpaceId};
-use azlin_wire::verbs::{KeyOf, MissingWrap, NewWraps};
+use azlin_spaces::TableName;
+use azlin_wire::verbs::{GuestPlaces, KeyOf, MissingWrap, NewWraps};
 
 use super::{NextGroupKeys, NextSpaceKey};
 use crate::{Client, NotDone, SpaceEnds};
@@ -26,6 +27,14 @@ pub(crate) trait Servers: Sync {
         space: SpaceId,
     ) -> impl Future<Output = Result<SpaceEnds, NotDone>> + Send;
 
+    /// The table of the guests' places that the entry of this key names. `None`: no server shows it.
+    fn guests_of_key(
+        &self,
+        space: SpaceId,
+        key: Epoch,
+        named: &TableName,
+    ) -> impl Future<Output = Result<Option<GuestPlaces>, NotDone>> + Send;
+
     /// Leaves envelopes for others, and says which of the own ones are damaged.
     fn add(&self, wraps: &NewWraps) -> impl Future<Output = Result<(), NotDone>> + Send;
 
@@ -43,6 +52,15 @@ impl Servers for Client {
 
     async fn ends(&self, account: AccountId, space: SpaceId) -> Result<SpaceEnds, NotDone> {
         self.log_ends(account, space).await
+    }
+
+    async fn guests_of_key(
+        &self,
+        space: SpaceId,
+        key: Epoch,
+        named: &TableName,
+    ) -> Result<Option<GuestPlaces>, NotDone> {
+        self.log_guests_of_key(space, key, named).await
     }
 
     async fn add(&self, wraps: &NewWraps) -> Result<(), NotDone> {

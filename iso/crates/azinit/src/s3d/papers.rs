@@ -35,7 +35,7 @@ use azlin_proto::args;
 use azlin_proto::hrana::Row;
 use azlin_proto::outcome::Read;
 use azlin_proto::placement::endpoints::{
-    Beside, DatabaseList, NotTaken, SignedDatabases, Zeroizing, MAX_LIST,
+    Beside, DatabaseList, NotTaken, SignedDatabases, MAX_LIST,
 };
 use azlin_proto::placement::map::{ServerId, ServerState};
 use azlin_proto::placement::mark::MapMark;
@@ -563,18 +563,17 @@ pub enum Entered {
 /// Tries the newest list of this server and changes over when every address in it lets the server in, the older addresses too: a
 /// server that finds out later that the way back is shut finds out on the wrong day.
 ///
-/// `unseal` opens what is sealed to the key of this server.
-pub async fn enter<E>(
+/// `open` opens the tokens in it, which are sealed to the key of this server (`keyholder::Way::change_to`).
+pub async fn enter(
     papers: &Papers,
     map: &MapState,
-    unseal: impl Fn(&[u8], &[u8]) -> Result<Zeroizing<Vec<u8>>, E>,
+    open: impl Fn(&DatabaseList, Vec<KeyRow>, First) -> Result<Change, String>,
     doors: &impl Doors,
 ) -> Entered {
     let Some(list) = papers.to_try() else {
         return Entered::NoNewList;
     };
-    let change = Change::open(papers.me, &list, map.key_rows(), First::Knock, unseal);
-    let why = match change {
+    let why = match open(&list, map.key_rows(), First::Knock) {
         Ok(change) => match doors.change(change).await {
             Ok(Changed::Now { number }) => {
                 papers.tried(&list, Tried::AllAnswer);
@@ -587,7 +586,7 @@ pub async fn enter<E>(
             }
             Ok(Changed::Refused(why)) | Err(why) => why,
         },
-        Err(why) => why.to_string(),
+        Err(why) => why,
     };
     let all = list.addresses().map(|(db, _)| db.name().to_string());
     papers.tried(&list, Tried::Silent(all.collect()));
@@ -596,19 +595,18 @@ pub async fn enter<E>(
 
 /// The list that this server used before it stopped, brought into use again. Without this its first question would go to the address
 /// of its node.toml, which may be over for a year.
-pub async fn enter_again<E>(
+pub async fn enter_again(
     papers: &Papers,
     map: &MapState,
-    unseal: impl Fn(&[u8], &[u8]) -> Result<Zeroizing<Vec<u8>>, E>,
+    open: impl Fn(&DatabaseList, Vec<KeyRow>, First) -> Result<Change, String>,
     doors: &impl Doors,
 ) -> Entered {
     let Some(list) = papers.used() else {
         return Entered::NoNewList;
     };
-    let change = Change::open(papers.me, &list, map.key_rows(), First::NoQuestion, unseal);
-    let changed = match change {
+    let changed = match open(&list, map.key_rows(), First::NoQuestion) {
         Ok(change) => doors.change(change).await,
-        Err(why) => Err(why.to_string()),
+        Err(why) => Err(why),
     };
     match changed {
         Ok(Changed::Now { number }) => Entered::With { number },
@@ -717,17 +715,15 @@ pub async fn papers_loop(node: Arc<Node>) {
     let (Some(papers), Some(map)) = (&node.papers, node.control.map()) else {
         return;
     };
-    let unseal = |bound: &[u8], envelope: &[u8]| {
-        let key = node.cfg.seed.box_key();
-        key.open_strong(bound, envelope)
-    };
+    let keys = &node.keyholder;
+    let open = |list: &DatabaseList, rows, first| keys.change_to(list, rows, first);
     let (mut turn, mut round) = (0usize, 0u32);
     loop {
         tokio::select! {
             () = tokio::time::sleep(ASK_EVERY) => {}
             () = lost(&node) => {
                 if let Some(client) = node.control.client() {
-                    enter_again(papers, map, unseal, client).await.tell();
+                    enter_again(papers, map, open, client).await.tell();
                 }
                 continue;
             }
@@ -767,7 +763,7 @@ pub async fn papers_loop(node: Arc<Node>) {
         }
         round = round.wrapping_add(1);
         if let (Some(client), true) = (node.control.client(), papers.is_time_to_try(round)) {
-            enter(papers, map, unseal, client).await.tell();
+            enter(papers, map, open, client).await.tell();
         }
     }
 }

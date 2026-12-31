@@ -20,12 +20,12 @@ use azlin_chain::{DocumentVerifier, GroupTime, HeadPin, Restores, Running, Signe
 use azlin_contract::native::Status;
 use azlin_guest_proof::{Account, Head, KeyNow, Keys, NoProof, WhoIsWrong};
 use azlin_known::{Read, Why};
-use azlin_regbase::document_verifier;
-use azlin_seams::{AccountId, Hash48, MemberId, SpaceId, Stamp};
-use azlin_spaces::{GrantRole, Grantee, LetIn, OtherTeam, SpaceState, ToAsk};
+use azlin_regbase::{document_verifier, EndOfList, Fits, Place};
+use azlin_seams::{AccountId, Epoch, Hash48, MemberId, RestoreEpoch, SpaceId, Stamp};
+use azlin_spaces::{GrantRole, Grantee, LetIn, OtherTeam, SpaceState, TableName, ToAsk};
 use azlin_wire::{
     values::Setting,
-    verbs::{MemberProof, WhoIs},
+    verbs::{GuestPlaces, MemberProof, WhoIs},
 };
 
 use super::{
@@ -57,9 +57,12 @@ pub(super) struct Others {
     accounts: BTreeMap<AccountId, Known>,
     /// The newest heads that were shown. One such memory follows one metadata group, and a device knows the key of one.
     pin: HeadPin,
-    /// The announced restores that this device has read. They do not say how much is left of the team log of another account,
-    /// so after a restore the proofs of such an account are refused, and its people are not known.
+    /// The announced restores that this device has read. In a space the servers show them with a row for each team log that the
+    /// member list names: how much of it is left. Without the row of an account none of its people is known who was let in before
+    /// the restore.
     restores: Arc<Restores>,
+    /// The newest table with the places of the guests' accounts that was read ([`Others::table_to_read`]).
+    table: Option<TableName>,
 }
 
 impl Others {
@@ -92,6 +95,30 @@ impl Others {
         }
     }
 
+    /// The table that the newest key of the space names, when this device has not read it yet. It says how far the author of that key had
+    /// read the log of each guest's account.
+    ///
+    /// Example: Carol left her company with entry 40 of its log, and then Anna made key 8. Her new phone has never heard of Carol. The table
+    /// of key 8 says 40, so the phone takes no answer about that company which ends at 39 and shows Carol as still there.
+    pub(super) fn table_to_read(&self, list: &SpaceState) -> Option<(Epoch, TableName)> {
+        let newest = list.key_epoch()?;
+        let named = list.epoch_record(newest)?.guests?;
+        (self.table != Some(named)).then_some((newest, named))
+    }
+
+    /// Takes the places in a table with this name. From now on an answer about one of these accounts that ends before its place is
+    /// refused, and what an older one has shown says no more that somebody is still there.
+    ///
+    /// The own account of a guest stands in the table too. He reads its log himself.
+    pub(super) fn has_read(&mut self, named: TableName, table: &GuestPlaces) {
+        for of in table.places.as_slice() {
+            if let Some(known) = self.accounts.get_mut(&of.account) {
+                known.team.must_reach(of.place);
+            }
+        }
+        self.table = Some(named);
+    }
+
     /// For the rules of a space.
     pub(super) fn all(&self) -> Vec<&dyn OtherTeam> {
         let teams = self.accounts.values().map(|known| &known.team);
@@ -102,15 +129,68 @@ impl Others {
         &self.restores
     }
 
-    /// The signed records of restores that this device has read now.
-    pub(super) fn go_by(&mut self, restores: Arc<Restores>) {
-        self.restores = restores;
+    /// The same accounts, and nothing is shown of them yet: for whoever reads the list of the space from its beginning, by the
+    /// records of the restores that it has read now. `newest` is the last one of them.
+    ///
+    /// What was shown before the restore has to go. Every new head names the restore, and beside one that does not know it each
+    /// of them would be refused, until the program is started again. What an order says of an account comes back when the list
+    /// is read ([`Others::has_come`]).
+    pub(super) fn by(&self, restores: Arc<Restores>, newest: RestoreEpoch) -> Others {
+        let accounts = self.accounts.iter().map(|(account, known)| {
+            let known = Known {
+                team: Account::new(*account, known.team.first_entry()),
+                somebody: None,
+            };
+            (*account, known)
+        });
+        Others {
+            accounts: accounts.collect(),
+            pin: HeadPin::starting_at(newest),
+            restores,
+            table: None,
+        }
     }
 
     /// When the servers signed the newest head of this account that came with a proof. `None`: none came.
     pub(super) fn signed(&self, account: AccountId) -> Option<Stamp> {
         let head = self.accounts.get(&account)?.team.head()?;
         Some(head.told().signed)
+    }
+
+    /// How a place in the log of another account fits what was shown of that log ([`OtherTeam::fits`]). `None`: no entry of the member list
+    /// has let in anybody of that account.
+    pub(super) fn fits(&self, account: &AccountId, place: &Place) -> Option<Fits> {
+        self.accounts
+            .get(account)
+            .map(|known| known.team.fits(place))
+    }
+
+    /// The end of the log of another account, by the newest signed head that came with a proof.
+    pub(super) fn end(&self, account: &AccountId) -> Option<EndOfList> {
+        let head = self.accounts.get(account)?.team.head()?.told();
+        Some(EndOfList {
+            last: head.place,
+            signed_at: head.signed,
+        })
+    }
+
+    /// For each account with a guest in this space: the highest place of its log that this device knows
+    /// ([`Account::known_place`]).
+    ///
+    /// The order that has let in a guest names a place, so every one of them has one. An account that is missing here all the same
+    /// is one of which this device has read no order, and whoever asks has to stop.
+    pub(super) fn places_of_guests(&self, list: &SpaceState) -> BTreeMap<AccountId, Place> {
+        let guests = list
+            .active_grants()
+            .filter_map(|grant| match grant.grantee {
+                Grantee::External { account, member: _ } => Some(account),
+                Grantee::Member(_) | Grantee::Group(_) | Grantee::Capability(_) => None,
+            });
+        let places = guests.filter_map(|account| {
+            let known = self.accounts.get(&account)?;
+            Some((account, known.team.known_place()?))
+        });
+        places.collect()
     }
 
     /// To which key something may be sealed for somebody of another account ([`Account::key_now`]).

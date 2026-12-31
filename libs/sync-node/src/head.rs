@@ -10,7 +10,7 @@
 
 use core::fmt;
 
-use azlin_seams::{hash48, ByteCount, DeviceId, Hash48, RestoreEpoch, Stamp};
+use azlin_seams::{ByteCount, DeviceId, Hash48, RestoreEpoch, Stamp};
 
 use crate::version::Version;
 
@@ -47,10 +47,6 @@ pub const MAX_VERSIONS: usize = 100_000;
 /// Caller: `HeadLimits::standard`.
 pub const MAX_HISTORY_BYTES: ByteCount = ByteCount::mib(64);
 
-/// The hash domain of a head value's hash (a hash domain, not a signature domain: it is registered
-/// for uniqueness only, DRIFT X-DELTA-W1S16A-8).
-pub(crate) const HEAD_VALUE_DOMAIN: &str = "azlin-sync-head-value-v1";
-
 /// The hash domain of a register's state hash.
 pub(crate) const HEAD_STATE_DOMAIN: &str = "azlin-sync-head-state-v1";
 
@@ -84,11 +80,11 @@ impl HeadValue {
         ByteCount::of_len(self.0.len())
     }
 
-    /// The hash of the value (`hash48` under the hash domain `azlin-sync-head-value-v1`): what a
+    /// The hash of the value ([`azlin_chain::head_value_hash`]): what a
     /// device remembers of the value it saw at a version, to tell a server that serves two values at
     /// one version (`Standing::Equivocation`).
     pub fn hash(&self) -> Hash48 {
-        hash48(HEAD_VALUE_DOMAIN, &[self.0.as_slice()])
+        azlin_chain::head_value_hash(&self.0)
     }
 }
 

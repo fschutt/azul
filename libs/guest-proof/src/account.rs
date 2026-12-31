@@ -329,12 +329,14 @@ pub(crate) struct Delegate {
     pub(crate) expires: Option<Stamp>,
 }
 
-/// An entry that was checked: its hash, the hash of the one before it, and the time at which it came (`Check::at`).
+/// An entry that was checked: its hash, the hash of the one before it, the time at which it came (`Check::at`), and the hash of
+/// the order in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Link {
     pub(crate) hash: Hash48,
     pub(crate) prev: Hash48,
     pub(crate) time: Stamp,
+    pub(crate) order: Hash48,
 }
 
 /// What this device knows of one other account, out of answers to `member_get` that it has checked.
@@ -428,6 +430,23 @@ impl Account {
         }
     }
 
+    /// The highest place of this log that something signed has shown: the end of the newest head that was taken, or a later
+    /// place that somebody has named since. [`None`]: neither has come yet.
+    ///
+    /// Example: whoever makes the next key of a space writes the place into it that he knows of the company of each guest. From
+    /// then on every device of the space refuses an older answer about that company ([`Account::must_reach`]).
+    ///
+    /// Caller: `azlin-storage-client`, for the table of a new key.
+    #[must_use]
+    pub fn known_place(&self) -> Option<Place> {
+        let shown = self.newest.as_ref().map(|newest| newest.told().place);
+        if self.is_behind() {
+            self.least
+        } else {
+            shown
+        }
+    }
+
     /// Whether the newest head that was taken comes up to everything that was named. When it does not, ask
     /// again before somebody is judged by it.
     #[must_use]
@@ -446,8 +465,8 @@ impl Account {
     /// clock that only runs forward.
     ///
     /// [`Read::NotKnown`]: ask the servers for him (`WhoIs::Member`), give the answer to [`Account::take`], and ask here once
-    /// more. That happens too when the newest head is older than a head may be, or ends before a place that somebody has
-    /// named: he can have left since, or have a new key. When it stays like that, he gets no key and the others do.
+    /// more. That happens too when his row is older than a head may be, or when somebody has named a later place: he can have
+    /// left since, or have a new key. When it stays like that, he gets no key and the others do.
     /// [`Read::NotThere`]: nobody seals anything to him. He was removed or suspended, his time as an app is over, or the
     /// account has nobody with this number.
     ///
@@ -459,8 +478,13 @@ impl Account {
     /// Caller: whoever makes the next key of a space (`azlin-storage-client`, `new_keys`), for each guest in it.
     pub fn key_now(&self, member: &MemberId, now: Stamp) -> Read<KeyNow<'_>> {
         let not_known = Read::NotKnown(Why::NoAnswer);
-        let signed = self.newest.as_ref().map(|newest| newest.told().signed);
-        let age = signed.map(|signed| now.as_secs().saturating_sub(signed.as_secs()));
+        let person = self.members.get(member);
+        let found = person.and_then(|person| Some((person, person.row.as_ref()?)));
+        // His row can have come before the newest head, with an answer about somebody else in between. An order that waited can
+        // have taken him out since.
+        let newest = || self.newest.as_ref().map(|newest| newest.told().signed);
+        let shown = found.map_or_else(newest, |(_, seen)| Some(seen.signed));
+        let age = shown.map(|shown| now.as_secs().saturating_sub(shown.as_secs()));
         if age.is_none_or(|age| age > HEAD_AGE_MOST.as_secs()) || self.is_behind() {
             return not_known;
         }
@@ -469,9 +493,7 @@ impl Account {
             Read::Known(Belongs::NoMore { .. }) | Read::NotThere => return Read::NotThere,
             Read::NotKnown(why) => return Read::NotKnown(why),
         }
-        let person = self.members.get(member);
-        let Some((person, seen)) = person.and_then(|person| Some((person, person.row.as_ref()?)))
-        else {
+        let Some((person, seen)) = found else {
             return not_known;
         };
         if seen.row.ends.is_some_and(|ends| ends <= now) {
@@ -482,12 +504,34 @@ impl Account {
         };
         match (key.state, &person.keys) {
             (KeyIs::Due, _) => Read::Known(KeyNow::Due),
+            (KeyIs::Good, _) if self.lost_a_device_after(member, key.from) => not_known,
             (KeyIs::Good, Some(known)) if known.are(key) => Read::Known(KeyNow::Good {
                 keys: &known.keys,
                 from: known.place,
             }),
             (KeyIs::Good, Some(_) | None) => not_known,
         }
+    }
+
+    /// Whether this device knows that one of this member's devices was taken out behind that place. It had the key of that place,
+    /// so whatever a server says, the key is not good any more.
+    ///
+    /// A device that was refused before the end of its wait never had a key.
+    fn lost_a_device_after(&self, member: &MemberId, place: ChainSeq) -> bool {
+        let mut his = self
+            .devices
+            .values()
+            .filter(|device| device.member == *member);
+        his.any(|device| {
+            let row = device.row.as_ref().map(|seen| &seen.row);
+            row.is_some_and(|row| {
+                let had_the_key = match (row.hold, row.taken_out) {
+                    (Some(hold), Some(taken_out)) => hold < taken_out,
+                    (Some(_) | None, _) => true,
+                };
+                had_the_key && row.out_from.is_some_and(|out| out > place)
+            })
+        })
     }
 
     /// How a device and its member were at a place that something signed names.
@@ -508,15 +552,18 @@ impl Account {
 
     /// Whether the row came with the newest head, or with one of the same place that is at most as much older as a head
     /// may be. In between an order that waited can have counted, without an entry of its own.
+    ///
+    /// When something signed names a later place than that head, no row is of now.
     fn is_of_now<T>(&self, seen: &Seen<T>) -> bool {
-        self.newest.as_ref().is_some_and(|newest| {
-            let newest = newest.told();
-            let behind = newest
-                .signed
-                .as_secs()
-                .saturating_sub(seen.signed.as_secs());
-            newest.place.seq == seen.head && behind <= HEAD_AGE_MOST.as_secs()
-        })
+        !self.is_behind()
+            && self.newest.as_ref().is_some_and(|newest| {
+                let newest = newest.told();
+                let behind = newest
+                    .signed
+                    .as_secs()
+                    .saturating_sub(seen.signed.as_secs());
+                newest.place.seq == seen.head && behind <= HEAD_AGE_MOST.as_secs()
+            })
     }
 
     fn is_nobody(&self, id: RowId, place: ChainSeq) -> bool {
@@ -666,7 +713,8 @@ impl OtherTeam for Account {
     /// nobody has his number, is an answer only when it came with the newest head.
     ///
     /// Example: Carol's row came with the head of entry 30, and she leaves with entry 35. Then an answer about Dora
-    /// brings the head of entry 40. Nobody has said since whether Carol is there, so somebody has to ask.
+    /// brings the head of entry 40. Nobody has said since whether Carol is there, so somebody has to ask. The same holds when
+    /// the table of a new key names entry 40.
     fn member(&self, member: &MemberId) -> Read<Belongs> {
         let not_known = Read::NotKnown(Why::NoAnswer);
         let person = self.members.get(member);
@@ -674,7 +722,7 @@ impl OtherTeam for Account {
             let newest = self.newest.as_ref().map(|head| head.told().place.seq);
             let nobody = self.nobody.get(&RowId::Member(*member));
             let nobody = nobody.map(|seen| seen.head);
-            return if nobody.is_some() && nobody == newest {
+            return if nobody.is_some() && nobody == newest && !self.is_behind() {
                 Read::NotThere
             } else {
                 not_known

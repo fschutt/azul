@@ -180,9 +180,19 @@ fn windows_errors_are_named_first_and_read_by_hresult_after() {
     assert_eq!(windows_status("NotAllowedError", windows_code::NTE_EXISTS), PasskeyStatus::NotAllowed);
     assert_eq!(windows_status("UnknownError", windows_code::NTE_USER_CANCELLED), PasskeyStatus::NotAllowed);
     assert_eq!(windows_status("", windows_code::CANCELLED), PasskeyStatus::NotAllowed);
-    assert_eq!(windows_status("", windows_code::TIMEOUT), PasskeyStatus::NotAllowed);
     assert_eq!(windows_status("", windows_code::NTE_EXISTS), PasskeyStatus::InvalidState);
     assert_eq!(windows_status("", windows_code::NTE_NOT_SUPPORTED), PasskeyStatus::NotSupported);
     assert_eq!(windows_status("", windows_code::E_INVALIDARG), PasskeyStatus::Type);
     assert_eq!(windows_status("UnknownError", -1), PasskeyStatus::Unknown);
+}
+
+/// webauthn.dll has one name for four codes. An app says something else for each: "cancelled", "time is up", "your passkey is on another device".
+#[test]
+fn windows_says_by_the_hresult_why_it_was_not_allowed() {
+    for name in ["NotAllowedError", ""] {
+        assert_eq!(windows_status(name, windows_code::NTE_USER_CANCELLED), PasskeyStatus::NotAllowed);
+        assert_eq!(windows_status(name, windows_code::TIMEOUT), PasskeyStatus::TimedOut);
+        assert_eq!(windows_status(name, windows_code::NTE_NOT_FOUND), PasskeyStatus::NoPasskey);
+        assert_eq!(windows_status(name, windows_code::NTE_DEVICE_NOT_FOUND), PasskeyStatus::NoPasskey);
+    }
 }

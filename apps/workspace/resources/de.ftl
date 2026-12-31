@@ -3092,7 +3092,8 @@ azworkspace-drive-bucket-placeholder = zum Beispiel mail-drops
 azworkspace-drive-region = Region des Buckets
 azworkspace-drive-region-placeholder = auto
 azworkspace-drive-save = Speichern
-azworkspace-drive-remove-lead = Entfernt Dateianfrage, Bucket und Ordner aus der App. Auf dem Server ändert sich nichts.
+azworkspace-drive-remove-lead = Entfernt Dateianfrage und Bucket aus der App. Auf dem Server ändert sich nichts.
+azworkspace-drive-remove-access = Der Mailserver kann weiterhin E-Mails im Laufwerk speichern. Dieser Befehl beendet das, auf einem Computer, der beim Laufwerk angemeldet ist: azdrive cloud mail-server { $request } --end --yes
 azworkspace-drive-remove-go = Entfernen
 
 # ---- Schlüssel des Mailservers für den Speicher (ws_drive_key.rs) ----

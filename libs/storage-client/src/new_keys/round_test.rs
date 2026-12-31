@@ -9,14 +9,18 @@ use std::{
 use azlin_chain::ChainRefusal;
 use azlin_keys::strong::space::{first_space_key, OlderKey};
 use azlin_seams::{AccountId, ChainSeq, Epoch, SpaceId, Stamp};
-use azlin_spaces::{SpaceOpName, SpaceRefusal};
+use azlin_spaces::{SpaceOpName, SpaceRefusal, TableName};
 use azlin_wire::{
     claimed::Claimed,
     refuse,
-    verbs::{KeyOf, MissingWrap, NewWraps, SpaceChange, TeamChange, WrapAt, WrapKind, WrappedKey},
+    verbs::{
+        GuestPlaces, KeyOf, MissingWrap, NewWraps, SpaceChange, TeamChange, WrapAt, WrapKind,
+        WrappedKey,
+    },
 };
 
 use super::{
+    due::due_by,
     round::{round_of_groups, round_of_space, somebody_else_makes_it},
     sealed,
     servers::Servers,
@@ -86,6 +90,15 @@ impl Servers for Storage {
         Ok(SpaceEnds::NoLog)
     }
 
+    async fn guests_of_key(
+        &self,
+        _space: SpaceId,
+        _key: Epoch,
+        _named: &TableName,
+    ) -> Result<Option<GuestPlaces>, NotDone> {
+        Ok(None)
+    }
+
     async fn add(&self, wraps: &NewWraps) -> Result<(), NotDone> {
         self.gets(|got| {
             got.wraps.extend_from_slice(wraps.keys.as_slice());
@@ -117,10 +130,12 @@ impl Anna {
         let keys = self.opens_all(now);
         let round = self.reads(self.phone(), now, |lists| {
             let mut ent = drawn(60);
+            let due = run(due_by(storage, lists)).unwrap();
             run(round_of_space(
                 storage,
                 lists,
                 &keys,
+                &due,
                 &NOTHING_READ,
                 &mut ent,
             ))

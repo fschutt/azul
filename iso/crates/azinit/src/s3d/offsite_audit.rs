@@ -607,7 +607,11 @@ async fn check_one<S: Source + ?Sized>(
     let Some(kind) = gap else {
         return Ok(());
     };
-    let rewritten = match copy_version(src, dav, row, &meta).await {
+    let held = match &kind {
+        GapKind::Missing | GapKind::NoSidecar => Held::NothingOrGood,
+        GapKind::Damaged(_) => Held::Damaged,
+    };
+    let rewritten = match copy_version(src, dav, row, &meta, held).await {
         Ok(()) => {
             // the step's listing no longer says what the directory holds
             listed.remove(dir);

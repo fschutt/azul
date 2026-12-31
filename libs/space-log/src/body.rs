@@ -3,12 +3,12 @@
 use core::fmt;
 use std::collections::BTreeSet;
 
+pub use azlin_chain::{Home, Position};
 use azlin_regbase::SignerId;
-use azlin_seams::{
-    hash48, AccountId, ChainSeq, DeviceId, Epoch, Hash48, MemberId, RestoreEpoch, SpaceId, UnixTime,
-};
+use azlin_seams::{hash48, DeviceId, Epoch, Hash48, MemberId, RestoreEpoch, SpaceId, UnixTime};
 
-use crate::names::{EntryNumber, EntryRef};
+pub use crate::kind::{Kind, Losses};
+use crate::names::{EntryNumber, EntryRef, Replaced};
 
 /// The most packs that one entry adds and replaces together. A compaction of more packs makes several entries.
 pub const MOST_PACKS: usize = 1_024;
@@ -70,6 +70,15 @@ impl Before {
             Before::Merged(a, b) => (Some(a), Some(b)),
         };
         a.into_iter().chain(b)
+    }
+
+    /// The head that such an entry replaces. Of the two entries of a merge it is the later one.
+    #[must_use]
+    pub fn replaced(&self) -> Replaced {
+        match self {
+            Before::First => Replaced::Nothing,
+            Before::After(entry) | Before::Merged(_, entry) => Replaced::Head(entry.value_hash()),
+        }
     }
 
     /// The highest number before; 0 when there is none.
@@ -169,92 +178,6 @@ pub struct Author {
     pub signer: SignerId,
 }
 
-/// The account of an author. The ids of two accounts are independent, so a guest with the member id of somebody in the team is somebody
-/// else.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Home {
-    /// The account that the space belongs to.
-    Here,
-    /// Another account: the author is a guest.
-    Elsewhere {
-        /// The guest's account.
-        account: AccountId,
-        /// The place in the team log of that account at which the guest's device is looked up.
-        log: ChainSeq,
-    },
-}
-
-/// How far an author had read the two signed lists that say who may write: the member list of the space and the log of the team. Along the
-/// log of a space neither number ever falls. A guest who cannot read the log of the team takes its number from the entry before.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Position {
-    /// The place in the member list of the space ("space chain").
-    pub space_chain: ChainSeq,
-    /// The place in the team log of the account that the space belongs to.
-    pub team_log: ChainSeq,
-}
-
-impl Position {
-    /// Whether this one has read at least as far as `other` in both lists.
-    #[must_use]
-    pub fn reaches(&self, other: &Position) -> bool {
-        self.space_chain >= other.space_chain && self.team_log >= other.team_log
-    }
-
-    /// The later place in each of the two lists.
-    #[must_use]
-    pub fn later_of(self, other: Position) -> Position {
-        Position {
-            space_chain: self.space_chain.max(other.space_chain),
-            team_log: self.team_log.max(other.team_log),
-        }
-    }
-}
-
-impl fmt::Display for Position {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} of the member list and {} of the team log",
-            self.space_chain, self.team_log
-        )
-    }
-}
-
-/// What an entry is.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Kind {
-    /// Files were changed, added or taken away.
-    Change(Versions),
-    /// The same files in fewer packs.
-    Compaction {
-        /// The sealed table that says which entry brought each version of a file ([`crate::Origins::write_table`]).
-        origins: Sealed,
-    },
-    /// A resting place for devices that were away. It names all entries since `start`, so such a device reads one checkpoint instead of
-    /// each of them.
-    Checkpoint {
-        /// The checkpoint before this one. For the first checkpoint of a space it is the entry at which its list begins.
-        ///
-        /// That is the first entry of the space when the checkpoint is made in time, with at most [`MOST_LISTED`] entries before it. When
-        /// it comes later, the entries before `start` stand in no list, and a prune keeps them ([`crate::Origins::in_use`]).
-        start: EntryRef,
-        /// The hashes of all entries after `start` and before this one.
-        listed: Vec<Hash48>,
-        /// The sealed table that says which entry brought each version of a file.
-        origins: Sealed,
-    },
-}
-
-/// The versions of files that a change brought.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Versions {
-    /// None: files were only taken away or given another name, or an owner set the space back to an earlier state.
-    None,
-    /// The sealed list of them ([`crate::VersionList`]).
-    Listed(Sealed),
-}
-
 /// Why a body is no entry. The maker of an entry gets it before anything is signed. A reader treats such an entry as one that it cannot
 /// read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -283,6 +206,12 @@ pub enum Flaw {
     /// A compaction or a checkpoint without an entry before it.
     #[error("there is nothing before it that it could sum up")]
     NothingBefore,
+    /// It takes away more files than there were.
+    #[error("it says that it takes away more files than there were")]
+    MoreThanThere,
+    /// The entry to which it goes back, or to which it says yes, does not lie before it.
+    #[error("it speaks of an entry that does not lie before it")]
+    SpeaksOfALaterOne,
 }
 
 impl Body {
@@ -303,13 +232,40 @@ impl Body {
         }
         self.sound_packs()?;
         match &self.kind {
-            Kind::Change(_) => Ok(()),
+            Kind::Change { losses, .. } => self.sound_losses(losses),
             Kind::Compaction { .. } => match self.before {
                 Before::First => Err(Flaw::NothingBefore),
                 Before::After(_) | Before::Merged(..) => Ok(()),
             },
             Kind::Checkpoint { start, listed, .. } => self.sound_list(start, listed),
+            Kind::SetBack { to, losses } => {
+                self.speaks_of(to)?;
+                self.sound_losses(losses)
+            }
+            Kind::Yes { to, .. } => self.speaks_of(to),
         }
+    }
+
+    /// Nobody takes away more files than there are, and before the first entry there is none.
+    fn sound_losses(&self, losses: &Losses) -> Result<(), Flaw> {
+        let none_there = matches!(self.before, Before::First) && losses.of > 0;
+        if losses.taken > losses.of || none_there {
+            return Err(Flaw::MoreThanThere);
+        }
+        Ok(())
+    }
+
+    /// The numbers rise along a log, also over a restore, so an entry before this one has a lower number than the ones directly before
+    /// it, or is one of these.
+    fn speaks_of(&self, earlier: &EntryRef) -> Result<(), Flaw> {
+        let is_before = self
+            .before
+            .entries()
+            .any(|entry| entry.point == earlier.point || earlier.number() < entry.number());
+        if !is_before {
+            return Err(Flaw::SpeaksOfALaterOne);
+        }
+        Ok(())
     }
 
     fn sound_packs(&self) -> Result<(), Flaw> {

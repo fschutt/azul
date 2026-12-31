@@ -6,11 +6,12 @@ use azlin_cluster_map::map::{FreeAccount, SignUp};
 use azlin_contract::ReadOnlyWhy;
 use azlin_erasure::Erased;
 use azlin_regbase::{
-    AccountId, AccountRole, Again, DayStart, DeviceId, LeaderTime, MemberId, Place, SpaceId, Way,
+    AccountId, AccountRole, Again, DayStart, DeviceId, LeaderTime, MemberId, Place, SealedBlob,
+    SpaceId, Way,
 };
 use azlin_seams::{AccountKind, ChainSeq, Epoch, Hash48, RestoreEpoch};
 use azlin_spaces::{GrantRole, HistoryMode};
-use azlin_teamlog::{note_hash, EntitlementVersion, Op, Role, Which, Wipe};
+use azlin_teamlog::{note_hash, EntitlementVersion, NameOf, Op, Role, Which, Wipe};
 use azlin_wire::ids::Voucher;
 use azlin_wire::values::{List, SealedNote, Setting};
 use azlin_wire::verbs::{EntryAdded, KeyOf, TeamChange, WrapKind, WrapPlace, WrappedKey};
@@ -33,7 +34,7 @@ use crate::dispatch::{Checks, Command, Entry};
 use crate::entries::{EntryKey, LogMark, LogOf};
 use crate::erase_rows::EraseRow;
 use crate::error::{ApplyError, StoreError};
-use crate::rows::{AccountState, DeviceState, Holds, MemberState};
+use crate::rows::{AccountState, DeviceRow, DeviceState, Holds, MemberState};
 use crate::store::{Change, PageLimit, RegistryRead};
 use crate::team_rows::{TeamKeyOf, TeamRowKey};
 use crate::testkit::{filler_keys, FaultyRead, Fixture};
@@ -742,6 +743,55 @@ fn a_device_and_a_person_go_out_when_nothing_else_may_be_written() {
     assert_eq!(role(&bed, BOB), Some((Role::Member, MemberState::Removed)));
     assert_eq!(device_state(&bed, BOBS_LAPTOP), Some(DeviceState::Revoked));
     assert!(!has_way(&bed, BOB));
+}
+
+/// Alice calls her phone "phone in the office". The row of the phone gets the new name and nothing else: it still says with which entry the phone came
+/// in, and the list of changes does not say that a device was let in. Bob gets another name, and no row has one of a person.
+#[test]
+fn a_new_name_changes_the_name_alone() {
+    let mut bed = Bed::with_bob();
+    let phone = bed.phone_comes(20);
+    bed.must(AddsAs::Member, phone, 20);
+    let row = |bed: &Bed| {
+        let row = bed.fx.reg.device(&device(ALICES_PHONE));
+        row.expect("the store answers").expect("her phone")
+    };
+    let before = row(&bed);
+    let name = b"the sealed name of her phone".to_vec();
+    let called = |who, name: &[u8]| Says {
+        called: Some(name.to_vec()),
+        ..says(ALICES_LAPTOP, Op::Rename { who })
+    };
+    let phone = NameOf::Device {
+        device: device(ALICES_PHONE),
+    };
+    let change = bed.change(vec![called(phone, &name)], Vec::new(), 30);
+    let order = bed.order(AddsAs::Member, change);
+    let applied = bed.applied(&bed.fx.reg, &order, 30);
+    let applied = applied.expect("the store answers");
+    let mut lines = applied.changes.iter();
+    assert!(!lines.any(|change| matches!(change, Change::AppendLog(_))));
+    bed.give(&order, 30);
+    let label_sealed = Some(SealedBlob::from_slice(&name).expect("a short name"));
+    assert_ne!(before.label_sealed, label_sealed);
+    let renamed = DeviceRow {
+        label_sealed,
+        ..before
+    };
+    assert_eq!(row(&bed), renamed);
+
+    let of_bob = NameOf::Member {
+        member: member(BOB),
+    };
+    let held = bed.fx.reg.member(&bed.account, &member(BOB));
+    let change = bed.change(
+        vec![called(of_bob, b"the sealed name of Bob")],
+        Vec::new(),
+        40,
+    );
+    bed.must(AddsAs::Member, change, 40);
+    assert_eq!(bed.fx.reg.member(&bed.account, &member(BOB)), held);
+    assert_eq!(row(&bed), renamed);
 }
 
 // ---- orders that wait ----

@@ -4,7 +4,7 @@
 
 use azlin_chain::Running;
 use azlin_guest_proof::testkit::{
-    device, group, member, seal_key, Company, NoSuchEntry, Servers, Space, A_WEEK,
+    device, group, invitation, member, seal_key, Company, NoSuchEntry, Servers, Space, A_WEEK,
 };
 use azlin_guest_proof::{
     show_out, show_out_of_a_space, show_request, Disk, Heads, MadeBy, Me, NoProof, NotShown,
@@ -211,6 +211,33 @@ fn a_device_that_is_out_checks_who_took_it_out() {
         let out = laptop(&company, &servers, &proof, read).expect("a right proof");
         assert_eq!(out.entry, last);
         assert_eq!(out.by, OrderedBy::Member(member(3)));
+        assert_eq!(out.what, What::Device { disk: Disk::Keep });
+    }
+}
+
+/// Anna is an administrator, so Carl and the owner sign together that her laptop is out. Before the owner has signed, somebody has
+/// invited a trainee, and the owner's laptop puts the order into an entry of its own. Anna's laptop says that it was Carl, with the
+/// time that he wrote down.
+#[test]
+fn a_device_hears_who_gave_an_order_that_another_one_has_put_in() {
+    let servers = Servers::default();
+    let mut company = company();
+    company.gets_role(4, Role::Admin);
+    company.asks_for(2);
+    let before = company.clone();
+    let order = company.order(3, takes_the_laptop(Wipe::Keep));
+    company.adds(1, &[], invitation(6, Role::Member, [].into()));
+    company.carries(1, &order, &[1]);
+    let last = company.place();
+
+    let entries = shown(&company, RowSays::Keep).expect("the order of Carl");
+    assert_eq!(entries.entry, last);
+    let proof = signed(&company, &servers, entries);
+    for read in [None, Some(&before)] {
+        let out = laptop(&company, &servers, &proof, read).expect("a right proof");
+        assert_eq!(out.entry, last);
+        assert_eq!(out.by, OrderedBy::Member(member(3)));
+        assert_eq!(out.at, order.at);
         assert_eq!(out.what, What::Device { disk: Disk::Keep });
     }
 }

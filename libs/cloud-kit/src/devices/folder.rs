@@ -542,6 +542,32 @@ impl AccountFolder {
         }
     }
 
+    /// Keeps the new account of this folder with other rules, before the servers hear of them. Its keys and its paper are the same.
+    ///
+    /// # Errors
+    ///
+    /// Another program has opened the account of this folder since, or has given it up.
+    pub(super) fn begins_with_rules(
+        &self,
+        address: &AccountAddress,
+        new: &NewAccount,
+    ) -> Result<(), Fault> {
+        let _alone = self.alone()?;
+        match self.record()? {
+            Some(Record {
+                stage: Stage::Opening,
+                address: there,
+                ..
+            }) if there.account == address.account => self.keep(
+                Named::New,
+                address,
+                &new.to_secret_bytes().map_err(NoEntry::from)?,
+            ),
+            Some(_) => Err(Fault::HasAccount),
+            None => Err(Fault::NoAccount),
+        }
+    }
+
     /// Writes down the keys of somebody who was invited into the account `address`, before anybody else hears of them. A day can lie between her
     /// answer and the line that lets her in. When there are keys for this account already, those go on: whoever invited her may have
     /// compared their words. `draw` and the answer are what `azlin_client::enroll::NewPerson` keeps.

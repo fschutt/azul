@@ -201,7 +201,7 @@ pub async fn report(ops: &Ops) -> anyhow::Result<ConnectionsDoc> {
                 s3_connections: None,
                 requests: None,
                 errors: None,
-                error: Some(e),
+                error: Some(format!("{e:#}")),
             },
         });
     }

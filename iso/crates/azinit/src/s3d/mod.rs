@@ -65,6 +65,7 @@ use std::time::Duration;
 
 use azlin_proto::node_toml::{Dev, NodeToml};
 use azlin_proto::outcome::{MayHaveApplied, Read, ReadFailed};
+use azlin_proto::placement::endpoints::DatabaseList;
 use azlin_proto::raft::{
     ChunkRef, ListPage, Locator, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, Sure,
 };
@@ -347,6 +348,8 @@ pub struct Node {
     pub cfg: NodeToml,
     /// What signs the rows of this server and names its disks. The seed itself is with the keyholder.
     pub store_keys: azlin_proto::keys::StoreKeys,
+    /// How this server asks whoever has its secret keys: on a server the program beside it.
+    pub keyholder: keyholder::Way,
     /// Where [`Node::cfg`] comes from, for `/admin/status` `node_toml`: the security suite checks that it
     /// is a file the guest cannot change (ARCH27 K9-3).
     pub node_toml: PathBuf,
@@ -2084,7 +2087,12 @@ pub async fn main(started: Started<StoreSettings>) -> anyhow::Result<i32> {
 /// [`main`] and [`main_local`]: what was checked is what runs.
 async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i32> {
     let Started {
-        settings: StoreSettings { node: mut cfg, .. },
+        settings:
+            StoreSettings {
+                node: mut cfg,
+                keys,
+                ..
+            },
         locks,
         mut handed,
         // the line to init stays open while the node runs
@@ -2120,7 +2128,7 @@ async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i
     let beside = node_rows::Beside::take(&mut handed.lines)
         .map_err(|e| anyhow::anyhow!("a line from init: {e}"))?;
     let has_door = cfg.native.is_some();
-    let node = start_beside(cfg, a, beside).await?;
+    let node = start_beside(cfg, keys, a, beside).await?;
     let native = if has_door {
         native_door(handed, &node)?
     } else {
@@ -2188,12 +2196,9 @@ struct NativeDoor {
 enum Front {
     /// This program.
     Here(native::door::Door),
-    /// The program `door`. Its questions come over a line of init, and the proof that it shows to a client is made here.
+    /// The program `door`. Its questions come over a line of init. The proof that it shows to a client comes from the program with the keys.
     #[cfg(target_os = "linux")]
-    Beside {
-        served: native::served::Served,
-        _proves: native::served::Proves,
-    },
+    Beside(native::served::Served),
 }
 
 impl Front {
@@ -2201,7 +2206,7 @@ impl Front {
         match self {
             Front::Here(door) => door.close(within).await,
             #[cfg(target_os = "linux")]
-            Front::Beside { served, .. } => served.close(within).await,
+            Front::Beside(served) => served.close(within).await,
         }
     }
 }
@@ -2236,7 +2241,6 @@ fn native_door(handed: Handed, node: &Arc<Node>) -> anyhow::Result<Option<Native
     // a memory that cannot be read is an error: with a wrong size the door would promise more than there is
     let memory = memory::budget::mem_total()?;
     let limits = native::settings::Limits::for_memory(memory);
-    let prover = native::keys::OwnKeys::new(Arc::clone(node.net.me()));
     // the same ones that S3 takes from: an account has one share of the node and not one for each door
     let shares = native::store::Shares {
         writes: s3::limits::writes(),
@@ -2256,14 +2260,8 @@ fn native_door(handed: Handed, node: &Arc<Node>) -> anyhow::Result<Option<Native
     let front = match connections {
         #[cfg(target_os = "linux")]
         Some(connections) => {
-            let proofs = lines
-                .take(LineName::Proofs)
-                .ok_or_else(|| anyhow::anyhow!("init gave no line `proofs`"))?;
             let most = native::served::Most::of(&limits);
-            Front::Beside {
-                _proves: native::served::prove_for(proofs, prover)?,
-                served: native::served::serve(connections, verbs.clone(), most)?,
-            }
+            Front::Beside(native::served::serve(connections, verbs.clone(), most)?)
         }
         #[cfg(not(target_os = "linux"))]
         Some(_) => anyhow::bail!("a line from init, and it runs on Linux only"),
@@ -2273,7 +2271,8 @@ fn native_door(handed: Handed, node: &Arc<Node>) -> anyhow::Result<Option<Native
                 provider: Arc::new(cluster::tls::hybrid_provider()),
                 exporter: azlin_mesh::proof::CLIENT_EXPORTER,
             };
-            let door = native::door::open(settings, tls, prover, verbs.clone())
+            let keys = native::keys::OwnKeys::new(node.keyholder.links());
+            let door = native::door::open(settings, tls, keys, verbs.clone())
                 .map_err(|e| anyhow::anyhow!("the door for azlin/1: {e}"))?;
             Front::Here(door)
         }
@@ -2388,12 +2387,15 @@ fn purge_point(read: Read<u64>) -> anyhow::Result<Option<u64>> {
 
 /// Builds and starts every part of the node. Used by `main` and by the in-process test clusters.
 pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
-    start_beside(cfg, a, node_rows::Beside::default()).await
+    let keys = azlin_proto::keys::HasStoreKeys::store_keys(&cfg.seed);
+    start_beside(cfg, keys, a, node_rows::Beside::default()).await
 }
 
-/// [`start`] beside the programs that init started: they have the token of the control database and the password of the other provider.
+/// [`start`] beside the programs that init started: they have the token of the control database, the password of the other provider and the
+/// secret keys of the server. `store_keys` are the two that the store has itself. The seed in `cfg` counts only when no program has the keys.
 async fn start_beside(
     cfg: NodeToml,
+    store_keys: azlin_proto::keys::StoreKeys,
     a: Args,
     beside: node_rows::Beside,
 ) -> anyhow::Result<Arc<Node>> {
@@ -2431,7 +2433,6 @@ async fn start_beside(
     // listener, in a loop. Only the first small reads of the disks (the owner marks, the state
     // home's marker) come before it, so that an inconsistent start is refused before any port is
     // opened; everything that takes time comes after.
-    let store_keys = azlin_proto::keys::HasStoreKeys::store_keys(&cfg.seed);
     let identity = store_keys.identity();
     let (cert, key) = cluster::tls::node_identity(&identity, &name)
         .map_err(|e| anyhow::anyhow!("tls identity: {e}"))?;
@@ -2490,22 +2491,31 @@ async fn start_beside(
             .generation_overlap_secs
             .map(azlin_proto::units::Secs::to_i64),
     );
+    let maps = Arc::new(map::MapState::load(
+        &cfg.map.cluster,
+        cfg.map.root,
+        a.kind,
+        Some(home.dir().to_path_buf()),
+    ));
+    let me = azlin_proto::placement::ServerId::try_from(cfg.node_id).map_err(|_| {
+        Fault::environment(format!(
+            "the cluster map has no room for the number {} of this server",
+            cfg.node_id
+        ))
+    })?;
+    let mirror = meta_paths.mirror.as_deref();
+    let keyholder = the_keyholder(&cfg, me, beside.keys, &maps, home.dir(), mirror)?;
     let control = Control::new(
         node_id as i64,
         client,
         Some(home.file(state::StateFile::ControlCache)),
-        cfg.seed.box_key(),
+        keyholder.clone(),
         poll,
         max_age,
     )
     .with_trust(anchors, pins, overlap)
     .of_kind(a.kind)
-    .with_map(Arc::new(map::MapState::load(
-        &cfg.map.cluster,
-        cfg.map.root,
-        a.kind,
-        Some(home.dir().to_path_buf()),
-    )));
+    .with_map(maps.clone());
     // K5-6: a state file that exists but does not read is never taken as empty (forgotten
     // revocations, rotations undone, an older map epoch accepted). The node does not start; the
     // operator restores or removes the file (rescue boot), knowing what is forgotten.
@@ -2522,26 +2532,10 @@ async fn start_beside(
             unreadable.join("; ")
         )));
     }
-    let maps = control.map().cloned().unwrap_or_else(|| {
-        let release = BuildKind::Release;
-        Arc::new(map::MapState::load("", None, release, None))
-    });
-    // the numbers of the group's keys, read before the first poll of a map: from the disk of the node's state and, where there is one, from
-    // the mirror of the metadata disk
-    let mut pin_folders = vec![home.dir().to_path_buf()];
-    pin_folders.extend(meta_paths.mirror.clone());
-    let me = azlin_proto::placement::ServerId::try_from(cfg.node_id).map_err(|_| {
-        Fault::environment(format!(
-            "the cluster map has no room for the number {} of this server",
-            cfg.node_id
-        ))
-    })?;
-    let key_pins = Arc::new(keyholder::Pins::open(
-        &pin_folders,
-        cfg.seed.clone(),
-        me,
-        keyholder::Before::of(!newcomer, &maps),
-    ));
+    // before the first poll of a map: with a map this server would look like one that had its numbers and lost them
+    keyholder
+        .begin(keyholder::Before::of(!newcomer, &maps))
+        .map_err(Fault::environment)?;
     let control = Arc::new(control);
     // the databases that this server used last, before the first question goes to one of them: node.toml can name an address that a
     // database has left, and there its tables are gone
@@ -2549,13 +2543,8 @@ async fn start_beside(
         .map()
         .map(|map| papers::Papers::load(me, Some(home.dir().to_path_buf()), map));
     if let (Some(papers), Some(map), Some(client)) = (&my_papers, control.map(), control.client()) {
-        let unseal = |bound: &[u8], envelope: &[u8]| {
-            let key = cfg.seed.box_key();
-            key.open_strong(bound, envelope)
-        };
-        papers::enter_again(papers, map, unseal, client)
-            .await
-            .tell();
+        let open = |list: &DatabaseList, rows, first| keyholder.change_to(list, rows, first);
+        papers::enter_again(papers, map, open, client).await.tell();
     }
     control.start().await;
     for i in 0..600 {
@@ -2608,7 +2597,7 @@ async fn start_beside(
     let cache = Arc::new(memory::cache::ObjectCache::new(budget.object_cache));
 
     // cluster transport
-    let net = cluster::Net::new(&cfg.seed)?;
+    let net = cluster::Net::with(keyholder.links())?;
     let mut roster = cluster::roster::Roster::default();
     // the core does not run yet: a removed server that it still needs comes back in with the first look of roster_loop
     roster.refresh(&control, &raft::Voters::NoCore, &net);
@@ -2654,7 +2643,8 @@ async fn start_beside(
     )
     .map_err(|e| meta::sm::open_error(&meta_dir, e))?;
     // every applied entry reaches the object cache, so a changed name gives its blocks back
-    let sm = sm.with_cache(cache.clone()).with_pins(key_pins.clone());
+    let sm = sm.with_cache(cache.clone());
+    let sm = sm.with_pins(Arc::new(keyholder.clone()));
     // an entry that stopped this node three times is left alone, and one that the operator had passed over is not applied. A node that
     // cannot read its notes about them does not start
     let sm = raft::stops_door::guarded(sm, &meta_dir, &cfg.map.cluster, Some(&maps), &release)
@@ -2666,7 +2656,7 @@ async fn start_beside(
             );
             Fault::environment(format!("the notes about entries that stop this node: {e}"))
         })?;
-    let keys = keyholder::Keys::new(&cfg.seed, me, home.dir(), key_pins, maps, sm.clone());
+    let keys = keyholder::Keys::new(keyholder.clone(), me, maps, sm.clone());
     if opened != meta::sm::MetaOpened::Kept {
         log::warn!(target: "azlin::meta", "meta.db: {opened:?}");
     }
@@ -2771,6 +2761,7 @@ async fn start_beside(
     let node = Arc::new(Node {
         admin,
         store_keys,
+        keyholder,
         node_id,
         name: name.clone(),
         release,
@@ -3061,6 +3052,26 @@ pub(crate) fn state_unreadable(control: &Control) -> Vec<String> {
         out.extend(m.unreadable_state());
     }
     out
+}
+
+/// The way to whoever has the secret keys of this server: the program at the other end of `line`, or this one when there is none. Then the
+/// numbers of the group's keys lie in the home of the node's state and, where there is one, in the `mirror` of the metadata disk.
+fn the_keyholder(
+    cfg: &NodeToml,
+    me: azlin_proto::placement::ServerId,
+    line: Option<Arc<dyn keyholder::far::Connects>>,
+    maps: &Arc<map::MapState>,
+    home: &std::path::Path,
+    mirror: Option<&std::path::Path>,
+) -> anyhow::Result<keyholder::Way> {
+    if let Some(line) = line {
+        return keyholder::Way::there(line, maps.clone()).map_err(Fault::environment);
+    }
+    let places = std::iter::once(home).chain(mirror).map(PathBuf::from);
+    let clock = keyholder::clock::OwnClock::of_this_server();
+    let (seed, places) = (cfg.seed.clone(), places.collect());
+    let keeper = keyholder::keeper::Keeper::new(seed, me, home, places, maps.clone(), clock);
+    Ok(keyholder::Way::here(keeper, maps.clone()))
 }
 
 /// The node's state home: the disk that holds its metadata (`meta/`'s parent: the SSD, or the data
@@ -4367,6 +4378,66 @@ pub fn seal_entry(
         share_write_fits(g, inner, &upload_key).map_err(SealRefusal::Refused)?;
         *cap_bytes = g.cap_bytes.get();
     }
+    // A write of a restore may bring back a deleted file, and goes past the quota. No other server can show that the operator ordered one.
+    if from != v.me && matches!(req.quota_mut(), Some((_, QuotaCheck::Exempt(_)))) {
+        return Err(SealRefusal::Refused(
+            "only the leader itself writes the files of a restore back".into(),
+        ));
+    }
+    match req
+        .quota_mut()
+        .map(|(bucket, _)| native::names::Bucket::parse(bucket))
+    {
+        Some(Some(bucket)) => stamp_account(v, &mut req, bucket.account())?,
+        Some(None) => stamp_bucket(v, &mut req, from != v.me)?,
+        None => {}
+    }
+    // RF4: under its request id, with its proposer and the leader's time, once every node
+    // of the group reads protocol 6; as it is before that (the release before applies it so)
+    Ok(match id {
+        Some(id) if v.group_speaks_6 => RaftRequest::Proposed {
+            id: azlin_proto::raft::scoped_request_id(id, from, &req),
+            from,
+            at,
+            inner: Box::new(req),
+        },
+        _ => req,
+    })
+}
+
+/// How much an account of azlin/1 may have after this write, by its row in the registry. Nobody writes a row for it into the
+/// control database.
+///
+/// An exemption is one that the leader has given himself, because [`seal_entry`] takes none from another server. It stays: a restore
+/// writes back what the account had.
+fn stamp_account(
+    v: &LeaderView<'_>,
+    req: &mut RaftRequest,
+    id: &azlin_regbase::AccountId,
+) -> Result<(), SealRefusal> {
+    if let Some((_, QuotaCheck::Exempt(_))) = req.quota_mut() {
+        return Ok(());
+    }
+    let now = u64::try_from(v.now)
+        .map_err(|_| SealRefusal::Failed("the group has a time before 1970".into()))?;
+    let now = azlin_regbase::LeaderTime::from_secs(now);
+    let account = meta::registry::account::in_the_state(v.db, id, now)
+        .map_err(|why| SealRefusal::Failed(why.to_string()))?
+        .ok_or_else(|| SealRefusal::Refused(format!("the group has no account {id}")))?;
+    let line = native::room::of_entry(req, &account)
+        .map_err(|why| SealRefusal::Refused(format!("account {id} does not take it: {why:?}")))?;
+    if let Some((_, quota)) = req.quota_mut() {
+        *quota = QuotaCheck::Enforce(line);
+    }
+    Ok(())
+}
+
+/// The line of a write into a bucket of the old door, by the leader's control rows.
+fn stamp_bucket(
+    v: &LeaderView<'_>,
+    req: &mut RaftRequest,
+    from_peer: bool,
+) -> Result<(), SealRefusal> {
     // the state machine leaves every share's bytes out of the owner's; those of a share that
     // is no longer live are the owner's again, so they come off the owner's quota here, and
     // so does what the bucket retains past its quota (trash and versions, OD28); unread
@@ -4381,36 +4452,11 @@ pub fn seal_entry(
     let frozen_at = req.quota_mut().and_then(|(bucket, _)| {
         s3::auth::index_frozen_at(v.snap, v.frozen_bytes.get(bucket).copied(), bucket)
     });
-    // on an encrypted drive a deletion is an entry of its log and a new head: an account of azlin/1 has a
-    // little more room for these, so that it can delete when it is full (`native::room`)
-    let entry_line = native::room::of_entry(&req, v.snap, orphaned, frozen_at);
-    // A write of a restore may bring back a deleted file, and goes past the quota. No other server can show that the operator ordered one.
-    if from != v.me && matches!(req.quota_mut(), Some((_, QuotaCheck::Exempt(_)))) {
-        return Err(SealRefusal::Refused(
-            "only the leader itself writes the files of a restore back".into(),
-        ));
-    }
-    stamp_quota(&mut req, v.snap, orphaned, from != v.me).map_err(SealRefusal::UnknownBucket)?;
+    stamp_quota(req, v.snap, orphaned, from_peer).map_err(SealRefusal::UnknownBucket)?;
     if let (Some(frozen_at), Some((_, quota))) = (frozen_at, req.quota_mut()) {
         *quota = s3::auth::index_quota(*quota, frozen_at);
     }
-    if let (Some(line), Some((_, quota))) = (entry_line, req.quota_mut()) {
-        // an exemption that the stamp left there stays
-        if matches!(quota, QuotaCheck::Enforce(_)) {
-            *quota = QuotaCheck::Enforce(line);
-        }
-    }
-    // RF4: under its request id, with its proposer and the leader's time, once every node
-    // of the group reads protocol 6; as it is before that (the release before applies it so)
-    Ok(match id {
-        Some(id) if v.group_speaks_6 => RaftRequest::Proposed {
-            id: azlin_proto::raft::scoped_request_id(id, from, &req),
-            from,
-            at,
-            inner: Box::new(req),
-        },
-        _ => req,
-    })
+    Ok(())
 }
 
 /// Attempts of a request at the leader (a forward, or a read-index check): one more after an

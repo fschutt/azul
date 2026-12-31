@@ -1,16 +1,19 @@
-//! The session: `hello`, `ping`, `map_get`, `price_list`, `session_refresh`.
+//! The session: `hello`, `ping`, `map_get`, `price_list`, `session_refresh`. And `restore_get`, for somebody who has no space yet.
 
 use azlin_chain::{TimeAnswer, TimeQuestion};
 use azlin_contract::native::{LimitId, LimitValue, Right, Verb};
-use azlin_regbase::{ClientVersion, Features, LeaderTime, LogIndex, SmallText};
+use azlin_regbase::{AccountId, ClientVersion, Features, LeaderTime, LogIndex, SmallText, SpaceId};
+use azlin_seams::RestoreEpoch;
 
 use crate::{
+    bad::Bad,
     body::BodyLength,
     head::Header,
     ids::{HardwareSignature, MapMark, NodeId, Place, PricesNumber},
     limits::{HELLO_BODY_MOST, MAP_MOST, PRICES_MOST, REFRESH_ANSWER_MOST, REFRESH_BODY_MOST},
     question::{Answer, Ask},
     values::{Amount, CredentialBytes, PublicKey, Setting, Signatures, Told, Uptime},
+    verbs::data::{RestoreOf, SignedRestore, Survived},
 };
 
 // ---- hello ----
@@ -389,3 +392,135 @@ const _: () = assert!(
     HelloBody::MOST <= HELLO_BODY_MOST,
     "the parts of the body of `hello` do not fit into its limit"
 );
+
+// ---- restore_get ----
+
+choice! {
+    /// Which row a device gets beside the record: how far the team log of an account went in the copy.
+    #[derive(Copy)]
+    WhoseRow {
+        /// The one of the own account. A stranger may ask too, and gets the record without a row.
+        1 Own,
+        /// The one of an account in this space: the account that has the space, or one that has or had a guest in its list of members. For any other
+        /// account the answer is `forbidden`.
+        ///
+        /// Example: Carol of another company is a guest in "plans". After a restore Anna's device needs the row of Carol's company, and Carol's device the
+        /// one of Anna's. Without it neither knows whether a key of the other one is from before the restore, and shows new files as from "somebody unknown".
+        2 InSpace { space: SpaceId, account: AccountId },
+    }
+}
+
+header! {
+    /// Reads the signed record of a restore of the whole storage. It needs no space.
+    ///
+    /// Example: the storage was set back to a copy in March. Each new entry has to carry the number of that restore, and a device believes a number only with
+    /// the record that the operator signed. Whoever opens an account in April has no space yet in which `object_get` could show it, and neither has somebody
+    /// who comes back with the printed code.
+    RestoreGet {
+        /// `Unset` asks for the newest one of the whole storage. A number is one that the device has seen, for example in the signed head of a team log.
+        ///
+        /// A server can answer `Unset` with an old record, because nothing in it says that it is the newest one. So the device compares its number with the
+        /// highest one that it has seen in a signed head, and asks another server when it is lower.
+        1 must number: Setting<RestoreEpoch>,
+        2 must of: WhoseRow,
+    }
+}
+
+words! {
+    /// Whether there is such a restore.
+    ///
+    /// A server that has not read as far as the others, or that cannot read its rows, says neither of the two but `retry_after`: a device that takes "there is
+    /// none" for the truth writes an entry that is refused.
+    RestoreFound {
+        /// The body is a [`SignedRestore`].
+        1 Here,
+        /// The whole storage was never set back, or not with this number. It is the same answer for a number that belongs to the restore of one space: the
+        /// record of that one names the space.
+        ///
+        /// It is only the word of this server. For a number out of a signed head it is not true, and the device asks another server.
+        2 NotThere,
+    }
+}
+
+header! {
+    RestoreGetAnswer {
+        1 must found: RestoreFound,
+    }
+}
+
+impl RestoreGet {
+    /// Whether this record belongs to the question. It says nothing about the signatures and the proofs, `azlin_chain::verify_record` looks at them.
+    ///
+    /// The record shows at most one row: the one of the team log of the account that the question names. For [`WhoseRow::Own`] that is `asker`, the account
+    /// whose credential the device showed with the question, and `None` when it showed none. There is no row for a stranger, and none for an account that the
+    /// copy did not have yet. A row that is missing for another reason looks the same, so the device asks another server before it believes that.
+    ///
+    /// # Errors
+    ///
+    /// The record is about one space, it has another number than the question, or it shows a row that nobody asked for.
+    pub fn check_record(
+        &self,
+        record: &SignedRestore,
+        asker: Option<AccountId>,
+    ) -> Result<(), Bad> {
+        match record.of {
+            RestoreOf::Storage => {}
+            RestoreOf::Space { .. } => return Err(Bad::NotAllowed { field: "of" }),
+        }
+        match self.number {
+            Setting::Is(asked) if asked != record.number => {
+                return Err(Bad::NotAllowed { field: "number" })
+            }
+            Setting::Is(_) | Setting::Unset => {}
+        }
+        let wanted = match self.of {
+            WhoseRow::Own => asker,
+            WhoseRow::InSpace { account, .. } => Some(account),
+        };
+        match record.shown.as_slice() {
+            [] => Ok(()),
+            [one] => match one.row {
+                Survived::TeamLog { account, .. } if Some(account) == wanted => Ok(()),
+                Survived::TeamLog { .. }
+                | Survived::SpaceChain { .. }
+                | Survived::SpaceLog { .. }
+                | Survived::EmptyLog { .. } => Err(Bad::NotAllowed { field: "shown" }),
+            },
+            _ => Err(Bad::NotAllowed { field: "shown" }),
+        }
+    }
+}
+
+impl Ask for RestoreGet {
+    const VERB: Verb = Verb::RestoreGet;
+    type Answer = RestoreGetAnswer;
+
+    /// Whoever asks learns two things. That there was a restore stands in every signed head, so the people of the storage know it already. And the record
+    /// says how many rows it has, that is how many logs the storage had on that day: about two for each space and one for each account. The number is
+    /// signed, so it cannot be left out for a stranger. The hashes in it tell him nothing.
+    ///
+    /// The row of another account is for whoever reads in the space. The entries of its list of members name places in the log of that account already.
+    fn right(&self) -> Right {
+        match self.of {
+            WhoseRow::Own => Right::Anybody,
+            WhoseRow::InSpace { .. } => Right::Read,
+        }
+    }
+
+    fn check(&self) -> Result<(), Bad> {
+        if self.number == Setting::Is(RestoreEpoch::ZERO) {
+            // 0 says that there was no restore, so it has no record
+            return Err(Bad::NotAllowed { field: "number" });
+        }
+        Ok(())
+    }
+}
+
+impl Answer for RestoreGetAnswer {
+    fn body(&self) -> BodyLength {
+        match self.found {
+            RestoreFound::Here => BodyLength::UpTo(SignedRestore::MOST),
+            RestoreFound::NotThere => BodyLength::None,
+        }
+    }
+}

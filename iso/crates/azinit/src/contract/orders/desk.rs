@@ -79,20 +79,28 @@ impl Desk {
 
     /// The salt of this desk. The first question draws it, and it stays as long as the folder does.
     ///
+    /// Orders for this salt may exist from then on, so a salt without the number of the last order is damage. A desk that began to count from 0 again
+    /// would take every one of them a second time.
+    ///
     /// # Errors
     /// [`NoDesk`].
     pub fn salt(&self) -> Result<DeskSalt, NoDesk> {
+        let with_its_numbers = |salt| {
+            let last = self.home.record();
+            last.map(|_| salt).map_err(|_| NoDesk::Folder)
+        };
         match self.read_salt() {
-            Read::Known(salt) => return Ok(salt),
+            Read::Known(salt) => return with_its_numbers(salt),
             Read::NotThere => {}
             Read::NotKnown(_) => return Err(NoDesk::Folder),
         }
         // two questions at the same moment get the same salt
-        let _held = self.home.lock().map_err(|_| NoDesk::Folder)?;
+        let held = self.home.lock().map_err(|_| NoDesk::Folder)?;
         match self.read_salt() {
-            Read::Known(salt) => Ok(salt),
+            Read::Known(salt) => with_its_numbers(salt),
             Read::NotKnown(_) => Err(NoDesk::Folder),
             Read::NotThere => {
+                self.home.begin(&held).map_err(|_| NoDesk::Folder)?;
                 let ServerId(salt) = ServerId::draw(&mut OsRng).map_err(|_| NoDesk::NoRandom)?;
                 let content = Content {
                     bytes: Zeroizing::new(salt.to_vec()),

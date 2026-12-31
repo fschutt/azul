@@ -1234,6 +1234,11 @@ azdrive-space-begin-anew = Begin anew
 azdrive-space-update = Update AzDrive. A newer version has written into this drive.
 azdrive-space-may-not-write = You can only read this drive now. What this computer had not sent stays here.
 azdrive-space-seen = OK
+azdrive-keys-hers = This computer does not have your key, and no other computer of yours can give it. It is on your paper.
+azdrive-keys-failed = The keys of this account could not be renewed: { $why }. Until then, whoever was removed can have the key to new files. AzDrive tries again.
+azdrive-keys-no-answer = The storage does not answer, so the keys of this account are not renewed yet. Until then, whoever was removed can have the key to new files. AzDrive tries again.
+azdrive-keys-no-time = The storage does not know the time now. The keys of this account are renewed later.
+azdrive-keys-manager = Whoever was removed from this drive still has the key to new files. The next key comes when a computer of somebody who manages the drive is on.
 azdrive-space-set-back = The storage was set back to a copy. A deleted file can be back, and a file that was changed can be there twice.
 azdrive-space-not-allowed = The last change of this drive was taken back: its author was no longer allowed to write. A deleted file can be back, and a file that was changed can be there twice.
 azdrive-space-not-shown = The last change of this drive was taken back: its author was no longer allowed to write. A change of somebody else can be missing. Ask the others whether their files are there.
@@ -1306,6 +1311,8 @@ azdrive-openlink-more = { $count ->
     [one] and 1 more file
    *[other] and { $count } more files
 }
+azdrive-openlink-wants-files = Somebody asks you for files.
+azdrive-openlink-empty = There are no files here.
 azdrive-openlink-look-only = These files cannot be saved.
 azdrive-openlink-unseen = This file cannot be shown here.
 azdrive-openlink-mark = Link { $id } · { $day }
@@ -1356,6 +1363,7 @@ azdrive-devices-menu = Computers of the account…
 azdrive-devices-title = Computers of the account
 azdrive-devices-loading = Loading…
 azdrive-devices-this = This computer
+azdrive-devices-this-named = { $name } (this computer)
 azdrive-devices-since = Computer added { $when }
 azdrive-devices-waits = Computer that counts from { $when }
 azdrive-devices-seen = { $number }, last seen { $when }
@@ -1368,9 +1376,11 @@ azdrive-devices-ask-remove = Remove “{ $name }”? It can no longer open the d
 azdrive-devices-ask-others = Remove every other computer? None of them can open the drives of this account any more. Files that are on them already stay there.
 azdrive-devices-code = Code of the new computer
 azdrive-devices-code-how = On the new computer, open Add drive, then Other storage, and choose “I have an account”. Copy its code into this field.
+azdrive-devices-needs-passkey = This needs your passkey, and it was not asked for.
 azdrive-devices-no-code = This is not the code of a computer. Copy it again.
 azdrive-devices-compare = Next
 azdrive-devices-words-how = Does the new computer show the same six words?
+azdrive-devices-name = Name of the new computer
 azdrive-devices-same = The words are the same
 azdrive-devices-not-same = They are different
 azdrive-devices-line-how = The new computer is in. Put this line into the field on its screen.
@@ -3351,3 +3361,65 @@ azdrive-operators-mismatch = The drive list names another storage provider than 
 azdrive-operators-card-missing = The provider file of { $name } ({ $fingerprint }) is missing or was changed. Add the provider again.
 azdrive-operators-failed = Failed: { $why }
 azdrive-operators-list-unread = Done, but the list of providers cannot be read: { $why }
+
+# Paying for an account (pay_page.rs, ui_pay_page.rs)
+azdrive-paying-menu = Plan and payments…
+azdrive-paying-title = Plan and payments
+azdrive-paying-asks = Loading the prices…
+azdrive-paying-until = Paid until { $when }: { $size }
+azdrive-paying-plan = Storage
+azdrive-paying-not-sold-so = Not sold for this period
+azdrive-paying-pick-country = Choose a country
+azdrive-paying-days = Your { $days ->
+    [one] 1 day
+   *[other] { $days } days
+} of { $from } will become { $left ->
+    [one] 1 day
+   *[other] { $left } days
+} of { $size }.
+azdrive-paying-repeats = { $size } is paid every month.
+azdrive-paying-repeats-other = { $size } is still paid every month. Each month adds a few days to your plan.
+azdrive-paying-months = Numbers of your months, for a refund
+azdrive-paying-copy = Copy number
+azdrive-paying-how = How do you want to pay?
+azdrive-paying-no-way = There is no way to pay for this in your country.
+azdrive-paying-details-first = Fill in all fields first.
+azdrive-paying-consent-first = Tick the box first.
+azdrive-paying-price = { $size } for { $months ->
+    [one] 1 month
+   *[other] { $months } months
+}: { $price }
+azdrive-paying-monthly = You pay this again every month until you cancel.
+azdrive-paying-at = You pay at { $host }.
+azdrive-paying-consent = Please start the service now. If I cancel, I pay for what I have used until then.
+azdrive-paying-order = Order and pay
+azdrive-paying-what = { $size }: { $price }
+azdrive-paying-waits = Pay in the browser. This page then goes on by itself.
+azdrive-paying-earlier = You have ordered this and not paid yet. To choose again, cancel the order.
+azdrive-paying-number = Order { $order }
+azdrive-paying-give-up = Cancel the order
+azdrive-paying-given-up = The order is canceled. You have not paid.
+azdrive-paying-is-paid = This order is already paid.
+azdrive-paying-on-its-way = This order cannot be canceled any more.
+azdrive-paying-over = The order is over and not paid: { $why }
+azdrive-paying-taken-back = The payment was taken back: { $why }
+azdrive-paying-needs-help = Write to the operator of the storage. The order { $order } is paid, but it did not work: { $why }
+azdrive-paying-stuck = The order { $order } is paid, but it did not work. Write to the operator of the storage.
+azdrive-paying-nobody-fetched = No device fetched the month for 25 days. So the monthly payment has ended, and you get the money for that month back.
+azdrive-paying-ended-taken-back = Your payment was taken back, so no more months come from it.
+azdrive-paying-ended-stopped = Your payments were taken back more than once, so the monthly payment has ended.
+azdrive-paying-never = The storage does not take this payment. Write to its operator.
+azdrive-paying-still-open = The order { $order } is still open.
+azdrive-paying-no-order = This order is not on this computer.
+azdrive-paying-not-written = This computer could not save the order, so it was canceled. You have not paid.
+azdrive-paying-month-later = Your paid month could not be added yet. AzDrive tries again.
+azdrive-paying-voucher-again = The storage does not know about the voucher yet. Redeem it again in a minute.
+azdrive-paying-nothing-on-sale = This storage sells nothing.
+azdrive-paying-coming = Paid. The storage hears of it in a minute.
+azdrive-paying-opens = Your account is being opened.
+azdrive-paying-thanks = Paid. AzDrive adds the months by itself.
+azdrive-paying-credited = Paid. { $days ->
+    [one] 1 day of your new plan was added for the rest of the old one.
+   *[other] { $days } days of your new plan were added for the rest of the old one.
+}
+azdrive-paying-no-browser = The browser did not open.

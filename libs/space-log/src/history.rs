@@ -17,7 +17,7 @@ use azlin_seams::Hash48;
 
 use crate::body::Kind;
 use crate::check::Checked;
-use crate::names::{EntryName, EntryNumber, EntryRef, LogPoint};
+use crate::names::{EntryName, EntryNumber, EntryRef, LogPoint, Replaced};
 
 /// So many of the last entries are kept without a gap.
 pub const KEPT_IN_A_ROW: u64 = 256;
@@ -43,8 +43,18 @@ pub(crate) struct Passed {
 pub(crate) struct Found {
     pub(crate) number: EntryNumber,
     pub(crate) name: EntryName,
+    pub(crate) replaced: Replaced,
     /// It is a checkpoint, or the first entry of a checkpoint's list. A prune keeps those ([`crate::Origins::in_use`]).
     pub(crate) stays: bool,
+}
+
+/// How an entry comes after the last one that is noted.
+#[derive(Clone, Copy)]
+enum Comes {
+    /// Directly.
+    Next,
+    /// With others in between that are not noted.
+    AfterAGap,
 }
 
 impl Found {
@@ -52,41 +62,66 @@ impl Found {
         Found {
             number: entry.point.number,
             name: entry.name,
+            replaced: entry.replaced,
             stays,
+        }
+    }
+
+    /// The entry that has this hash and lies here.
+    const fn entry(&self, hash: Hash48) -> EntryRef {
+        EntryRef {
+            point: LogPoint {
+                number: self.number,
+                hash,
+            },
+            name: self.name,
+            replaced: self.replaced,
         }
     }
 }
 
 impl History {
     /// Notes these entries, each one after the one before it in the log.
+    ///
+    /// Somebody can have set the files back over an entry that nobody can read. Such a one is not noted, and there is a gap at its place.
     pub(crate) fn go_on<'c>(&mut self, way: impl Iterator<Item = &'c Checked>) {
         for entry in way {
             let mut stays = false;
+            let mut comes = match self.passed.last().and_then(|last| last.read) {
+                Some(last) if entry.body().before.highest() > last.number.get() => Comes::AfterAGap,
+                Some(_) | None => Comes::Next,
+            };
             if let Kind::Checkpoint { start, listed, .. } = &entry.body().kind {
                 stays = true;
+                // Its list has what lies in between.
+                comes = Comes::Next;
                 if self.passed.is_empty() {
-                    self.add(start.point.hash, Some(Found::at(start, true)));
+                    let found = Found::at(start, true);
+                    self.add(start.point.hash, Some(found), Comes::Next);
                 }
                 // The list begins before the last entry that is here, or right after it.
                 let last = self.passed.last().map(|it| it.hash);
                 let known = listed.iter().rposition(|hash| Some(*hash) == last);
                 for hash in listed.iter().skip(known.map_or(0, |at| at + 1)) {
-                    self.add(*hash, None);
+                    self.add(*hash, None, Comes::Next);
                 }
             }
             let entry = entry.entry();
-            self.add(entry.point.hash, Some(Found::at(entry, stays)));
+            self.add(entry.point.hash, Some(Found::at(entry, stays)), comes);
             self.thin_out();
         }
     }
 
-    fn add(&mut self, hash: Hash48, read: Option<Found>) {
+    fn add(&mut self, hash: Hash48, read: Option<Found>, comes: Comes) {
         let rank = match self.passed.last_mut() {
             Some(last) if last.hash == hash => {
                 last.read = last.read.or(read);
                 return;
             }
-            Some(last) => last.rank.saturating_add(1),
+            Some(last) => last.rank.saturating_add(match comes {
+                Comes::Next => 1,
+                Comes::AfterAGap => 2,
+            }),
             None => 0,
         };
         self.passed.push(Passed { rank, hash, read });
@@ -96,16 +131,17 @@ impl History {
         self.passed.iter().any(|it| it.hash == *hash)
     }
 
+    /// Whether the device has come past just this entry. Of one that it only knows from the list of a checkpoint it has nothing but the hash.
+    pub(crate) fn has_come_past(&self, entry: &EntryRef) -> bool {
+        self.passed.iter().any(|it| {
+            it.hash == entry.hash() && it.read.is_none_or(|found| found.entry(it.hash) == *entry)
+        })
+    }
+
     /// The entries that can be fetched.
     pub(crate) fn read(&self) -> impl Iterator<Item = EntryRef> + '_ {
-        self.passed.iter().filter_map(|it| {
-            let Found { number, name, .. } = it.read?;
-            let point = LogPoint {
-                number,
-                hash: it.hash,
-            };
-            Some(EntryRef { point, name })
-        })
+        let read = |it: &Passed| it.read.map(|found| found.entry(it.hash));
+        self.passed.iter().filter_map(read)
     }
 
     /// Whether an entry with this number would be here if it was in the history of this device. Before the last [`KEPT_IN_A_ROW`] entries

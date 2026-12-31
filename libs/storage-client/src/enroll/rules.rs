@@ -14,23 +14,28 @@
 //!    ([`AdminOrder::sign_beside`]) and sends the text back.
 //! 4. Now it says "counts from tomorrow, 14:00, on; at once with your passkeys". When Anna and Bob have both put a finger
 //!    on theirs ([`AdminOrder::confirmed_by`]), it says "counts at once".
-//! 5. One of the two sends it to the servers ([`AdminOrder::change`]).
+//! 5. One of the two sends it to the servers ([`AdminOrder::to_send`]).
 //!
 //! When more people have to sign, Anna sends the same text to each of them, and puts what comes back together
 //! ([`AdminOrder::together_with`]).
 //!
-//! The order names the entry before it. When somebody else changes the account in between, it is made and signed again.
+//! The order names the entry before it, and until Bob has signed, others write into the log. Then the device of whoever sends it
+//! puts it into an entry of its own behind the newest one, and nobody signs again. That holds for a day, and as long as no entry
+//! since then was about Anna, about Bob, about whom the order is about, or about the rules. Otherwise it is made and signed
+//! again: they may have signed something else than they thought. `azlin_teamlog::carry` says it exactly.
 
 use std::collections::BTreeSet;
 
 use azlin_enroll::squares::{cut, read_text, NoRow, What};
 use azlin_policy::{min_client_fits, AdminQuorum, MinClientAbove, OutsideEnds, PolicyPatch};
-use azlin_regbase::{ClientVersion, CosignedBy, Cosigner, PasskeyProof, SealPublic, SignerPublic};
-use azlin_seams::{Entropy, Hash48, MemberId, Stamp};
+use azlin_regbase::{
+    ClientVersion, CosignedBy, Cosigner, PasskeyProof, Place, SealPublic, SignerPublic,
+};
+use azlin_seams::{DeviceId, Entropy, Hash48, MemberId, Stamp};
 use azlin_teamlog::{
     authority::row, canonical_of, entry_hash, note_hash, DecodedEntry, EntryCodec, EntryDecoder,
-    EscrowReason, Op, OpName, Person, PersonRule, PolicyScope, Refusal, Signer, TeamState, TooLong,
-    A_DAY,
+    EscrowReason, Goes, IfSent, Op, OpName, Person, PersonRule, PolicyScope, Refusal, Signer,
+    TeamState, TooLong, A_DAY,
 };
 use azlin_wire::{
     body::Body,
@@ -39,7 +44,7 @@ use azlin_wire::{
 };
 
 use super::{
-    entry::{signs, Inside, NoEntry, Order, Signed},
+    entry::{signs, Inside, NoEntry, Order},
     person::only_entries,
 };
 
@@ -67,6 +72,24 @@ pub enum Needs {
     },
     /// It can be sent, and it counts at once.
     OnlySending,
+    /// It stands in the log already. Another one of those who signed it was faster. That is no fault: the program says that it is
+    /// done.
+    InTheLog {
+        /// The entry with it.
+        entry: Place,
+    },
+}
+
+/// What a device does with an order that everybody has signed who has to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ToSend {
+    /// This goes to the servers ([`Client::add_to_team`](crate::Client::add_to_team)).
+    Change(TeamChange),
+    /// It stands in the log already, in this entry. See [`Needs::InTheLog`].
+    InTheLog {
+        /// The entry with it.
+        entry: Place,
+    },
 }
 
 /// Whether an order that waits can count earlier.
@@ -200,7 +223,8 @@ impl AdminOrder {
     ///
     /// # Errors
     ///
-    /// The log has gone on since the order was made ([`Refusal::Chain`]), a signature does not hold, or it is something else.
+    /// The account has changed since the order was made, and the order is about that ([`Refusal::ChangedSince`]), it is older than
+    /// a day ([`Refusal::OrderTooOld`]), a signature does not hold, or it is something else.
     pub fn read(inside: &Inside<'_>, sent: &TeamChange) -> Result<AdminOrder, NotOrdered> {
         let ([entry], []) = (sent.entries.as_slice(), sent.keys.as_slice()) else {
             return Err(NotOrdered::NotAnOrder);
@@ -210,6 +234,10 @@ impl AdminOrder {
             entry: entry.clone(),
             note: sent.note.clone(),
         };
+        // Whoever signs is shown the order, and not that somebody carries one.
+        if matches!(read.text.op, Op::OrderCarry { .. }) {
+            return Err(NotOrdered::NotAnOrder);
+        }
         read.note_fits()?;
         read.needs(inside)?;
         Ok(read)
@@ -250,6 +278,11 @@ impl AdminOrder {
         self.signed_first(&inside.log)
     }
 
+    /// Whether this device has signed it first.
+    pub(super) fn begun_on(&self, device: DeviceId) -> bool {
+        self.text.signer == Signer::Device(device)
+    }
+
     fn signed_first(&self, log: &TeamState) -> Option<MemberId> {
         match self.text.signer {
             Signer::Device(device) => log.device(&device).map(|device| device.member),
@@ -258,8 +291,10 @@ impl AdminOrder {
         }
     }
 
-    /// The hash of the order. It is what a passkey is asked about (the `challenge` of WebAuthn), and with it
-    /// [`shown`](super::shown) finds the order in the log after it was sent.
+    /// The hash of the order. It is what a passkey is asked about (the `challenge` of WebAuthn).
+    ///
+    /// [`shown`](super::shown) takes the hash of the entry that was sent. That is another one when the order was carried, so it is
+    /// made from the answer of [`AdminOrder::to_send`].
     #[must_use]
     pub fn hash(&self) -> Hash48 {
         entry_hash(self.entry.entry.as_bytes())
@@ -271,8 +306,11 @@ impl AdminOrder {
     ///
     /// The rules do not take it, whoever else signs it ([`NoEntry::Refused`]).
     pub fn needs(&self, inside: &Inside<'_>) -> Result<Needs, NoEntry> {
-        match self.tried(inside) {
-            Ok(signed) => Ok(self.counts_in(&signed.after)),
+        match self.if_sent(inside) {
+            Ok(sent) => Ok(self.counts_in(&sent.after)),
+            Err(NoEntry::Refused(Refusal::CountedAlready { entry })) => {
+                Ok(Needs::InTheLog { entry })
+            }
             Err(NoEntry::Refused(Refusal::QuorumShort { have, need })) => {
                 Ok(Needs::People { have, need })
             }
@@ -316,6 +354,7 @@ impl AdminOrder {
         };
         match signed.needs(inside)? {
             Needs::People { have: now, .. } if now <= have => Err(NotOrdered::DoesNotCount),
+            Needs::InTheLog { .. } => Err(NotOrdered::EnoughSigned),
             Needs::People { .. } | Needs::Passkeys | Needs::Time { .. } | Needs::OnlySending => {
                 Ok(signed)
             }
@@ -386,14 +425,43 @@ impl AdminOrder {
         Ok(confirmed)
     }
 
-    /// The order for the servers ([`Client::add_to_team`](crate::Client::add_to_team)). An order that waits is sent as well:
-    /// its wait begins when the servers have it.
+    /// The order as the next entry of the log, for whoever has made it at this moment and needs nobody beside him. An order that
+    /// waits is sent as well: its wait begins when the servers have it. When others have signed too, it is
+    /// [`AdminOrder::to_send`].
     ///
     /// # Errors
     ///
-    /// Signatures or passkeys are missing ([`AdminOrder::needs`]), or the rules do not take it.
+    /// Signatures or passkeys are missing ([`AdminOrder::needs`]), the log has gone on ([`Refusal::Chain`]), or the rules do not
+    /// take it.
     pub fn change(&self, inside: &Inside<'_>) -> Result<TeamChange, NotOrdered> {
-        self.with_its_note(self.tried(inside)?.entries)
+        self.with_its_note(inside.tried(vec![self.entry.clone()])?.entries)
+    }
+
+    /// What this device does with an order that several people have signed.
+    ///
+    /// When others have written into the log since it was made, this device puts it into an entry of its own. So whoever sends it
+    /// is one of those who signed it. Somebody can write once more before the servers have it. Then they refuse the entry
+    /// ([`Refusal::Chain`]), and the device reads on and calls this again.
+    ///
+    /// # Errors
+    ///
+    /// Signatures or passkeys are missing ([`AdminOrder::needs`]), this person has not signed it, or the rules do not take it.
+    pub fn to_send(
+        &self,
+        inside: &Inside<'_>,
+        ent: &mut dyn Entropy,
+    ) -> Result<ToSend, NotOrdered> {
+        let signed = match self.if_sent(inside) {
+            Err(NoEntry::Refused(Refusal::CountedAlready { entry })) => {
+                return Ok(ToSend::InTheLog { entry });
+            }
+            Err(why) => return Err(why.into()),
+            Ok(IfSent { goes, .. }) => match goes {
+                Goes::ByItself => return Ok(ToSend::Change(self.change(inside)?)),
+                Goes::Carried => inside.carry(&self.entry, ent)?,
+            },
+        };
+        Ok(ToSend::Change(self.with_its_note(signed.entries)?))
     }
 
     fn with_its_note(&self, entries: Vec<TeamEntry>) -> Result<TeamChange, NotOrdered> {
@@ -422,8 +490,8 @@ impl AdminOrder {
         }
     }
 
-    fn tried(&self, inside: &Inside<'_>) -> Result<Signed, NoEntry> {
-        inside.tried(vec![self.entry.clone()])
+    fn if_sent(&self, inside: &Inside<'_>) -> Result<IfSent, NoEntry> {
+        inside.if_sent(&self.entry)
     }
 
     /// The people whose signatures it has.

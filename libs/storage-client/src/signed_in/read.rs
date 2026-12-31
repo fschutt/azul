@@ -9,7 +9,7 @@ use azlin_cbor::{decode, encode, Limits};
 use azlin_chain::{ChainId, SeenHead, HEAD_AGE_MOST};
 use azlin_keys::strong::KeyBundle;
 use azlin_known::{Read, Why};
-use azlin_regbase::{Place, ReadList, Written};
+use azlin_regbase::{Beside, Place, ReadList, Written};
 use azlin_seams::{AccountId, ChainSeq, Epoch, RestoreEpoch, SpaceId, Span, Stamp};
 use azlin_space_log::{Author, Position};
 use azlin_spaces::ToAsk;
@@ -101,7 +101,8 @@ const WRITE_AGAIN: Span = Span::hours(1);
 /// The place says that nothing was taken away since. The time says that a new entry is not from before. Example: Bob is
 /// taken out today, and somebody who has broken into the servers writes "last month" beside it. Then all that Bob has
 /// written since would count for nothing. Anna's phone has a head of last night in which Bob is still there, so it is an
-/// alarm, also when the phone was switched off in between.
+/// alarm, also when the phone was switched off in between. And once the phone has read the entry, it remembers one hash over
+/// the times of all entries, so nobody can give it that false time at the next start.
 #[derive(Clone, Copy, Debug)]
 pub struct Remembered;
 
@@ -130,13 +131,25 @@ impl Remembered {
     /// Example: Carol was let in with entry 9, and an entry 8 took Mallory out. A server that shows Carol only the first
     /// seven entries is an alarm at the first look.
     ///
+    /// After a restore of the storage the numbers begin again at the last entry of the copy, so the restore is compared before
+    /// the number. Carol has seen entry 10, and the new invitation names entry 7 of the list after the restore: that is the
+    /// later one.
+    ///
     /// # Errors
     ///
     /// It cannot be written, or what this device has seen before cannot be read.
     pub async fn invited(client: &Client, space: SpaceId, place: &Place) -> Result<(), NotRead> {
-        match Remembered::members(client, space).await? {
-            Some(seen) if seen.place.seq >= place.seq => Ok(()),
-            Some(_) | None => remember(client, Name::Members(space), &told(*place)).await,
+        let is_later = match Remembered::members(client, space).await? {
+            None => true,
+            Some(seen) => match place.beside(&seen.place) {
+                Beside::After | Beside::LaterRestore => true,
+                Beside::Same | Beside::Before | Beside::EarlierRestore | Beside::OtherHash => false,
+            },
+        };
+        if is_later {
+            remember(client, Name::Members(space), &told(*place)).await
+        } else {
+            Ok(())
         }
     }
 
@@ -159,11 +172,13 @@ impl Remembered {
     }
 }
 
-/// A place that somebody has named to this device without the time of its head: another device of the person, or an
-/// invitation. It has the earliest time there is, so no entry is said to be from before it.
+/// A place that somebody has named to this device without the rest of its head: another device of the person, or an
+/// invitation. It has the earliest time there is, so no entry is said to be from before it, and it says nothing about the
+/// times of the entries.
 const fn told(place: Place) -> SeenHead {
     SeenHead {
         place,
+        times: None,
         signed: Stamp::from_secs(0),
     }
 }
@@ -205,7 +220,8 @@ async fn keep(
     };
     let says_the_same = lies.is_some_and(|lies| {
         let newer_by = read.signed.elapsed_since(lies.signed);
-        read.place == lies.place && newer_by.is_none_or(|by| by < WRITE_AGAIN)
+        let is_the_same = read.place == lies.place && read.times == lies.times;
+        is_the_same && newer_by.is_none_or(|by| by < WRITE_AGAIN)
     });
     if says_the_same {
         Ok(())
@@ -273,8 +289,8 @@ async fn team_by_records(
     Err(NotRead::List { list, why })
 }
 
-/// See [`team_by_records`]. The record that a server shows in a space has the rows of the space, and for a member of its
-/// account also the row of the team log.
+/// See [`team_by_records`]. The record that a server shows in a space has the rows of the space, and one for each team log that
+/// the member list names.
 async fn space_by_records(
     client: &Client,
     members: &MemberList,
@@ -312,7 +328,7 @@ async fn team_once(
         why,
     };
     let mut log = log.clone();
-    let known = log.seen().map(|head| head.place);
+    let known = log.seen();
     loop {
         // Behind the last number of all there is none. Whatever a server sends then stands at no place.
         let from = log.next().unwrap_or(ChainSeq::MIN);
@@ -327,8 +343,13 @@ async fn team_once(
             // Such a part has at least one entry, else the client would not have taken it.
             Rest::More => {}
             Rest::End => {
-                log.check_end(&part.head.place, known.as_ref())
+                let place = known.map(|head| head.place);
+                log.check_end(&part.head.place, place.as_ref())
                     .map_err(bad)?;
+                if let Some(head) = &known {
+                    log.check_times(head).map_err(bad)?;
+                }
+                // It asks for the times under this head as well.
                 log.check_team(&part.signed).map_err(bad)?;
                 // Only now: every entry up to this head was held against the one from before.
                 log.sees(SeenHead::from(&part.head));
@@ -422,7 +443,7 @@ async fn space_once(
         why,
     };
     let mut list = list.clone();
-    let known = list.seen().map(|head| head.place);
+    let known = list.seen();
     loop {
         let from = list.next().unwrap_or(ChainSeq::MIN);
         let part = client
@@ -435,9 +456,14 @@ async fn space_once(
         match part.rest {
             Rest::More => {}
             Rest::End => {
-                list.check_end(&part.head.place, known.as_ref())
+                let place = known.map(|head| head.place);
+                list.check_end(&part.head.place, place.as_ref())
                     .map_err(bad)?;
-                list.sees(SeenHead::from(&part.head));
+                let head = SeenHead::from(&part.head);
+                for head in known.iter().chain([&head]) {
+                    list.check_times(head).map_err(bad)?;
+                }
+                list.sees(head);
                 end_waits(client, &mut list, team).await?;
                 return Ok(list);
             }
@@ -496,6 +522,24 @@ async fn end_waits(client: &Client, list: &mut MemberList, team: &TeamLog) -> Re
     }
 }
 
+/// Reads how far the author of the newest key had read the log of each guest's account, unless this device knows it already. See
+/// [`Others::table_to_read`].
+///
+/// A server can hide the table and cannot change it. When no server shows it, everything goes on without it, or whoever hides it could
+/// close the space. It is asked for again with the next question about a guest.
+async fn read_places(client: &Client, list: &mut MemberList) {
+    let space = list.space();
+    let (state, others) = list.with_others();
+    let Some((epoch, named)) = others.table_to_read(state) else {
+        return;
+    };
+    match client.log_guests_of_key(space, epoch, &named).await {
+        Ok(Some(table)) => others.has_read(named, &table),
+        // When the servers cannot be reached at all, the question about the guest says so right after this.
+        Ok(None) | Err(_) => {}
+    }
+}
+
 /// Asks the servers about those of these authors who belong to another account, when nobody has shown yet whether they were
 /// there. `who` answers for them afterwards. Whoever is still not shown stays "not known", and can be asked about again
 /// later.
@@ -513,14 +557,22 @@ pub async fn read_guests(
     who: &mut Who,
     authors: &[(Author, Position)],
 ) -> Result<(), NotRead> {
-    let mut round = Round::default();
-    loop {
-        let questions: BTreeSet<ToAsk> = who.ask(|lists| {
+    let to_ask = |who: &Who| -> BTreeSet<ToAsk> {
+        who.ask(|lists| {
             let of_each = authors.iter();
             of_each
                 .flat_map(|(author, at)| lists.to_ask(author, at))
                 .collect()
-        });
+        })
+    };
+    if to_ask(who).is_empty() {
+        return Ok(());
+    }
+    read_places(client, list).await;
+    who.has_heard(list);
+    let mut round = Round::default();
+    loop {
+        let questions = to_ask(who);
         let (state, others) = list.with_others();
         match round.ask(client, state, others, &questions).await? {
             Heard::SomethingNew => who.has_heard(list),
@@ -529,8 +581,9 @@ pub async fn read_guests(
     }
 }
 
-/// Asks the servers for the keys of all guests who may read in this space, as far as nobody has shown them just now. `who`
-/// answers for them afterwards ([`Who::key_of_guest`]). `now` is the time of the servers at this moment.
+/// Asks the servers for the keys of all guests who may read in this space, as far as nobody has shown them just now. A [`Who`]
+/// that is made from the list afterwards answers for them ([`Who::key_of_guest`]). `now` is the time of the servers at this
+/// moment.
 ///
 /// Example: Bob is taken out of "Plans", and Anna's laptop makes the next key. Carol of another company is in there too. Her
 /// newest key stands in the log of her company, which Anna may not read. So the servers show the entry with which Carol has
@@ -542,9 +595,10 @@ pub async fn read_guests(
 pub async fn read_guest_keys(
     client: &Client,
     list: &mut MemberList,
-    who: &mut Who,
     now: Stamp,
 ) -> Result<(), NotRead> {
+    // Before the question who is shown: whoever was shown before a place in the table is asked about once more.
+    read_places(client, list).await;
     let (state, others) = list.with_others();
     let ask = others.keys_to_ask(state, now);
     for some in ask.chunks(QUESTIONS) {
@@ -552,7 +606,6 @@ pub async fn read_guest_keys(
         let (state, others) = list.with_others();
         let some: BTreeSet<ToAsk> = some.iter().copied().collect();
         let _new_or_not = round.ask(client, state, others, &some).await?;
-        who.has_heard(list);
         round.end()?;
     }
     Ok(())

@@ -35,7 +35,7 @@ use rusqlite::params;
 use super::db::{MetaDb, MetaError};
 use super::registry::checks::Checker;
 use super::registry::SqlRegistry;
-use crate::s3d::keyholder::Pins;
+use crate::s3d::keyholder::pins::Remembers;
 use crate::s3d::map::MapState;
 use crate::s3d::memory::cache::ObjectCache;
 use crate::s3d::raft::stops::{Halt, Stops};
@@ -69,9 +69,9 @@ pub struct StateMachine {
     mirror_lock: Arc<Mutex<()>>,
     /// What keeps one entry from stopping this server for ever ([`Stops`]); none in tools and tests.
     stops: Option<Arc<Stops>>,
-    /// The numbers of the metadata group's keys, in a file beside meta.db ([`Pins`]): raised on the disk before an entry
+    /// The numbers of the metadata group's keys, on the disks of the server ([`Remembers`]): raised there before an entry
     /// or a snapshot that raises them counts here; none in tools and tests.
-    pins: Option<Arc<Pins>>,
+    pins: Option<Arc<dyn Remembers>>,
     /// What the orders of the registry are checked with. Every connection to meta.db has this one, so
     /// a team that one of them has read is there for the others.
     checker: Arc<Checker>,
@@ -543,8 +543,8 @@ impl StateMachine {
         self.stops.as_deref()
     }
 
-    /// Writes the numbers of the group's keys into `pins` before the entry that raised them counts.
-    pub fn with_pins(mut self, pins: Arc<Pins>) -> StateMachine {
+    /// Has `pins` write the numbers of the group's keys down before the entry that raised them counts.
+    pub fn with_pins(mut self, pins: Arc<impl Remembers + 'static>) -> StateMachine {
         self.pins = Some(pins);
         self
     }
@@ -1265,7 +1265,7 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
             DurableFile::new(&kept).replace_with_copy_of(&incoming)?;
             let kept_hash = file_blake3(&kept)?;
             if let Some(pins) = &me.pins {
-                remember_keys_of(pins, &incoming)?;
+                remember_keys_of(&**pins, &incoming)?;
             }
             // Replace the state machine under the lock: close it, drop the old WAL (it must never
             // be replayed onto the new file), then one rename over meta.db, so a crash leaves the
@@ -1459,17 +1459,16 @@ const STOP_ELSE: &str = "if every replica of the group stopped at this entry, ap
 /// Writes down which keys the database of `conn` has given out and which of them may sign. Example: this entry revokes
 /// key 5. The file says "from 6 on" before the entry counts, so after a power cut in between this server has applied the
 /// entry again and still opens key 5 for nobody.
-fn remember_keys(pins: &Pins, conn: &rusqlite::Connection) -> Result<(), MetaError> {
+fn remember_keys(pins: &dyn Remembers, conn: &rusqlite::Connection) -> Result<(), MetaError> {
     let registry = SqlRegistry::new(conn);
     let rows = KeyRows::read(&registry, MetaGroupId::FIRST).map_err(|why| registry.why(why))?;
     // a full disk under the file is no fault of the entry: it is tried again
-    let kept = pins.looked_at(&rows);
-    kept.map(drop)
-        .map_err(|why| MetaError::Unread(why.to_string()))
+    let kept = pins.remember(&rows);
+    kept.map_err(|why| MetaError::Unread(why.to_string()))
 }
 
 /// The same for a snapshot in the file `incoming`, before it takes meta.db's place.
-fn remember_keys_of(pins: &Pins, incoming: &Path) -> std::io::Result<()> {
+fn remember_keys_of(pins: &dyn Remembers, incoming: &Path) -> std::io::Result<()> {
     let db = MetaDb::open(incoming).map_err(meta_io)?;
     remember_keys(pins, &db.conn).map_err(meta_io)?;
     drop(db);
@@ -1479,7 +1478,11 @@ fn remember_keys_of(pins: &Pins, incoming: &Path) -> std::io::Result<()> {
 
 /// Applies one entry in a transaction of its own, `last_applied` with it. On an error the
 /// transaction is dropped uncommitted: nothing of the entry stays.
-fn apply_entry(db: &MetaDb, e: &Entry, pins: Option<&Pins>) -> Result<RaftResponse, MetaError> {
+fn apply_entry(
+    db: &MetaDb,
+    e: &Entry,
+    pins: Option<&dyn Remembers>,
+) -> Result<RaftResponse, MetaError> {
     let enc_err = |e: std::io::Error| MetaError::Encoding(e.to_string());
     let tx = db.conn.unchecked_transaction()?;
     let resp = match &e.payload {
@@ -1573,7 +1576,7 @@ fn apply_entries(
     entries: &[Entry],
     cache: Option<&ObjectCache>,
     stops: Option<&Stops>,
-    pins: Option<&Pins>,
+    pins: Option<&dyn Remembers>,
 ) -> (Vec<RaftResponse>, Option<Stopped>) {
     let mut out = Vec::with_capacity(entries.len());
     for e in entries {

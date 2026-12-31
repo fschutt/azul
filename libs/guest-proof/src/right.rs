@@ -71,6 +71,7 @@ use azlin_wire::verbs::{RightProof, TeamEntry};
 
 use crate::account::{Account, Brought};
 use crate::entries::{as_read, is_long_enough, read, signs, By, Check, Orders, RolesBy};
+use crate::order::order_of;
 use crate::refuse::NoProof;
 
 /// Whom a proof has to be about.
@@ -410,7 +411,7 @@ impl<'a> Reader<'a> {
                 return Err(NoProof::AnotherAccount { came: entry.hash });
             }
             walk.next(place_of(entry), entry.prev)?;
-            match (me, &entry.op) {
+            match (me, entry.op.order_in_it()) {
                 (Some(me), op) if what_ends(op, me).is_some() => {
                     team.out = Some(self.ended(&mut team, entry, me, ends)?);
                 }
@@ -438,8 +439,11 @@ impl<'a> Reader<'a> {
         let own = self.own_until(ends);
         let seen = |own: OwnLog<'a>| {
             let place = own_place(own.team)?;
-            let signed = own.signed;
-            Some(SeenHead { place, signed })
+            Some(SeenHead {
+                place,
+                times: own.team.tip().times(),
+                signed: own.signed,
+            })
         };
         Orders {
             own: own.and_then(|own| Some((own.team, own.team.head()?.seq))),
@@ -458,7 +462,8 @@ impl<'a> Reader<'a> {
     ) -> Result<Out, NoProof> {
         let ReadTeam { account, check, .. } = team;
         let (place, came) = check.at(entry);
-        let what = what_ends(&entry.op, me).ok_or(NoProof::NotAsked)?;
+        let order = entry.order_in_it();
+        let what = what_ends(order.op, me).ok_or(NoProof::NotAsked)?;
         let by = account.signed_by(entry, check)?;
         let device = account.devices.get(&me.device);
         if device.is_none_or(|device| device.member != me.member) {
@@ -468,7 +473,7 @@ impl<'a> Reader<'a> {
         let stands = check
             .role_at(person, &me.member, (place, came))
             .ok_or(NoProof::NotAsked)?;
-        let op = entry.op.name();
+        let op = order.op.name();
         let is_above = |role: Role| signs(op, role) && at_most(stands, role);
         let may = match (&what, &by) {
             (Ended::Device(_), By::Member { member, role, .. }) => {
@@ -504,7 +509,7 @@ impl<'a> Reader<'a> {
                 !by_himself && is_admin_class(stands)
             }
         };
-        let mut people = self.people(account, check, (entry, what, &by), (subject, ends));
+        let mut people = self.people(account, check, (entry, what, &by), (subject, ends))?;
         let needed = if asks_for_more {
             let read_it = check.has_read(place);
             people.retain(|id| read_it || self.is_known_above(id, subject, (place, came)));
@@ -532,7 +537,7 @@ impl<'a> Reader<'a> {
                 By::Way(..) => OrderedBy::WayBack,
                 By::Service => OrderedBy::Service,
             },
-            at: entry.at,
+            at: order.at,
             what: match what {
                 Ended::Device(Wipe::Keep) => What::Device { disk: Disk::Keep },
                 Ended::Device(Wipe::Erase) => {
@@ -590,7 +595,7 @@ impl<'a> Reader<'a> {
         check: &Check<'_>,
         (entry, what, by): (&RawEntry, Ended, &By),
         (subject, ends): (Option<(MemberId, Role)>, &Ends),
-    ) -> BTreeSet<MemberId> {
+    ) -> Result<BTreeSet<MemberId>, NoProof> {
         let is_person = |id: &MemberId| {
             let person = account.members.get(id);
             person.is_some_and(|person| person.kind == MemberKind::Person)
@@ -601,7 +606,8 @@ impl<'a> Reader<'a> {
             let is_he = |id: &MemberId| is_person(id) && self.is_his_word(id, *device, entry);
             people.extend(Some(*member).filter(is_he));
         }
-        for (who, set) in &entry.cosigs {
+        let order = order_of(entry)?;
+        for (who, set) in &order.beside {
             let CosignedBy::Device { device } = who else {
                 continue;
             };
@@ -625,13 +631,13 @@ impl<'a> Reader<'a> {
             if is_above
                 && is_person(&member)
                 && self.is_his_word(&member, brought, entry)
-                && check.holds(&found.key, entry, set)
+                && check.signed(&found.key, order.text, set)
                 && was_there().is_ok()
             {
                 people.insert(member);
             }
         }
-        people
+        Ok(people)
     }
 
     /// How many people have to sign an order that is about this one, by what this device has read last: as many as the
@@ -663,9 +669,11 @@ impl<'a> Reader<'a> {
         let Some(member) = own.team.member(member) else {
             return false;
         };
+        // Also when somebody else has put the order in: they said yes to the order.
+        let order = entry.order_in_it().hash;
         entry.passkeys.iter().any(|answer| {
             let key = member.passkeys.get(&answer.passkey);
-            key.is_some_and(|key| key.said_yes(answer, entry.hash.as_bytes(), party).is_ok())
+            key.is_some_and(|key| key.said_yes(answer, order.as_bytes(), party).is_ok())
         })
     }
 
@@ -817,6 +825,7 @@ pub(crate) fn what_ends(op: &Op, me: &Me) -> Option<Ended> {
         Op::MemberRemove { member } => is_me(member).then_some(Ended::Member),
         Op::MemberSuspend { member } => is_me(member).then_some(Ended::Suspended),
         Op::AccountDelete => Some(Ended::Account),
+        Op::OrderCarry { order } => what_ends(&order.says().op, me),
         Op::Genesis { .. }
         | Op::DeviceAdd { .. }
         | Op::DeviceRefuse { .. }
@@ -831,6 +840,7 @@ pub(crate) fn what_ends(op: &Op, me: &Me) -> Option<Ended> {
         | Op::GroupMove { .. }
         | Op::GroupKind { .. }
         | Op::GroupRename { .. }
+        | Op::Rename { .. }
         | Op::GroupState { .. }
         | Op::GroupRole { .. }
         | Op::GroupRekey { .. }

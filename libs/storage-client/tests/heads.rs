@@ -17,8 +17,8 @@ use azlin_known::Why;
 use azlin_regbase::LeaderTime;
 use azlin_seams::{ChainSeq, Epoch, RestoreEpoch, SpaceId, VerifyError};
 use azlin_space_log::{
-    self as log, testkit::at, Before, Contradiction, Deletions, EntryNumber, EntryRef, KeyChange,
-    Kind, Sealed, Unknown, UpTo,
+    self as log, testkit::at, Before, Contradiction, Deletions, EndOfList, EntryNumber, EntryRef,
+    KeyChange, Kind, Sealed, Unknown, UpTo, WhichList,
 };
 use azlin_sync_node::HeadValue;
 use azlin_wire::{
@@ -1506,6 +1506,59 @@ async fn a_head_to_an_entry_of_no_member_is_refused() {
         why: nobody,
     };
     hears(&anna, None, HeadStep::NotKnown(unsure)).await;
+}
+
+/// Eve may write in the space. Her entry names place 9 of the member list, and the list ends at place 4. An honest author can have read
+/// further than this device, so Anna's laptop waits for the next signed head of the list. That one still ends at place 4, and then nobody
+/// waits any longer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_made_up_place_of_a_list_stops_nobody_for_long() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, _) = anna_with(&storage, &shared, 1).await;
+    let eve = Device::new(&storage, &shared, BOB).await;
+    let HeadStep::Forward { theirs } = eve.look(None).await else {
+        panic!("there is a first file");
+    };
+    let mut body = eve.body(theirs.base());
+    body.position = at(9, 0);
+    let entry = eve.store_entry(&body).await.unwrap();
+    storage.state().show(SPACE, 2, value(&entry), 0);
+
+    let now = anna.client.time().await.unwrap().unwrap().time().as_secs();
+    let list_ends = |signed_at: u64| {
+        shared.team.change(|people| {
+            people.read_only_to(at(4, 0));
+            let end = EndOfList {
+                last: at(4, 0).space_chain,
+                signed_at: LeaderTime::from_secs(signed_at),
+            };
+            people.ends(WhichList::Members, end);
+        });
+    };
+    let place = body.position.space_chain;
+    let not_read_yet = Unknown::NotReadYet {
+        entry: entry.point,
+        list: WhichList::Members,
+        place,
+    };
+    let waits = HeadStep::NotKnown(Unsure::Entry {
+        number: number(2),
+        why: not_read_yet,
+    });
+    // The second time the laptop knows since when it has the entry, and the head of the list is still an older one.
+    list_ends(now - 60);
+    for _ in 0..2 {
+        hears(&anna, None, waits.clone()).await;
+    }
+    list_ends(now + 3600);
+    let invented = log::Refusal::NoSuchPlace {
+        number: number(2),
+        member: body.author.member,
+        device: body.author.device,
+        list: WhichList::Members,
+        place,
+    };
+    hears(&anna, None, refused(invented)).await;
 }
 
 /// "The storage was restored" would excuse every older state. So nobody is believed that who does

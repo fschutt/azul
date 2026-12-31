@@ -112,7 +112,7 @@ pub mod verify;
 
 pub use account::{account_number, AccountRandom, ACCOUNT_DOMAIN};
 pub use admit::{
-    admit, if_sent, CrossDepartmentAdd, Goes, IfSent, Invalid, PolicyReason, Refusal,
+    admit, how_it_goes, if_sent, CrossDepartmentAdd, Goes, IfSent, Invalid, PolicyReason, Refusal,
     CROSS_DEPARTMENT_ADD, MAX_AHEAD, MUTANT_IDS,
 };
 pub use apply::{apply, Actor, Admitted};
@@ -139,9 +139,10 @@ pub use members::{
 };
 pub use ops::{
     names_hash, note_hash, About, AppName, BadAppName, EntitlementState, EntitlementVersion,
-    EscrowReason, GroupKind, GroupRole, GroupState, InviteSecret, Names, NextGroupKey,
-    NextMemberKeys, Op, OpName, PolicyScope, UnknownOp, WayKeys, Which, Wipe, APP_BODY_MAX,
-    APP_NAME_MAX_LEN, MOST_PASSKEYS, MOST_WAYS, NAMES_DOMAIN, NOTE_DOMAIN, SEALED_MAX,
+    EscrowReason, GroupKind, GroupRole, GroupState, InviteSecret, NameOf, Names,
+    NextGroupKey, NextMemberKeys, Op, OpName, PolicyScope, UnknownOp, WayKeys, Which, Wipe,
+    APP_BODY_MAX, APP_NAME_MAX_LEN, MOST_PASSKEYS, MOST_WAYS, NAMES_DOMAIN, NOTE_DOMAIN,
+    SEALED_MAX,
 };
 pub use order::{
     counts_in_the_order, wait_of, who_wins, Standing, Wins, AN_OWNER_CAN_SAY_NO, A_DAY,
@@ -195,6 +196,7 @@ mod tests {
     mod matrix_tests;
     mod passkeys_tests;
     mod person_tests;
+    mod rename_tests;
     mod replay_tests;
     mod resume_tests;
     mod sealed_format_tests;

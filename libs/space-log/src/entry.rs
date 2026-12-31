@@ -8,10 +8,10 @@ use azlin_seams::{hash48, Entropy, Hash48};
 
 use crate::body::{Body, Flaw};
 use crate::codec;
-use crate::names::{EntryName, EntryRef, LogPoint};
+use crate::names::{EntryName, EntryRef, LogPoint, Replaced};
 
 /// The signature domain of an entry. Nothing else is signed under it, so a signature of another document never fits an entry.
-pub const ENTRY_V1: Domain = Domain::new("azlin-space-entry-v1");
+pub const ENTRY_V2: Domain = Domain::new("azlin-space-entry-v2");
 
 /// The hash domain of an entry.
 const ENTRY_HASH_DOMAIN: &str = "azlin-space-entry-hash-v1";
@@ -25,7 +25,7 @@ pub fn hash_of(opened: &[u8]) -> Hash48 {
 
 /// What the signatures of an entry cover.
 pub(crate) fn signed_input(text: &[u8]) -> Vec<u8> {
-    signing_input(&ENTRY_V1, text)
+    signing_input(&ENTRY_V2, text)
 }
 
 /// Why no entry was made.
@@ -55,6 +55,7 @@ pub enum MakeError {
 pub struct Written {
     bytes: Vec<u8>,
     point: LogPoint,
+    replaced: Replaced,
 }
 
 impl Written {
@@ -77,6 +78,7 @@ impl Written {
         EntryRef {
             point: self.point,
             name,
+            replaced: self.replaced,
         }
     }
 }
@@ -106,12 +108,16 @@ impl Body {
         ent: &mut dyn Entropy,
     ) -> Result<Written, MakeError> {
         let text = codec::write_text(self).ok_or(MakeError::TooLong)?;
-        let signatures = key.sign(&ENTRY_V1, &text, ent)?;
+        let signatures = key.sign(&ENTRY_V2, &text, ent)?;
         let bytes = codec::write_entry(&text, &signatures).ok_or(MakeError::TooLong)?;
         let point = LogPoint {
             number: self.number,
             hash: hash_of(&bytes),
         };
-        Ok(Written { bytes, point })
+        Ok(Written {
+            bytes,
+            point,
+            replaced: self.before.replaced(),
+        })
     }
 }

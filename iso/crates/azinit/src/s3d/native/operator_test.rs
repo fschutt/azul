@@ -22,6 +22,7 @@ use super::*;
 use crate::contract::orders::passed_on::{answer_file, id_of, salt_text, PassedOn, SALT_FILE};
 use crate::contract::orders::{
     desk_number, ItsPaper, MachineDone, MachineNo, MachineOrder, StoreDone, StoreNo, StoreOrder,
+    Ticket,
 };
 
 /// What the node was asked to do.
@@ -40,8 +41,16 @@ impl Works for Heard {
         order: StoreOrder,
         file: Zeroizing<Vec<u8>>,
     ) -> BoxFuture<'_, Result<StoreDone, StoreNo>> {
+        let takes_long = order == StoreOrder::Snapshot;
         self.0.lock().unwrap().push((order, file.to_vec()));
-        async { Ok(StoreDone::Account(ItsPaper::NoAccount)) }.boxed()
+        async move {
+            if takes_long {
+                tokio::time::sleep(3 * WAITS).await;
+                return Ok(StoreDone::SnapshotMade);
+            }
+            Ok(StoreDone::Account(ItsPaper::NoAccount))
+        }
+        .boxed()
     }
 }
 
@@ -70,6 +79,9 @@ struct Server {
 
 const PATIENCE: Duration = Duration::from_millis(600);
 
+/// After this time the desk of the storage lets an order go on.
+const WAITS: Duration = Duration::from_millis(200);
+
 fn me() -> Id {
     Id::parse(&"0a".repeat(48)).unwrap()
 }
@@ -85,7 +97,7 @@ impl Server {
         let works = Arc::<Heard>::clone(&heard);
         Server {
             desks: Desks {
-                store: StoreDesk::new(folder.path().join("desk"), me(), works),
+                store: StoreDesk::new(folder.path().join("desk"), me(), works, WAITS),
                 machine: MachineDesk::with(&asked, folder.path(), PATIENCE),
             },
             folder,
@@ -223,6 +235,44 @@ async fn bytes_behind_the_signature_are_no_part_of_an_order() {
     let (answer, _) = server.bring(OrderDesk::Store, &order, &[], 0).await;
     assert_eq!(answer, Err(no_order()));
     assert!(server.heard.all().is_empty());
+}
+
+/// The server is busy with something long. The operator hears that at once, can look at the server meanwhile, and gets the end when he asks for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_order_goes_on_and_keeps_nobody_else_away() {
+    let server = Server::new();
+    let to = server.number(OrderDesk::Store).await;
+    let give = |number, order| {
+        let order = sealed(&operator(), to, number, order);
+        let server = &server;
+        async move {
+            let (line, _) = server.bring(OrderDesk::Store, &order, &[], 0).await;
+            said(&line.unwrap())
+        }
+    };
+    let Ended::Done(StoreDone::GoesOn(ticket)) = give(1, StoreOrder::Snapshot).await else {
+        panic!("it takes three times as long as the desk waits");
+    };
+    let account = AccountId::from_bytes([1; 16]);
+    let look = give(2, StoreOrder::ShowAccount { account }).await;
+    assert_eq!(look, Ended::Done(StoreDone::Account(ItsPaper::NoAccount)));
+    let mut number = 3;
+    let end = loop {
+        match give(number, StoreOrder::HowItEnded(ticket)).await {
+            Ended::Done(StoreDone::GoesOn(same)) => assert_eq!(same, ticket),
+            end => break end,
+        }
+        number += 1;
+        assert!(number < 100, "it goes on for ever");
+        tokio::time::sleep(WAITS / 10).await;
+    };
+    assert_eq!(end, Ended::Done(StoreDone::SnapshotMade));
+    // the order itself was carried out once
+    let mut heard = server.heard.all();
+    heard.retain(|(order, _)| *order == StoreOrder::Snapshot);
+    assert_eq!(heard.len(), 1);
+    let unknown = give(number + 1, StoreOrder::HowItEnded(Ticket::new(7))).await;
+    assert_eq!(unknown, Ended::Done(StoreDone::NoSuchTicket));
 }
 
 #[test]

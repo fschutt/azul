@@ -3,6 +3,8 @@
 
 mod common;
 
+use std::collections::BTreeMap;
+
 use azlin_known::Read;
 use azlin_policy::ExternalSharing;
 use azlin_seams::{AccountKind, AccountRole, MemberKind, RestoreEpoch, Stamp};
@@ -251,6 +253,47 @@ fn an_order_with_a_wrong_passkey_is_refused_and_does_not_wait() {
     }
     w.account.person = PersonSays::Yes;
     w.admit_entry(&entry).expect("her own passkey");
+}
+
+/// Greta alone managed "Plans" of a business, and she has left. Anna (1) and Eve (2) name Bob (8). Somebody has broken into
+/// Eve's laptop, and a program there signs beside Anna, who has touched her key. Only one person has looked at the order.
+#[test]
+fn an_order_of_two_administrators_needs_the_passkeys_of_both() {
+    let mut w = World::new(AccountKind::Business);
+    w.do_by(1, create_op(SpaceKind::Shared, HistoryMode::Full, 7, 1));
+    w.account.suspend(7);
+    let op = grant_op(m(8), SpaceRole::Manager);
+    let without = w.build(device(1), op.clone(), &[device(2)]);
+    let mut entry = without.clone();
+    entry.passkeys = vec![passkey_proof()];
+    let now = w.now();
+    let in_a_day = Stamp::from_secs(now.as_secs() + DAY);
+    let from = |w: &World, entry: &SpaceEntry| -> Result<Stamp, SpaceRefusal> {
+        Ok(w.admit_entry(entry)?.judged().counts_from)
+    };
+    assert_eq!(from(&w, &entry), Ok(now), "both have touched their keys");
+
+    let too_few = SpaceRefusal::NeedsAPasskey { op: op.name() };
+    for (who, says) in [
+        (1, PersonSays::No),
+        (2, PersonSays::No),
+        (2, PersonSays::HasNone),
+    ] {
+        w.account.says = BTreeMap::from([(member(who), says)]);
+        assert_eq!(from(&w, &entry), Err(too_few.clone()), "{who} {says:?}");
+        // Without the one passkey the order comes in, and Eve has a day to stop it.
+        assert_eq!(from(&w, &without), Ok(in_a_day), "{who} {says:?}");
+    }
+    w.account.says = BTreeMap::from([(member(2), PersonSays::NotKnown)]);
+    assert_eq!(from(&w, &entry), Err(SpaceRefusal::PasskeysNotKnown));
+
+    // Eve leaves, and Anna is the only one who could sign. Then her own passkey is enough.
+    w.account.person = PersonSays::No;
+    w.account.says = BTreeMap::from([(member(1), PersonSays::Yes)]);
+    w.account.suspend(2);
+    let mut alone = w.build(device(1), op, &[]);
+    alone.passkeys = vec![passkey_proof()];
+    assert_eq!(from(&w, &alone), Ok(now));
 }
 
 /// As long as a space says nothing about its old versions the account does, and that is what counts as before.

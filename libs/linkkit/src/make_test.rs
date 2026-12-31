@@ -241,6 +241,46 @@ fn the_changes_of_one_question_are_in_order_and_do_not_contradict_each_other() {
     assert_eq!(changes(Vec::new()), None);
 }
 
+/// "Send me the photos" is a live folder that others can send to, and on its first day it has no file. Every other link without a file is a mistake.
+#[test]
+fn only_somebody_who_asks_for_files_makes_a_link_without_one() {
+    let mut entropy = SeededEntropy::from_u64(1);
+    let link = draw(&Audience::Anyone, None, &mut entropy);
+    let (mut none, _) = shared(&FILES, &mut entropy);
+    none.files.clear();
+    let sealed = link.own().seal_list(&none, &mut entropy).unwrap();
+    let list = sealed.id();
+    let read = link.own().open_list(&sealed.into_bytes(), &SPACE);
+    assert_eq!(read.unwrap(), none);
+
+    let anna = send_to(1);
+    let mut create = |kind, request| {
+        let wish = Wish {
+            kind,
+            request,
+            ..wish(Audience::Anyone)
+        };
+        let made = link.create(&wish, list, &none, &space_key(), &mut entropy);
+        made.map(|(_, parts)| parts.grants.as_slice().len())
+    };
+    let empty = NoLink::List(NotMade::Empty);
+    assert_eq!(create(LinkKind::FolderLive, Some(&anna)), Ok(0));
+    assert_eq!(create(LinkKind::FolderLive, None), Err(empty.clone()));
+    assert_eq!(create(LinkKind::FolderSnapshot, Some(&anna)), Err(empty.clone()));
+
+    // The last file of a live folder was removed, and then Carl was taken out of the space. The link gets its new address all the same.
+    let wish = |kind| Wish {
+        kind,
+        ..wish(Audience::Anyone)
+    };
+    let mut instead = |kind| {
+        let made = link.instead(&wish(kind), list, &none, &space_key(), &mut entropy);
+        made.map(|_| ())
+    };
+    assert_eq!(instead(LinkKind::FolderLive), Ok(()));
+    assert_eq!(instead(LinkKind::Selection), Err(empty));
+}
+
 /// A live folder has a new file. The visitors keep their address, so the new list is sealed with the keys that the maker reads
 /// out of his own copy.
 #[test]
@@ -267,4 +307,17 @@ fn a_live_folder_gets_its_next_list_from_any_device_of_its_maker() {
     let seen = files(&visit(&link, Program::Browser, &mut storage));
     assert_eq!(seen.list.files.len(), 1);
     assert_eq!(seen.list.files[0].name, "Offer/new.txt");
+
+    // The last file is removed. The visitor sees an empty folder, and not the old files for ever.
+    let (mut none, _) = shared(&FILES, &mut entropy);
+    none.files.clear();
+    let sealed = on_the_phone.seal_list(&none, &mut entropy).unwrap();
+    let (change, body) = new_version(sealed.id(), &none).unwrap();
+    let LinkUpdating::Repoint { manifest } = change else {
+        panic!("{change:?}")
+    };
+    assert!(body.grants.as_slice().is_empty());
+    (storage.open.manifest, storage.list) = (manifest, sealed.into_bytes());
+    let seen = files(&visit(&link, Program::Browser, &mut storage));
+    assert!(seen.list.files.is_empty());
 }

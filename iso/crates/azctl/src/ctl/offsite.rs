@@ -1,11 +1,13 @@
-//! `azctl offsite`: the one-server stage's off-site copy, through the leader's admin endpoint
+//! `azctl offsite`: the one-server stage's off-site copy, with signed orders to its servers
 //! (`status`, `repair` of an object's lost chunks from the copy, `restore` of a new server from
 //! the copy), and the operator's own way to the copy for `backup export --offsite`. The copy is
 //! any WebDAV server; the client probes it before it writes.
 
 use std::time::Duration;
 
-use azlin_proto::admin_doc::{OffsiteAudit, OffsiteStatus, RestoreReport, RestoreState};
+use azlin_proto::admin_doc::{
+    KeyRequest, OffsiteAudit, OffsiteStatus, RestoreReport, RestoreState,
+};
 use azlin_proto::control::Node;
 use azlin_proto::node_toml::OffsiteToml;
 use azlin_proto::units::{OperatorClock, UnixSecs};
@@ -312,13 +314,9 @@ pub async fn status(ops: &Ops, node: &str) -> anyhow::Result<OffsiteStatus> {
     status_of(ops, &n).await
 }
 
-/// Node `n`'s `/admin/offsite`.
+/// How the copy of node `n` does, by its own word.
 pub async fn status_of(ops: &Ops, n: &Signed<Node>) -> anyhow::Result<OffsiteStatus> {
-    let text = ops
-        .admin_get(n, "/admin/offsite")
-        .await
-        .map_err(|e| anyhow::anyhow!("{}: {e}", n.name))?;
-    serde_json::from_str(&text).map_err(|e| anyhow::anyhow!("{}: /admin/offsite: {e}", n.name))
+    ops.offsite_of(n).await
 }
 
 /// The action document of `offsite repair`: its plan under `--dry-run`, which [`repair`]'s
@@ -342,9 +340,11 @@ pub fn repair_action(node: &str, bucket: &str, key: &str, dry_run: bool) -> supe
 /// back from the copy.
 pub async fn repair(ops: &Ops, node: &str, bucket: &str, key: &str) -> anyhow::Result<Value> {
     let n = ops.ctl.node_by_name(node).await?;
-    let body = json!({ "bucket": bucket, "key": key });
-    let text = super::sites::admin_post(ops, &n, "/admin/offsite/repair", body).await?;
-    Ok(serde_json::from_str(&text)?)
+    let object = KeyRequest {
+        bucket: bucket.to_string(),
+        key: key.to_string(),
+    };
+    ops.offsite_repair(&n, object).await
 }
 
 /// What `offsite restore` leases: the server it restores (`server:<node>`), so two restores of one
@@ -379,13 +379,7 @@ async fn restore_held(
     wait: bool,
     op: &Operation,
 ) -> anyhow::Result<RestoreState> {
-    super::sites::admin_post(
-        ops,
-        n,
-        azlin_proto::admin_doc::Route::OffsiteRestore.path(),
-        json!({}),
-    )
-    .await?;
+    ops.offsite_restore(n).await?;
     if !wait {
         return Ok(RestoreState::Starting);
     }
@@ -406,7 +400,7 @@ const RESTORE_POLL: Duration = Duration::from_secs(5);
 /// progress, or without an answer of the node, before it gives up (the restore may still go on).
 const RESTORE_STALL: Duration = Duration::from_secs(30 * 60);
 
-/// Asks `poll` (the node's `/admin/offsite` restore) every `every` until the restore ended: its
+/// Asks `poll` (how far the node's restore is) every `every` until the restore ended: its
 /// last state, done or failed (the caller judges it: [`RestoreState::passes`]). DURABLE27 round
 /// 2: the wait asked forever for a restore the node no longer knew of (a restart before it kept
 /// it) and for a node that stopped answering. A restore gone from the node (idle again) and one

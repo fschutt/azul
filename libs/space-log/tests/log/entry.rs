@@ -6,7 +6,7 @@ use azlin_seams::{Epoch, Hash48, MemberId, RestoreEpoch, SpaceId, VerifyError};
 use azlin_space_log::testkit::{at, Log, Person};
 use azlin_space_log::{
     check, goes_on, Before, Body, Contradiction, EntryRef, GoesOn, Kind, Next, NotTaken, Place,
-    Refusal, Sealed, ShownHead, Taken, Unknown, UpTo, MOST_LEFT_OUT,
+    Refusal, Replaced, Sealed, ShownHead, Taken, Unknown, UpTo, WhichList, MOST_LEFT_OUT,
 };
 
 use crate::forms::{with_signatures, Parts};
@@ -88,10 +88,12 @@ fn a_member_list_that_was_not_read_so_far_leaves_it_open() {
     let mut world = World::new();
     world.people.read_only_to(at(4, 4));
     let entry = world.anna_writes_with(|body| body.position = at(5, 4));
-    assert_eq!(
-        world.look(&entry),
-        Err(NotTaken::NotKnown(Unknown::Members(Why::NoAnswer)))
-    );
+    let not_read_yet = Unknown::NotReadYet {
+        entry: entry.point,
+        list: WhichList::Members,
+        place: at(5, 4).space_chain,
+    };
+    assert_eq!(world.look(&entry), Err(not_read_yet.into()));
 }
 
 #[test]
@@ -128,7 +130,7 @@ fn an_entry_of_another_space_is_refused() {
 #[test]
 fn each_field_that_differs_from_the_head_is_a_contradiction() {
     let mut world = World::new();
-    world.anna_writes(1);
+    let first = world.anna_writes(1);
     let entry = world.anna_writes(1);
     // The number beside the head, higher and lower.
     for shown in [1, 3] {
@@ -148,7 +150,7 @@ fn each_field_that_differs_from_the_head_is_a_contradiction() {
             entry: RestoreEpoch::ZERO,
         })
     );
-    // The number and the hash in the value of the head. The storage gives the entry that the name says.
+    // The number, the hash and the one before in the value of the head. The storage gives the entry that the name says.
     let bytes = world.log.bytes(&entry).unwrap();
     let look = |claimed: EntryRef, shown: u64| {
         let head = world.head(shown, 0, &claimed);
@@ -172,7 +174,32 @@ fn each_field_that_differs_from_the_head_is_a_contradiction() {
             entry: entry.hash(),
         })
     );
+    for other in [Replaced::Nothing, Replaced::Head(first.hash())] {
+        let mut other_before = entry;
+        other_before.replaced = other;
+        assert_eq!(
+            refused(look(other_before, 2)),
+            Refusal::Contradiction(Contradiction::Replaced {
+                head: other,
+                entry: Replaced::Head(first.value_hash()),
+            })
+        );
+    }
     assert!(look(entry, 2).is_ok());
+}
+
+/// What the storage asks before it takes a new head.
+#[test]
+fn an_entry_replaces_only_the_head_that_it_names() {
+    let mut world = World::new();
+    let first = world.anna_writes(1);
+    let second = world.anna_writes(1);
+    let [first_head, second_head] = [first, second].map(|entry| entry.value_hash());
+    assert!(first.replaces(None));
+    assert!(second.replaces(Some(&first_head)));
+    assert!(!first.replaces(Some(&first_head)));
+    assert!(!second.replaces(None));
+    assert!(!second.replaces(Some(&second_head)));
 }
 
 /// The head can be made to fit the changed bytes, because nobody signs it. So it is the entry itself that has to notice.
@@ -255,11 +282,11 @@ fn an_unreadable_entry_is_not_known_and_not_the_same() {
         Err(NotTaken::NotKnown(Unknown::NotRead(Why::Refused)))
     );
     // An entry of a program that is newer than this one.
-    let newer = Parts::of(world.log.bytes(&entry).unwrap()).with_form(2);
+    let newer = Parts::of(world.log.bytes(&entry).unwrap()).with_form(3);
     let entry = world.log.add_bytes(number(1), newer).unwrap();
     assert_eq!(
         world.look(&entry),
-        Err(NotTaken::NotKnown(Unknown::Newer { form: 2 }))
+        Err(NotTaken::NotKnown(Unknown::Newer { form: 3 }))
     );
     // A head that is none.
     let shown = ShownHead::from_server(number(1), RestoreEpoch::ZERO, b"main");

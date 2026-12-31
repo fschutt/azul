@@ -30,10 +30,14 @@ impl Bed {
         self.folder.path().join("node.toml").display().to_string()
     }
 
-    /// A store that was started with this node.toml.
+    fn disks(&self) -> Vec<String> {
+        vec![self.folder.path().display().to_string()]
+    }
+
+    /// A store that was started with this node.toml. The folder of the test is its disk.
     fn store(&self, more: &str) -> Supervisor {
         std::fs::write(self.node_toml(), format!("{NODE}{more}")).unwrap();
-        let store = Supervisor::s3d(&self.node_toml(), &[], &self.between);
+        let store = Supervisor::s3d(&self.node_toml(), &self.disks(), &self.between);
         let mut store = store.for_a_test("/bin/cat");
         assert!(store.start());
         store
@@ -98,7 +102,7 @@ fn the_programs_beside_the_store_follow_its_lines() {
     let mut bed = Bed::new();
     let store = bed.store(&format!("{NATIVE}{OFFSITE}"));
     bed.follows(&store);
-    let all = [vec![Beside::Door], rows(), vec![Beside::Copy]].concat();
+    let all = [vec![Beside::Door], rows(), vec![Beside::Copy, Beside::Keys]].concat();
     assert_eq!(bed.there(), all);
     // a second look changes nothing, and neither does an end of the store
     bed.follows(&store);
@@ -106,7 +110,8 @@ fn the_programs_beside_the_store_follow_its_lines() {
 
     let store = bed.store(NATIVE);
     bed.follows(&store);
-    assert_eq!(bed.there(), [vec![Beside::Door], rows()].concat());
+    let without_a_copy = [vec![Beside::Door], rows(), vec![Beside::Keys]].concat();
+    assert_eq!(bed.there(), without_a_copy);
     assert_eq!(bed.beside.len(), all.len(), "it is still ending");
     bed.reap();
     bed.follows(&store);
@@ -120,7 +125,37 @@ fn the_programs_beside_the_store_follow_its_lines() {
     bed.follows(&store);
     bed.reap();
     bed.follows(&store);
-    assert_eq!(bed.there(), [vec![Beside::Door], rows()].concat());
+    assert_eq!(bed.there(), without_a_copy);
+}
+
+/// RED when the program with the keys starts without a folder: it would begin with numbers in which no key is revoked. Its disk may be mounted
+/// after the first try.
+#[test]
+fn the_program_with_the_keys_waits_for_a_disk() {
+    let mut bed = Bed::new();
+    std::fs::write(bed.node_toml(), NODE).unwrap();
+    let store = Supervisor::s3d(&bed.node_toml(), &[], &bed.between);
+    let mut store = store.for_a_test("/bin/cat");
+    assert!(store.start());
+    bed.follows(&store);
+    let keys = |bed: &Bed| {
+        let mut all = bed.beside.iter();
+        all.position(|child| child.is_beside() == Some(Beside::Keys))
+            .unwrap()
+    };
+    let at = keys(&bed);
+    assert!(bed.beside[at].child.is_none() && bed.beside[at].next_due().is_some());
+
+    store.set_data_dirs(&bed.disks());
+    bed.follows(&store);
+    assert!(bed.beside[at].start());
+    let folder = bed.folder.path().join(".azlin-keys-7");
+    assert!(folder.is_dir());
+    let (settings, handed) = bed.beside[at].given_now().unwrap();
+    let settings: crate::s3d::keyholder::program::KeysSettings =
+        serde_json::from_slice(&settings).unwrap();
+    assert_eq!(settings.folders, [folder]);
+    assert_eq!(handed.lines.names(), [LineName::Keys]);
 }
 
 /// A store that cannot start says nothing about its lines. RED when the door ends then: its clients would hear nothing at all instead of a word that

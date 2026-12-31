@@ -167,6 +167,23 @@ fn a_link_that_the_storage_does_not_make_says_why() {
     assert!(world.inside().lists.is_empty() && world.inside().created.is_empty());
 }
 
+/// "Send me the photos": the link shows no file and takes some. It gets a new address like every other link.
+#[test]
+fn somebody_who_asks_for_files_has_a_link_that_shows_none() {
+    let world = World::new();
+    let anna = send_to(1);
+    let asks = Share {
+        title: Some("Photos"),
+        request: Some(&anna),
+        ..Share::new(LinkKind::FolderLive, Audience::Anyone)
+    };
+    let old = world.links.make(asks).unwrap().link;
+    let link = world.only();
+    assert!(world.links.files_of(&link).unwrap().files.is_empty());
+    assert_ne!(world.links.renew(&link, None).unwrap().link, old);
+    assert!(world.links.files_of(&world.only()).unwrap().files.is_empty());
+}
+
 /// Carl managed the space and could copy each of its links. He was taken out, so the link gets another address.
 #[test]
 fn a_new_address_shows_the_same_files_and_the_old_one_opens_nothing() {
@@ -192,6 +209,7 @@ fn a_new_address_shows_the_same_files_and_the_old_one_opens_nothing() {
 
     world.inside().due = None;
     *world.memory.rekeyed.lock().unwrap() = 1;
+    world.inside().requests.push_back(send_to(2));
     let new = world.links.renew(&before, None).unwrap();
     assert_ne!(new.link, old.link);
     let after = world.only();
@@ -200,7 +218,9 @@ fn a_new_address_shows_the_same_files_and_the_old_one_opens_nothing() {
         (after.title.as_deref(), after.message.as_deref()),
         (Some("Offer"), Some("Hello Ben"))
     );
-    assert_eq!(after.request(), Some(SendBack::To(Box::new(anna))));
+    // A request ends together with the address that showed it.
+    assert_eq!(after.request(), Some(SendBack::To(Box::new(send_to(2)))));
+    assert_eq!(world.inside().ended_requests, [anna.request]);
 
     let Setting::Is(copy) = &after.row.own else {
         panic!("{:?}", after.row.own)
@@ -220,6 +240,41 @@ fn a_new_address_shows_the_same_files_and_the_old_one_opens_nothing() {
         .unwrap()
         .open_list(&sealed, &SPACE)
         .is_err());
+}
+
+/// Anna's link shows an offer and takes files. RED when it takes files again after she has ended that, when a request stays open although the link
+/// has kept its old address, and when one is ended although nobody knows which address counts.
+#[test]
+fn a_new_address_takes_files_only_when_the_old_one_did() {
+    let world = World::new();
+    let mut share = offer().0;
+    share.options.upload = Switch::On;
+    let (anna, next) = (send_to(1), send_to(2));
+    share.request = Some(&anna);
+    world.links.make(share).unwrap();
+    let link = world.only();
+
+    let refused = LinkUpdated::Frozen {
+        by: PausedBy::Reports,
+    };
+    let unknown = || Err(Fault::NoAnswer(NotDone::Unknown(azlin_client::Lost::Ended)));
+    world.inside().updated.push_back(Ok(refused));
+    world.inside().requests = [next.clone(), next.clone()].into();
+    assert_eq!(
+        world.links.renew(&link, None).unwrap_err(),
+        LinkFault::Frozen(PausedBy::Reports)
+    );
+    assert_eq!(world.inside().ended_requests, [next.request]);
+
+    world.inside().updated = [unknown(), unknown(), unknown()].into();
+    assert!(world.links.renew(&link, None).is_err());
+    assert_eq!(world.inside().ended_requests, [next.request]);
+
+    // The storage has no other request: the old one is over.
+    world.links.renew(&link, None).unwrap();
+    let after = world.only();
+    assert_eq!(after.request(), Some(SendBack::No));
+    assert_eq!(after.row.options.upload, Switch::Off);
 }
 
 /// Two of three servers are away. The third one has the list, and when it breaks a link to that list opens nothing.

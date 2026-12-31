@@ -153,6 +153,29 @@ fn a_server_without_a_map_takes_no_order() {
     );
 }
 
+/// The disk lost both files with what was there before, and the salt is still there. The order from yesterday would then be the first one.
+#[test]
+fn a_desk_that_lost_its_numbers_does_not_count_from_the_start_again() {
+    let key = fixture::map_key(1);
+    let mut server = Server::new("desk-lost", 1);
+    let yesterday = order(&key, server.number(&server.desk()), 1);
+    let trust = trust(&[key]);
+    assert_eq!(
+        server.take(&trust, &yesterday),
+        Ended::Done(MachineDone::WasSo)
+    );
+    for file in ["keys", "last"] {
+        let file = format!("/var/lib/{}/{file}", MachineOrder::NAME);
+        std::fs::remove_file(server.bed.at(&file)).unwrap();
+    }
+    assert_eq!(server.desk().salt(), Err(NoDesk::Folder));
+    assert_eq!(
+        server.take(&trust, &yesterday),
+        Ended::Refused(Refusal::State(StatePart::Folder))
+    );
+    assert_eq!(server.work.0, 1);
+}
+
 #[test]
 fn a_desk_keeps_its_salt_and_draws_no_new_one_over_a_damaged_file() {
     let server = Server::new("desk-salt", 1);

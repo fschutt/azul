@@ -5,8 +5,9 @@
 //! - `door` (uid 1002), which reads what strangers send over `azlin/1` and hands each question to the store.
 //! - `rows` (uid 1004), which asks the control database for the store and has the token for it.
 //! - `copy` (uid 1005), which copies for the store to another provider and has the password for it.
+//! - `keys` (uid 1003), which has the secret keys of the server, and signs with them for the store and the door.
 //!
-//! Which of the last three there are says node.toml ([`super::children`]).
+//! Which of `door`, `rows` and `copy` there are says node.toml ([`super::children`]).
 //!
 //! A child begins with nothing: no capability, an empty environment, its own part of node.toml on
 //! standard input, and a line to init on handle 3. It closes its locks ([`super::locks`]) and says so on
@@ -41,6 +42,7 @@ use crate::contract::started::{
     settings_text, DoorSettings, Handed, LineName, Settings, Side, StoreSettings, LOCKED,
     SETTINGS_MAX,
 };
+use crate::s3d::keyholder::program::KeysSettings;
 use crate::s3d::node_rows::RowsSettings;
 use crate::s3d::offsite::program::CopySettings;
 use crate::util::sys_raw::RunAs;
@@ -53,6 +55,8 @@ pub const S3D_UID: u32 = 1000;
 pub const LOGSHIP_UID: u32 = 1001;
 /// The user (and group) of the door for `azlin/1`.
 pub const DOOR_UID: u32 = 1002;
+/// The user (and group) of the program with the secret keys. Its folders on the disks belong to it, and no other user enters them.
+pub const KEYS_UID: u32 = 1003;
 /// The user (and group) of the program that asks the control database.
 pub const ROWS_UID: u32 = 1004;
 /// The user (and group) of the program that copies to another provider.
@@ -233,15 +237,12 @@ fn exit_words(
 /// Which program a supervisor runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Program {
-    /// The store, with the data disks that are mounted now.
-    Store {
-        data_dirs: Vec<String>,
-    },
+    Store,
     Logs,
     Beside(Beside),
 }
 
-/// A program that takes work off the store. Each has the other end of one or two lines of the store.
+/// A program that takes work off the store. Each has the other end of a line of the store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Beside {
     /// The door for `azlin/1`.
@@ -250,16 +251,19 @@ pub enum Beside {
     Rows,
     /// Copies to another provider.
     Copy,
+    /// Has the secret keys of the server.
+    Keys,
 }
 
 impl Beside {
-    /// The one at the other end of this line of the store.
+    /// The one at the other end of this line of the store. The line `proofs` is none of the store's, and the door asks there.
     #[must_use]
     pub fn at(line: LineName) -> Beside {
         match line {
             LineName::Connections | LineName::Proofs => Beside::Door,
             LineName::Rows => Beside::Rows,
             LineName::Copies => Beside::Copy,
+            LineName::Keys => Beside::Keys,
         }
     }
 }
@@ -268,19 +272,22 @@ impl Program {
     /// The word it is started with (`roles`). It is its whole command line.
     fn role(&self) -> &'static str {
         match self {
-            Program::Store { .. } => roles::S3D,
+            Program::Store => roles::S3D,
             Program::Logs => roles::LOGSHIP,
             Program::Beside(Beside::Door) => roles::DOOR,
             Program::Beside(Beside::Rows) => roles::ROWS,
             Program::Beside(Beside::Copy) => roles::COPY,
+            Program::Beside(Beside::Keys) => roles::KEYS,
         }
     }
 
     /// `oom_score_adj` of the kernel: the higher, the sooner the program is ended when the memory of the server runs out. The store goes last: it
-    /// has what the customers are writing at this moment. The door goes first: how much it holds is up to strangers, and its clients ask again.
+    /// has what the customers are writing at this moment. The door goes first: how much it holds is up to strangers, and its clients ask again. The
+    /// program with the keys holds little, and without it the store and the door wait.
     fn goes_before_the_store(&self) -> u32 {
         match self {
-            Program::Store { .. } => 0,
+            Program::Store => 0,
+            Program::Beside(Beside::Keys) => 100,
             Program::Beside(Beside::Door) => 600,
             Program::Logs | Program::Beside(Beside::Rows | Beside::Copy) => 300,
         }
@@ -405,6 +412,8 @@ pub struct Supervisor {
     run_as: RunAs,
     /// init's copy of node.toml. Each start gives the child its part of what stands there now.
     node_toml: PathBuf,
+    /// The data disks that are mounted now. The store works on them, and the program with the keys has a folder on some.
+    data_dirs: Vec<String>,
     /// init's ends of the lines between the children.
     between: Arc<Between>,
     /// The settings of the running child, without those that may change while it runs ([`Given::lasting`]).
@@ -455,6 +464,7 @@ impl Supervisor {
             program,
             run_as,
             node_toml: node_toml.into(),
+            data_dirs: Vec::new(),
             between: Arc::clone(between),
             given: Vec::new(),
             lines: Vec::new(),
@@ -475,16 +485,18 @@ impl Supervisor {
     /// The store of the node whose node.toml lies at `node_toml` (init's copy), with the data disks
     /// mounted now. `between`: init's ends of the lines to the programs beside it.
     pub fn s3d(node_toml: &str, data_dirs: &[String], between: &Arc<Between>) -> Supervisor {
-        Supervisor::new(
+        let store = Supervisor::new(
             Source::S3d,
             super::panic::S3D,
-            Program::Store {
-                data_dirs: data_dirs.to_vec(),
-            },
+            Program::Store,
             RunAs::User(S3D_UID),
             node_toml,
             between,
-        )
+        );
+        Supervisor {
+            data_dirs: data_dirs.to_vec(),
+            ..store
+        }
     }
 
     pub fn logship(node_toml: &str) -> Supervisor {
@@ -505,6 +517,7 @@ impl Supervisor {
             Beside::Door => (Source::Door, super::panic::DOOR, DOOR_UID),
             Beside::Rows => (Source::Rows, super::panic::ROWS, ROWS_UID),
             Beside::Copy => (Source::Copy, super::panic::COPY, COPY_UID),
+            Beside::Keys => (Source::Keys, super::panic::KEYS, KEYS_UID),
         };
         let program = Program::Beside(which);
         Supervisor::new(source, slot, program, RunAs::User(user), node_toml, between)
@@ -514,7 +527,7 @@ impl Supervisor {
     pub fn is_beside(&self) -> Option<Beside> {
         match self.program {
             Program::Beside(which) => Some(which),
-            Program::Store { .. } | Program::Logs => None,
+            Program::Store | Program::Logs => None,
         }
     }
 
@@ -539,12 +552,13 @@ impl Supervisor {
         }
     }
 
-    /// The disks mounted since boot: the next start of s3d gets them.
+    /// The disks mounted since boot: the next start gets them.
     pub fn set_data_dirs(&mut self, now: &[String]) {
-        match &mut self.program {
-            Program::Store { data_dirs } => *data_dirs = now.to_vec(),
-            Program::Logs | Program::Beside(_) => {}
-        }
+        self.data_dirs = now.to_vec();
+    }
+
+    pub fn data_dirs(&self) -> &[String] {
+        &self.data_dirs
     }
 
     /// What a child that starts now is given: its settings, and the sockets and lines it asks for.
@@ -568,9 +582,9 @@ impl Supervisor {
         .map_err(|e| format!("{at}: {e}"))?;
         let parsed = || NodeToml::parse(&text).map_err(|e| format!("{at}: {e}"));
         match &self.program {
-            Program::Store { data_dirs } => {
+            Program::Store => {
                 let node = parsed()?;
-                Given::of(&StoreSettings::of(&node, data_dirs).with(&lines_of(&node)))
+                Given::of(&StoreSettings::of(&node, &self.data_dirs).with(&lines_of(&node)))
             }
             Program::Logs => {
                 let settings = super::logship::settings_of(&text)
@@ -610,6 +624,24 @@ impl Supervisor {
                 let settings = CopySettings::of(&parsed()?)
                     .ok_or_else(|| format!("{at} has no [offsite] url any more"))?;
                 Given::of(&settings)
+            }
+            Program::Beside(Beside::Keys) => {
+                let node = parsed()?;
+                let folders =
+                    super::data_disk::keys_folders(&self.data_dirs, self.run_as, node.node_id);
+                if folders.is_empty() {
+                    return Err("no disk is mounted on which it can have a folder".into());
+                }
+                let settings = KeysSettings::of(&node, folders);
+                // a disk that comes later is there for the next start, and is no reason for one
+                let lasting = settings_text(&KeysSettings {
+                    folders: Vec::new(),
+                    ..settings.clone()
+                })?;
+                Ok(Given {
+                    lasting,
+                    ..Given::of(&settings)?
+                })
             }
         }
     }
@@ -766,7 +798,7 @@ impl Supervisor {
     /// go on without a change that takes them away until then.
     pub fn renew(&mut self) {
         match (&self.program, self.after) {
-            (Program::Store { .. }, _) | (_, AfterThis::Nobody) => return,
+            (Program::Store, _) | (_, AfterThis::Nobody) => return,
             (Program::Logs | Program::Beside(_), AfterThis::TheNext) => {}
         }
         let Some(pid) = self.child.as_ref().map(Child::id) else {

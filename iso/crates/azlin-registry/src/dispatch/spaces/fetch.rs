@@ -290,6 +290,10 @@ impl Bringer<'_> {
     /// Caller: the step that takes a new wrap, and the list of those who miss one. Both ask here, so no device hears of a place for which it would
     /// bring a wrap in vain.
     pub(super) fn room_beside(&self, whom: &Grantee, lies: &KeyRow) -> Room {
+        // A space can have 20,000 readers, and nearly every wrap of theirs is good. So nobody reads who sealed one before it is called damaged.
+        if !lies.called.is_missing() {
+            return Room::Taken;
+        }
         let group = || {
             Whose::OfAGroup(if self.may.manages() {
                 Brings::MayChangeTheKey
@@ -522,6 +526,7 @@ pub fn space_head_of(
     const NO_ENTRY: StoreError = StoreError::Corrupt("the mark of a list without an entry");
     let list = list.ok_or(NO_ENTRY)?;
     let end = list.chain_head().ok_or(NO_ENTRY)?;
+    let times = list.chain().tip().times().ok_or(NO_ENTRY)?;
     let team = team_now(rows, checks.teams, account, now).map_err(|why| match why {
         NoTeam::NotBegun => StoreError::Corrupt("a space of an account without a team log"),
         NoTeam::Unreadable(why) => why,
@@ -535,6 +540,7 @@ pub fn space_head_of(
             // The metadata is set back as a whole, so all lists have the number of the team log.
             restores: team.tip().epoch(),
         },
+        times,
         log: files_now(rows, account, space)?,
         signed: right_until(rows, &list, now.max(mark.settled))?,
     }))

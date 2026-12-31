@@ -1232,6 +1232,11 @@ azdrive-space-begin-anew = Neu beginnen
 azdrive-space-update = Aktualisieren Sie AzDrive. Eine neuere Version hat in dieses Laufwerk geschrieben.
 azdrive-space-may-not-write = Sie können dieses Laufwerk nur noch lesen. Was dieser Computer noch nicht gesendet hatte, bleibt hier.
 azdrive-space-seen = OK
+azdrive-keys-hers = Dieser Computer hat Ihren Schlüssel nicht, und kein anderer Ihrer Computer kann ihn weitergeben. Er steht auf Ihrem Papier.
+azdrive-keys-failed = Die Schlüssel dieses Kontos konnten nicht erneuert werden: { $why }. Wer entfernt wurde, kann bis dahin noch den Schlüssel für neue Dateien haben. AzDrive versucht es erneut.
+azdrive-keys-no-answer = Der Speicher antwortet nicht, daher sind die Schlüssel dieses Kontos noch nicht erneuert. Wer entfernt wurde, kann bis dahin noch den Schlüssel für neue Dateien haben. AzDrive versucht es erneut.
+azdrive-keys-no-time = Der Speicher kennt die Uhrzeit gerade nicht. Die Schlüssel dieses Kontos werden später erneuert.
+azdrive-keys-manager = Wer aus diesem Laufwerk entfernt wurde, hat noch den Schlüssel für neue Dateien. Der nächste Schlüssel kommt, sobald ein Computer von jemandem läuft, der das Laufwerk verwaltet.
 azdrive-space-set-back = Der Speicher wurde auf eine Kopie zurückgesetzt. Eine gelöschte Datei kann wieder da sein, und eine geänderte Datei kann doppelt da sein.
 azdrive-space-not-allowed = Die letzte Änderung dieses Laufwerks wurde zurückgenommen: Wer sie gemacht hat, durfte nicht mehr schreiben. Eine gelöschte Datei kann wieder da sein, und eine geänderte Datei kann doppelt da sein.
 azdrive-space-not-shown = Die letzte Änderung dieses Laufwerks wurde zurückgenommen: Wer sie gemacht hat, durfte nicht mehr schreiben. Eine Änderung von jemand anderem kann fehlen. Fragen Sie die anderen, ob ihre Dateien da sind.
@@ -1304,6 +1309,8 @@ azdrive-openlink-more = { $count ->
     [one] und 1 weitere Datei
    *[other] und { $count } weitere Dateien
 }
+azdrive-openlink-wants-files = Jemand bittet Sie um Dateien.
+azdrive-openlink-empty = Hier sind keine Dateien.
 azdrive-openlink-look-only = Diese Dateien lassen sich nicht speichern.
 azdrive-openlink-unseen = Diese Datei lässt sich hier nicht anzeigen.
 azdrive-openlink-mark = Link { $id } · { $day }
@@ -1354,6 +1361,7 @@ azdrive-devices-menu = Computer des Kontos…
 azdrive-devices-title = Computer des Kontos
 azdrive-devices-loading = Wird geladen…
 azdrive-devices-this = Dieser Computer
+azdrive-devices-this-named = { $name } (dieser Computer)
 azdrive-devices-since = Computer, hinzugefügt { $when }
 azdrive-devices-waits = Computer, zählt ab { $when }
 azdrive-devices-seen = { $number }, zuletzt gesehen { $when }
@@ -1366,9 +1374,11 @@ azdrive-devices-ask-remove = „{ $name }“ entfernen? Er kann die Laufwerke di
 azdrive-devices-ask-others = Alle anderen Computer entfernen? Keiner von ihnen kann die Laufwerke dieses Kontos dann noch öffnen. Dateien, die schon auf ihnen sind, bleiben dort.
 azdrive-devices-code = Code des neuen Computers
 azdrive-devices-code-how = Öffnen Sie auf dem neuen Computer „Laufwerk hinzufügen“, dann „Anderer Speicher“, und wählen Sie „Ich habe ein Konto“. Kopieren Sie seinen Code in dieses Feld.
+azdrive-devices-needs-passkey = Dafür wird Ihr Passkey gebraucht, und er wurde nicht abgefragt.
 azdrive-devices-no-code = Das ist nicht der Code eines Computers. Kopieren Sie ihn noch einmal.
 azdrive-devices-compare = Weiter
 azdrive-devices-words-how = Zeigt der neue Computer dieselben sechs Wörter?
+azdrive-devices-name = Name des neuen Computers
 azdrive-devices-same = Die Wörter sind gleich
 azdrive-devices-not-same = Sie sind verschieden
 azdrive-devices-line-how = Der neue Computer ist hinzugefügt. Geben Sie diese Zeile in das Feld auf seinem Bildschirm ein.
@@ -3349,3 +3359,65 @@ azdrive-operators-mismatch = Die Laufwerksliste nennt einen anderen Speicheranbi
 azdrive-operators-card-missing = Die Anbieterdatei von { $name } ({ $fingerprint }) fehlt oder wurde verändert. Fügen Sie den Anbieter erneut hinzu.
 azdrive-operators-failed = Fehlgeschlagen: { $why }
 azdrive-operators-list-unread = Erledigt, aber die Liste der Anbieter lässt sich nicht lesen: { $why }
+
+# Bezahlen für ein Konto (pay_page.rs, ui_pay_page.rs)
+azdrive-paying-menu = Tarif und Zahlungen…
+azdrive-paying-title = Tarif und Zahlungen
+azdrive-paying-asks = Die Preise werden geladen…
+azdrive-paying-until = Bezahlt bis { $when }: { $size }
+azdrive-paying-plan = Speicherplatz
+azdrive-paying-not-sold-so = Für diesen Zeitraum nicht erhältlich
+azdrive-paying-pick-country = Land wählen
+azdrive-paying-days = Aus { $days ->
+    [one] 1 Tag
+   *[other] { $days } Tagen
+} { $from } { $left ->
+    [one] wird 1 Tag
+   *[other] werden { $left } Tage
+} { $size }.
+azdrive-paying-repeats = { $size } werden jeden Monat bezahlt.
+azdrive-paying-repeats-other = { $size } werden weiter jeden Monat bezahlt. Jeder Monat verlängert Ihren Tarif um einige Tage.
+azdrive-paying-months = Nummern Ihrer Monate, für eine Rückerstattung
+azdrive-paying-copy = Nummer kopieren
+azdrive-paying-how = Wie möchten Sie bezahlen?
+azdrive-paying-no-way = Dafür gibt es in Ihrem Land keine Zahlungsart.
+azdrive-paying-details-first = Füllen Sie zuerst alle Felder aus.
+azdrive-paying-consent-first = Setzen Sie zuerst das Häkchen.
+azdrive-paying-price = { $size } für { $months ->
+    [one] 1 Monat
+   *[other] { $months } Monate
+}: { $price }
+azdrive-paying-monthly = Sie bezahlen das jeden Monat, bis Sie kündigen.
+azdrive-paying-at = Sie bezahlen bei { $host }.
+azdrive-paying-consent = Bitte beginnen Sie jetzt mit der Leistung. Wenn ich widerrufe, zahle ich für die bis dahin erbrachte Leistung.
+azdrive-paying-order = Zahlungspflichtig bestellen
+azdrive-paying-what = { $size }: { $price }
+azdrive-paying-waits = Bezahlen Sie im Browser. Diese Seite macht danach von selbst weiter.
+azdrive-paying-earlier = Sie haben das bestellt und noch nicht bezahlt. Um neu zu wählen, stornieren Sie die Bestellung.
+azdrive-paying-number = Bestellung { $order }
+azdrive-paying-give-up = Bestellung stornieren
+azdrive-paying-given-up = Die Bestellung ist storniert. Sie haben nichts bezahlt.
+azdrive-paying-is-paid = Diese Bestellung ist schon bezahlt.
+azdrive-paying-on-its-way = Diese Bestellung lässt sich nicht mehr stornieren.
+azdrive-paying-over = Die Bestellung ist beendet und nicht bezahlt: { $why }
+azdrive-paying-taken-back = Die Zahlung wurde zurückgenommen: { $why }
+azdrive-paying-needs-help = Schreiben Sie dem Betreiber des Speichers. Die Bestellung { $order } ist bezahlt, aber es hat nicht funktioniert: { $why }
+azdrive-paying-stuck = Die Bestellung { $order } ist bezahlt, aber es hat nicht funktioniert. Schreiben Sie dem Betreiber des Speichers.
+azdrive-paying-nobody-fetched = Kein Gerät hat den Monat 25 Tage lang abgeholt. Darum ist die monatliche Zahlung beendet, und Sie bekommen das Geld für diesen Monat zurück.
+azdrive-paying-ended-taken-back = Ihre Zahlung wurde zurückgenommen. Daraus kommen keine Monate mehr.
+azdrive-paying-ended-stopped = Ihre Zahlungen wurden mehrmals zurückgenommen. Darum ist die monatliche Zahlung beendet.
+azdrive-paying-never = Der Speicher nimmt diese Zahlung nicht an. Schreiben Sie seinem Betreiber.
+azdrive-paying-still-open = Die Bestellung { $order } ist noch offen.
+azdrive-paying-no-order = Diese Bestellung ist nicht auf diesem Computer.
+azdrive-paying-not-written = Dieser Computer konnte die Bestellung nicht speichern, deshalb wurde sie storniert. Sie haben nichts bezahlt.
+azdrive-paying-month-later = Ihr bezahlter Monat ließ sich noch nicht hinzufügen. AzDrive versucht es wieder.
+azdrive-paying-voucher-again = Der Speicher weiß noch nichts von dem Gutschein. Lösen Sie ihn in einer Minute noch einmal ein.
+azdrive-paying-nothing-on-sale = Dieser Speicher verkauft nichts.
+azdrive-paying-coming = Bezahlt. Der Speicher erfährt es in einer Minute.
+azdrive-paying-opens = Ihr Konto wird eröffnet.
+azdrive-paying-thanks = Bezahlt. AzDrive fügt die Monate von selbst hinzu.
+azdrive-paying-credited = Bezahlt. Für den Rest Ihres alten Tarifs { $days ->
+    [one] wurde 1 Tag des neuen hinzugefügt.
+   *[other] wurden { $days } Tage des neuen hinzugefügt.
+}
+azdrive-paying-no-browser = Der Browser hat sich nicht geöffnet.

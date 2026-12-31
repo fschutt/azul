@@ -140,6 +140,16 @@ fn an_old_answer_brings_nobody_back() {
     );
     assert_is_out(&anna, 3);
 
+    // Somebody who has seen the old head himself, and then reads in the folder that the log of that company goes on.
+    let mut erin = Phone::of(&servers, &theirs);
+    let taken = erin.takes(&whose(3), &old_head, &old_answer, then);
+    taken.expect("nobody has told him more");
+    assert_eq!(erin.knows.member(&member(3)), Read::Known(Belongs::Yes));
+    erin.knows.must_reach(theirs.place());
+    assert_eq!(erin.knows.member(&member(3)), Read::NotKnown(Why::NoAnswer));
+    erin.asks(&theirs, &whose(3)).expect("a right answer");
+    assert_is_out(&erin, 3);
+
     // Somebody who has seen none, and has read in an entry of the folder that the log of that company goes on.
     let mut bob = Phone::of(&servers, &theirs);
     bob.knows.must_reach(theirs.place());
@@ -383,6 +393,23 @@ fn an_entry_from_after_its_own_head_is_noticed() {
         matches!(compared, OwnRoot::LaterThanTheHead(_)),
         "{compared:?}"
     );
+}
+
+/// The entries and the team are the same, and the group has signed other times than those with which this device has read
+/// the log.
+#[test]
+fn a_head_with_other_times_is_compared_too() {
+    let servers = Servers::default();
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 3, Role::Member, &[]);
+    let right = *theirs.head(&servers).told();
+    let read = |times| {
+        let head = servers.sign(TeamHead { times, ..right });
+        compare(theirs.state(), &head).expect("a tree")
+    };
+    assert_eq!(read(right.times), OwnRoot::Right);
+    let other = read(theirs.first_entry());
+    assert!(matches!(other, OwnRoot::OtherTimes(_)), "{other:?}");
 }
 
 /// The rows of these members and of their first devices.

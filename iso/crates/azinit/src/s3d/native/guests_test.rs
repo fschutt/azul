@@ -25,7 +25,7 @@ use super::*;
 
 pub(crate) const ALICE: u8 = 1;
 /// May write in the folder.
-const BOB: u8 = 2;
+pub(crate) const BOB: u8 = 2;
 /// Is in Alice's company, and not in the folder.
 const ERIN: u8 = 4;
 /// Belongs to the other company and is a guest in the folder.
@@ -54,7 +54,7 @@ impl Office {
         for company in [&ours, &theirs] {
             let account = company.account();
             let mut around = bed.desk.around();
-            around.accounts.insert(account.to_string(), row(&account));
+            bed.desk.has(row(&account));
             around.registry.seed(&log_of(company));
         }
         let guest = Grantee::External {

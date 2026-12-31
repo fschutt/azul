@@ -51,6 +51,7 @@ azlin-client = { path = "../storage-client", optional = true }
 azlin-chain = { path = "../chain", optional = true }
 azlin-content = { path = "../content", optional = true }
 azlin-known = { path = "../known", optional = true }
+azlin-policy = { path = "../policy", optional = true }
 azlin-regbase = { path = "../regbase", optional = true }
 azlin-seams = { path = "../seams", features = ["os-rng"], optional = true }
 azlin-space-log = { path = "../space-log", optional = true }
@@ -96,6 +97,8 @@ miniz_oxide = "0.8"
 libc = "0.2"
 
 [dev-dependencies]
+# The tests of the storage client, which tests/space.rs takes too, sign the tree of a group.
+azlin-merkle = { path = "../merkle" }
 # tests/space.rs: the test storage of the client, over real QUIC.
 azlin-cluster-map = { path = "../cluster-map", features = ["fixtures"] }
 # A storage with one link in memory (devices/links_test.rs, devices/link_visit_test.rs).
@@ -149,6 +152,7 @@ space = [
     "dep:azlin-client",
     "dep:azlin-content",
     "dep:azlin-known",
+    "dep:azlin-policy",
     "dep:azlin-regbase",
     "dep:azlin-seams",
     "dep:azlin-space-log",

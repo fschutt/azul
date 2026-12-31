@@ -268,7 +268,7 @@ impl ThisDevice {
 
     fn shown_end(&self) -> Result<(Account, Out), Fault> {
         let account = is_in(self.folder())?;
-        let out = self.is_shown_out(account.member)?;
+        let out = self.is_shown_its_end(account.member)?;
         Ok((account, out))
     }
 }

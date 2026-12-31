@@ -111,6 +111,21 @@ fn the_ports_come_from_the_settings() {
     assert!(!connects.contains(&22) && !connects.contains(&9100));
 }
 
+/// RED when a store that somebody took over can still call the database or the other provider, although a program beside it does that now.
+#[test]
+fn the_store_has_no_way_to_those_whom_others_ask() {
+    let node = node("[offsite]\nurl = \"https://dav.example.net:8443/x/\"\n");
+    let to = |lines: &[LineName]| {
+        let settings = StoreSettings::of(&node, &[]).with(lines);
+        match settings.reach().unwrap().tcp.connects {
+            Connects::To(ports) => ports.contains(&8443),
+            Connects::ToAnyPort => true,
+        }
+    };
+    assert!(to(&[]) && to(&[LineName::Rows, LineName::Keys]));
+    assert!(!to(&[LineName::Copies]));
+}
+
 /// A local VM finds the other nodes at ports of its host. A build for servers passes `[dev]` over.
 #[test]
 fn a_local_vm_connects_to_the_ports_of_its_peers() {
@@ -155,6 +170,7 @@ fn each_line_arrives_under_its_name() {
     for name in [
         LineName::Proofs,
         LineName::Copies,
+        LineName::Keys,
         LineName::Connections,
         LineName::Rows,
     ] {
@@ -221,6 +237,21 @@ fn the_door_reaches_no_file_and_connects_to_nobody() {
     assert!(reach.places.is_empty(), "{:?}", reach.places);
     assert!(reach.tcp.listens.is_empty() && reach.udp.listens.is_empty());
     assert!(matches!(reach.tcp.connects, Connects::To(ports) if ports.is_empty()));
+}
+
+/// It has the seed of the server. RED when it can say it to anybody but the two programs at the other ends of its lines.
+#[test]
+fn the_program_with_the_keys_has_its_folders_and_no_network() {
+    let folders = [
+        "/data/azlin-meta/.azlin-keys-3",
+        "/data/azlin-data0/.azlin-keys-3",
+    ];
+    let settings = KeysSettings::of(&node(""), folders.map(Into::into).to_vec());
+    let reach = settings.reach().unwrap();
+    assert_eq!(reach.places, folders.map(writes));
+    assert!(reach.tcp.listens.is_empty() && reach.udp.listens.is_empty());
+    assert_eq!(reach.tcp.connects, Connects::To(vec![]));
+    assert_eq!(reach.udp.sends, Sends::To(vec![]));
 }
 
 #[test]

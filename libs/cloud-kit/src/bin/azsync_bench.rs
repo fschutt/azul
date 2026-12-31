@@ -178,6 +178,7 @@ fn drive(home: &Path, device: &str) -> Done<(Arc<dyn Drive>, Arc<AtomicU64>)> {
         cache_root: Some(home.join(device).join("index")),
         lazy: true,
         packing: true,
+        new_files: azul_storage::content::NewFiles::Objects,
         // gate:restore-none allow: the drive of a measurement has no token server to ask [B2-139]
         restore: RestoreSource::none("the drive of a measurement has no token server to ask"),
         reclaim: ReclaimOptions::shadow(),

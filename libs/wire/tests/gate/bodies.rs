@@ -1,7 +1,7 @@
 //! What a header says about the body behind it, and a body of many documents.
 
 use azlin_contract::native::{RequestPrefix, Verb};
-use azlin_regbase::{LeaderTime, SpaceId};
+use azlin_regbase::{AccountId, LeaderTime, SpaceId};
 use azlin_seams::{ChainSeq, Epoch, Hash48, KeyId, RestoreEpoch};
 use azlin_wire::{
     bad::Bad,
@@ -18,7 +18,7 @@ use azlin_wire::{
         Conflict, Forbidden, HowEnded, LogNames, Lost, Missing, NotFound, ObjectNames, ProofSent,
         Refusal, Revoked, WhatRevoked, WhyForbidden,
     },
-    values::{List, OrderFileLength, OrderLength, Seconds, Setting, Switch, TreeRows},
+    values::{List, OrderFileLength, OrderLength, Seconds, Setting, Switch, TreePlace, TreeRows},
     verbs::*,
 };
 
@@ -165,6 +165,8 @@ fn the_state_in_a_header_says_which_body_follows() {
     assert_eq!(page(LogPage::InPacks { through }), BodyLength::None);
     assert_eq!(page(LogPage::Ends), BodyLength::UpTo(LOG_ENDS_BODY_MOST));
     assert_eq!(page(LogPage::NoEnds), BodyLength::None);
+    assert_eq!(page(LogPage::Guests), BodyLength::UpTo(GuestPlaces::MOST));
+    assert_eq!(page(LogPage::NoGuests), BodyLength::None);
 }
 
 #[test]
@@ -375,6 +377,93 @@ fn a_restore_of_one_space_has_the_row_of_its_log_and_no_other() {
         Err(Bad::NotAllowed { field: "from" }),
         "the head that is there is no former one"
     );
+}
+
+/// Somebody without a space asks for a restore of the whole storage. A server that shows him the record of another one gets no entry out of him.
+#[test]
+fn the_record_that_somebody_without_a_space_gets_is_the_one_he_asked_for() {
+    let hash = Hash48::from_bytes([0x57; 48]);
+    let row = |row| RestoredRow {
+        row,
+        place: TreePlace::new(0).unwrap(),
+        path: List::new(vec![]).unwrap(),
+        before: RestoreEpoch::ZERO,
+    };
+    let (anna, carol) = (
+        AccountId::from_bytes([0x11; 16]),
+        AccountId::from_bytes([0x12; 16]),
+    );
+    let team = Survived::TeamLog {
+        account: anna,
+        seq: ChainSeq::new(6),
+        hash,
+    };
+    let chain = Survived::SpaceChain {
+        space: space(),
+        seq: ChainSeq::new(2),
+        hash,
+    };
+    let with = |number, shown: Vec<Survived>| SignedRestore {
+        number: RestoreEpoch::new(number),
+        of: RestoreOf::Storage,
+        shown: List::new(shown.into_iter().map(row).collect()).unwrap(),
+        ..set_back()
+    };
+    let asked = |number| RestoreGet {
+        number,
+        of: WhoseRow::Own,
+    };
+    let (newest, second) = (
+        asked(Setting::Unset),
+        asked(Setting::Is(RestoreEpoch::new(2))),
+    );
+    for ask in [&newest, &second] {
+        assert_eq!(Ask::check(ask), Ok(()));
+        let shown = Err(Bad::NotAllowed { field: "shown" });
+        let own = ask.check_record(&with(2, vec![team]), Some(anna));
+        assert_eq!(own, Ok(()), "a member");
+        for not_hers in [Some(carol), None] {
+            assert_eq!(ask.check_record(&with(2, vec![team]), not_hers), shown);
+        }
+        for asker in [Some(anna), None] {
+            assert_eq!(ask.check_record(&with(2, vec![]), asker), Ok(()));
+            assert_eq!(ask.check_record(&with(2, vec![chain]), asker), shown);
+            assert_eq!(ask.check_record(&with(2, vec![team, team]), asker), shown);
+            let of = Err(Bad::NotAllowed { field: "of" });
+            let said = ask.check_record(&set_back(), asker);
+            assert_eq!(said, of, "the one of a space");
+        }
+    }
+    // Anna asks for the account of her guest, and her own row is no answer to that.
+    let of_carol = RestoreGet {
+        of: WhoseRow::InSpace {
+            space: space(),
+            account: carol,
+        },
+        ..asked(Setting::Unset)
+    };
+    let hers = Survived::TeamLog {
+        account: carol,
+        seq: ChainSeq::new(9),
+        hash,
+    };
+    let said = |shown| of_carol.check_record(&with(2, shown), Some(anna));
+    assert_eq!(said(vec![hers]), Ok(()));
+    assert_eq!(said(vec![]), Ok(()));
+    let shown = Err(Bad::NotAllowed { field: "shown" });
+    assert_eq!(said(vec![team]), shown);
+    assert_eq!(said(vec![hers, team]), shown);
+    assert_eq!(newest.check_record(&with(3, vec![]), None), Ok(()));
+    let number = Err(Bad::NotAllowed { field: "number" });
+    assert_eq!(second.check_record(&with(3, vec![]), None), number);
+    let none = asked(Setting::Is(RestoreEpoch::ZERO));
+    assert_eq!(Ask::check(&none), number, "0 is no restore");
+    for (found, body) in [
+        (RestoreFound::Here, BodyLength::UpTo(SignedRestore::MOST)),
+        (RestoreFound::NotThere, BodyLength::None),
+    ] {
+        assert_eq!(Answer::body(&RestoreGetAnswer { found }), body);
+    }
 }
 
 /// A record that comes again with the signature of a newer key is the same one. One with another root under the same number is not.

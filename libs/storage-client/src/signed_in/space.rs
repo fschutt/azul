@@ -1,17 +1,17 @@
 //! The member list of a space, as this device has read and checked it.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use azlin_chain::{ChainId, ChainRefusal, Restores, SeenHead};
 use azlin_guest_proof::KeyNow;
 use azlin_known::{Read, Why};
 use azlin_regbase::{
-    document_verifier, CosignedBy, EntryRead, Kept, PasskeyProof, Place, ReadList,
+    document_verifier, CosignedBy, EndOfList, EntryRead, Fits, Kept, PasskeyProof, Place, ReadList,
 };
 use azlin_seams::{
     signing_input, AccountId, ChainSeq, Hash48, MemberId, RestoreEpoch, SpaceId, Stamp,
 };
-use azlin_space_log::{Author, KeyChange, Members, Position, Writer};
+use azlin_space_log::{Author, KeyChange, Members, Position, ReadSoFar, WhichList, Writer};
 use azlin_spaces::{
     admit, apply, fits_the_heads, guest_let_in, settle, settle_by_proofs, signed_by_a_guest,
     take_by_proofs, verify_entry, AccountView, ByProofs, Cosig, HeadsOf, NotTaken, SignerFacts,
@@ -24,7 +24,7 @@ use super::{
     after_restore::History,
     bad::{BadList, WhyNot},
     others::Others,
-    team::{check_end, TeamLog, Walk},
+    team::{check_end, check_times, end_by, TeamEntries, TeamLog, Walk},
     view::View,
 };
 
@@ -36,6 +36,8 @@ use super::{
 #[derive(Clone, Debug)]
 pub struct MemberList {
     state: SpaceState,
+    /// For each entry the times of all entries up to it, as a signed head names them (`azlin_chain::list_times`).
+    times: Vec<(ChainSeq, Hash48)>,
     /// The time of the newest signed head with which it was read.
     signed: Option<Stamp>,
     /// The newest signed head that this device knows, also from before it was started.
@@ -52,6 +54,7 @@ impl MemberList {
     pub fn new(space: SpaceId, team: &TeamLog) -> MemberList {
         MemberList {
             state: SpaceState::new(space, team.account()),
+            times: Vec::new(),
             signed: None,
             seen: None,
             others: Others::default(),
@@ -69,6 +72,7 @@ impl MemberList {
         others.begin(host, first_entry);
         MemberList {
             state: SpaceState::new(space, host),
+            times: Vec::new(),
             signed: None,
             seen: None,
             others,
@@ -84,19 +88,18 @@ impl MemberList {
     /// The number of a restore whose record is missing.
     pub(super) fn by(&self, restores: Arc<Restores>) -> Result<MemberList, RestoreEpoch> {
         let space = self.space();
-        let mut others = self.others.clone();
-        others.go_by(Arc::clone(&restores));
+        let history = History::by(ChainId::space(space), Arc::clone(&restores))?;
         Ok(MemberList {
             state: SpaceState::new(space, self.account()),
+            times: Vec::new(),
             signed: None,
             seen: self.seen,
-            others,
-            history: History::by(ChainId::space(space), restores)?,
+            others: self.others.by(restores, history.newest()),
+            history,
         })
     }
 
-    /// See [`TeamLog::restores`]. These have the rows of the space with them, and for a member of its account also the row of
-    /// the team log.
+    /// See [`TeamLog::restores`]. These have the rows of the space with them, and one for each team log that the list names.
     #[must_use]
     pub const fn restores(&self) -> &Arc<Restores> {
         self.history.restores()
@@ -251,6 +254,8 @@ impl MemberList {
             }
             JudgedBy::Proofs(own) => self.add_by_proofs(&entry, row.time, team, own, head)?,
         }
+        let times = self.state.chain().tip().times();
+        self.times.extend(times.map(|times| (at, times)));
         // The log of the own team is here, so nobody has to show anything of it.
         let guest = guest_let_in(&entry.text.op).filter(|of| of.who.account != team.account());
         if let Some(guest) = guest {
@@ -454,7 +459,21 @@ impl MemberList {
     ///
     /// See [`BadList`].
     pub fn check_end(&self, head: &Place, known: Option<&Place>) -> Result<(), BadList> {
-        check_end(self, self.place(), head, known)
+        check_end(self, (self.place(), &self.history), head, known)
+    }
+
+    /// Whether the entries up to the newest one of this head have the times that it names. See [`TeamLog::check_times`].
+    /// Ask it for the head that this device has seen last, and for the one that came with the list.
+    ///
+    /// # Errors
+    ///
+    /// [`BadList::OtherTimes`], an alarm.
+    pub(super) fn check_times(&self, head: &SeenHead) -> Result<(), BadList> {
+        let up_to = |at: ChainSeq| {
+            let found = self.times.binary_search_by_key(&at, |(seq, _)| *seq).ok()?;
+            self.times.get(found).map(|(_, times)| *times)
+        };
+        check_times(self, up_to, head)
     }
 }
 
@@ -536,14 +555,17 @@ pub(super) fn read(sent: &SentEntry) -> Option<SpaceEntry> {
     .ok()
 }
 
-/// Who may write in one space, for the check of its files ([`Members`]). It holds both lists as they were when this
-/// device has read them, so an entry that names a later place is "not known", and whoever asks reads the lists again.
+/// Who may write in one space, for the check of its files ([`Members`]), and how far this device has read the lists that say it
+/// ([`ReadSoFar`]). It holds both lists as they were when this device has read them, so an entry that names a later place is "not read yet",
+/// and whoever asks reads the lists again.
 ///
 /// Somebody of another account is "not known" until the servers have shown him: see
 /// [`read_guests`](super::read_guests).
 #[derive(Clone, Debug)]
 pub struct Who {
     team: TeamState,
+    /// The entries of which `team` was made.
+    team_entries: TeamEntries,
     list: MemberList,
     restores: Arc<Restores>,
     now: Stamp,
@@ -567,10 +589,12 @@ impl Who {
         restores: Arc<Restores>,
         now: Stamp,
     ) -> Result<Who, BadList> {
+        let team_entries = team.read_so_far();
         let (team, list, now) = list.both_at(team, now)?;
         Ok(Who {
             list,
             team,
+            team_entries,
             restores,
             now,
         })
@@ -614,6 +638,13 @@ impl Who {
         self.list.others.key_now(account, member, now)
     }
 
+    /// For each account with a guest in this space: the highest place of its log that this device knows. The next key of the
+    /// space names them, so that no device takes an older answer about those accounts from then on.
+    #[must_use]
+    pub fn places_of_guests(&self) -> BTreeMap<AccountId, Place> {
+        self.list.others.places_of_guests(&self.list.state)
+    }
+
     /// Asks both lists about one thing.
     pub fn ask<T>(&self, question: impl FnOnce(&Writers<'_>) -> T) -> T {
         let teams = [&self.team];
@@ -633,6 +664,43 @@ impl Members for Who {
             Read::Known(self.list.state.key_changes())
         } else {
             Read::NotKnown(Why::NoAnswer)
+        }
+    }
+}
+
+impl ReadSoFar for Who {
+    fn fits(&self, list: WhichList, place: &Place) -> Fits {
+        match self.log_of(list) {
+            None => place.fits(&self.list),
+            Some(account) if account == self.team.account() => place.fits(&self.team_entries),
+            // When nobody of an account was ever let in, its log says nothing about this space, and nobody has to read it. The question
+            // who may write has its answer without it: nobody from there.
+            Some(account) => {
+                let fits = self.list.others.fits(&account, place);
+                fits.unwrap_or(Fits::Same)
+            }
+        }
+    }
+
+    fn end(&self, list: WhichList) -> Option<EndOfList> {
+        match self.log_of(list) {
+            None => self.list.seen.map(end_by),
+            Some(account) if account == self.team.account() => self.team_entries.end(),
+            Some(account) => self.list.others.end(&account),
+        }
+    }
+}
+
+impl Who {
+    /// The account whose team log is meant. `None`: the member list of the space is.
+    ///
+    /// For a guest the log of his own account is the one that this device has read, and of the account of the space he knows what the servers
+    /// have shown.
+    fn log_of(&self, list: WhichList) -> Option<AccountId> {
+        match list {
+            WhichList::Members => None,
+            WhichList::Team => Some(self.list.account()),
+            WhichList::Guest(account) => Some(account),
         }
     }
 }

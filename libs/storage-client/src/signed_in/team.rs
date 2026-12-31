@@ -2,12 +2,12 @@
 
 use std::{fmt, sync::Arc};
 
-use azlin_chain::{ChainId, Restores, SeenHead, Signed, TeamHead};
+use azlin_chain::{list_times, ChainId, Restores, SeenHead, Signed, TeamHead};
 use azlin_guest_proof::{compare, OwnRoot};
 use azlin_keys::strong::person::PersonKey;
 use azlin_known::{Read, Why};
 use azlin_regbase::{
-    document_verifier, Beside, EntryRead, Fits, Kept, PasskeyProof, Place, ReadList,
+    document_verifier, Beside, EndOfList, EntryRead, Fits, Kept, PasskeyProof, Place, ReadList,
 };
 use azlin_seams::{AccountId, ChainSeq, DeviceId, Hash48, MemberId, RestoreEpoch, Stamp};
 use azlin_spaces::PersonSays;
@@ -30,6 +30,8 @@ use super::{
 struct Line {
     entry: RawEntry,
     time: Stamp,
+    /// The times of all entries up to this one, as a signed head names them ([`list_times`]).
+    times: Hash48,
 }
 
 /// The log of one team from its first entry on.
@@ -169,20 +171,27 @@ impl TeamLog {
             .lines
             .iter()
             .rev()
-            .find_map(|line| match &line.entry.op {
+            .find_map(|line| match line.entry.order_in_it().op {
                 Op::DeviceAdd { device, note, .. } if device == new => Some(*note),
                 _other_order => None,
             });
         let_in.flatten()
     }
 
-    /// Whether the entry with this hash was read. A device asks that about an entry of its own whose answer got lost.
+    /// Whether the entry with this hash was read, or an entry that carries the order with this hash. A device asks that about an
+    /// entry of its own whose answer got lost, and about an order that somebody else who signed it may have sent.
     #[must_use]
     pub fn has(&self, entry: &Hash48) -> bool {
-        self.lines
-            .iter()
-            .rev()
-            .any(|line| line.entry.hash == *entry)
+        self.entry_with(entry).is_some()
+    }
+
+    /// The hash of the entry in which the order with this hash stands. It is the same one, unless a device has carried the order in. An order that
+    /// waits has the hash of its entry ([`Waiting::place`](azlin_teamlog::Waiting)).
+    #[must_use]
+    pub fn entry_with(&self, order: &Hash48) -> Option<Hash48> {
+        let mut lines = self.lines.iter().rev().map(|line| &line.entry);
+        let found = lines.find(|entry| entry.hash == *order || entry.order_in_it().hash == *order);
+        found.map(|entry| entry.hash)
     }
 
     /// The entries that were read, the first one first.
@@ -191,11 +200,16 @@ impl TeamLog {
     }
 
     fn line(&self, at: ChainSeq) -> Option<&Line> {
-        let found = self
-            .lines
-            .binary_search_by_key(&at, |line| line.entry.seq)
-            .ok()?;
-        self.lines.get(found).map(Arc::as_ref)
+        line(&self.lines, at)
+    }
+
+    /// The entries as they were read, without the team that comes out of them.
+    pub(super) fn read_so_far(&self) -> TeamEntries {
+        TeamEntries {
+            lines: self.lines.clone(),
+            seen: self.seen,
+            history: self.history.clone(),
+        }
     }
 
     /// The newest signed head that this device knows. It goes to the disk, so that a list which leaves something out is
@@ -232,9 +246,12 @@ impl TeamLog {
         self.state = self.replayed(&entries, &times, head)?;
         // A server that is a second behind may have signed this head a second before the last one.
         self.signed = self.signed.max(Some(head));
-        let lines = entries.into_iter().zip(times);
-        self.lines
-            .extend(lines.map(|(entry, time)| Arc::new(Line { entry, time })));
+        let mut before = self.lines.last().map(|line| line.times);
+        for (entry, time) in entries.into_iter().zip(times) {
+            let times = list_times(before.as_ref(), entry.seq, &entry.hash, time);
+            before = Some(times);
+            self.lines.push(Arc::new(Line { entry, time, times }));
+        }
         Ok(())
     }
 
@@ -288,7 +305,17 @@ impl TeamLog {
     ///
     /// See [`BadList`].
     pub fn check_end(&self, head: &Place, known: Option<&Place>) -> Result<(), BadList> {
-        check_end(self, self.place(), head, known)
+        check_end(self, (self.place(), &self.history), head, known)
+    }
+
+    /// Whether the entries up to the newest one of this head have the times that it names. Ask it for the head that this
+    /// device has seen last, once [`TeamLog::check_end`] has found no other fault.
+    ///
+    /// # Errors
+    ///
+    /// [`BadList::OtherTimes`], an alarm.
+    pub(super) fn check_times(&self, head: &SeenHead) -> Result<(), BadList> {
+        check_times(self, |at| self.line(at).map(|line| line.times), head)
     }
 
     /// Whether these entries, with the times that the server has put beside them, give the team that the metadata group has
@@ -296,12 +323,13 @@ impl TeamLog {
     ///
     /// # Errors
     ///
-    /// [`BadList::AnotherTeam`] and [`BadList::TwoHistories`], both alarms.
+    /// [`BadList::OtherTimes`], [`BadList::AnotherTeam`] and [`BadList::TwoHistories`], all of them alarms.
     pub(super) fn check_team(&self, head: &Signed<TeamHead>) -> Result<(), BadList> {
         let at = head.told().place.seq;
         match compare(&self.state, head) {
             Ok(OwnRoot::Right) => Ok(()),
             Ok(OwnRoot::OtherEntry) => Err(BadList::TwoHistories { at }),
+            Ok(OwnRoot::OtherTimes(other)) => Err(BadList::OtherTimes { at: other.at }),
             Ok(OwnRoot::NotThere | OwnRoot::LaterThanTheHead(_) | OwnRoot::Lie) => {
                 Err(BadList::AnotherTeam { at })
             }
@@ -375,10 +403,10 @@ impl TeamLog {
     }
 }
 
-/// [`TeamLog::check_end`], for both lists.
+/// [`TeamLog::check_end`], for both lists. `last` is the last entry that was read, and `history` what the list was read by.
 pub(super) fn check_end(
     list: &impl ReadList,
-    last: Option<Place>,
+    (last, history): (Option<Place>, &History),
     head: &Place,
     known: Option<&Place>,
 ) -> Result<(), BadList> {
@@ -410,6 +438,7 @@ pub(super) fn check_end(
     let Some(last) = last else {
         return Err(BadList::LeavesOut { head: head.seq });
     };
+    history.reaches_the_cut(&last)?;
     match last.beside(head) {
         Beside::Same => Ok(()),
         Beside::OtherHash => Err(BadList::TwoHistories { at: head.seq }),
@@ -425,20 +454,96 @@ pub(super) fn check_end(
     }
 }
 
+/// [`TeamLog::check_times`], for both lists. `times` gives the times of all entries up to one that was read, as
+/// [`list_times`] adds them up.
+///
+/// The leader gives an entry its time, and nobody signs the two together. Example: somebody has broken into one server. It
+/// shows the entry that takes Bob's laptop out, and writes last month beside it. The head that came with the list says that
+/// it was today. If he holds the keys of the whole metadata group, he signs a head that fits, and the one that this device
+/// has seen last night does not.
+pub(super) fn check_times(
+    list: &impl ReadList,
+    times: impl FnOnce(ChainSeq) -> Option<Hash48>,
+    head: &SeenHead,
+) -> Result<(), BadList> {
+    let at = head.place.seq;
+    match list.entry(at) {
+        EntryRead::Hash(entry) => {
+            let fits = head.check_times(at, &entry, times(at));
+            fits.map_err(|other| BadList::OtherTimes { at: other.at })
+        }
+        // Whether the list has to go as far as this head is what `check_end` says.
+        EntryRead::NotReadYet | EntryRead::NotKnown => Ok(()),
+    }
+}
+
 impl ReadList for TeamLog {
     fn restores(&self) -> RestoreEpoch {
         self.history.newest()
     }
 
     fn entry(&self, seq: ChainSeq) -> EntryRead {
-        match self.line(seq) {
-            Some(line) => EntryRead::Hash(line.entry.hash),
-            None => EntryRead::NotReadYet,
-        }
+        entry(&self.lines, seq)
     }
 
     fn kept_since(&self, restores: RestoreEpoch) -> Kept {
         self.history.kept_since(restores)
+    }
+}
+
+/// The entries of a team log, for whoever compares places with them ([`Place::fits`]). A copy costs little: the entries themselves are
+/// shared with the log.
+#[derive(Clone)]
+pub(super) struct TeamEntries {
+    lines: Vec<Arc<Line>>,
+    seen: Option<SeenHead>,
+    history: History,
+}
+
+impl TeamEntries {
+    /// The end of the log by the newest signed head that this device knows.
+    pub(super) fn end(&self) -> Option<EndOfList> {
+        self.seen.map(end_by)
+    }
+}
+
+impl ReadList for TeamEntries {
+    fn restores(&self) -> RestoreEpoch {
+        self.history.newest()
+    }
+
+    fn entry(&self, seq: ChainSeq) -> EntryRead {
+        entry(&self.lines, seq)
+    }
+
+    fn kept_since(&self, restores: RestoreEpoch) -> Kept {
+        self.history.kept_since(restores)
+    }
+}
+
+impl fmt::Debug for TeamEntries {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "TeamEntries({})", self.lines.len())
+    }
+}
+
+fn line(lines: &[Arc<Line>], at: ChainSeq) -> Option<&Line> {
+    let found = lines.binary_search_by_key(&at, |line| line.entry.seq);
+    lines.get(found.ok()?).map(Arc::as_ref)
+}
+
+fn entry(lines: &[Arc<Line>], seq: ChainSeq) -> EntryRead {
+    match line(lines, seq) {
+        Some(line) => EntryRead::Hash(line.entry.hash),
+        None => EntryRead::NotReadYet,
+    }
+}
+
+/// How far a list goes by a signed head of it.
+pub(super) const fn end_by(head: SeenHead) -> EndOfList {
+    EndOfList {
+        last: head.place,
+        signed_at: head.signed,
     }
 }
 

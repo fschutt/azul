@@ -22,7 +22,7 @@
 
 use azlin_client::{
     enroll::{Inside, SignOut},
-    proof::{Me, NotShown, Out, What},
+    proof::{Disk, Me, NotShown, Out, What},
     signed_in::TeamLog,
     Resumed,
 };
@@ -85,6 +85,9 @@ enum Sent {
 ///
 /// The storage does not answer, or it does not show that this computer is out ([`Fault::NotConfirmed`]). Then the keys are still here, and the same
 /// can be done again.
+///
+/// [`Fault::SignedOut`]: an administrator has taken this computer out and wants its files erased, or the person is locked out. Nothing was changed.
+/// [`taken_out`](super::taken_out) does what was ordered. A program that shows no folder calls [`leaves_if_out`](super::leaves_if_out).
 pub fn sign_out(
     folder: &AccountFolder,
     starts: &Starts,
@@ -110,7 +113,8 @@ pub fn sign_out(
     ends(folder, came, if_closed)
 }
 
-/// Step 4, when this computer is out or the person wants its keys gone. Every other end leaves them here.
+/// Step 4, when this computer is out or the person wants its keys gone. Every other end leaves them here, and so does an order to erase: without the
+/// keys nobody could follow it any more.
 fn ends(
     folder: &AccountFolder,
     came: Result<SignedOut, Fault>,
@@ -124,6 +128,9 @@ fn ends(
         (came, IfClosed::Ask | IfClosed::RemoveAnyway) => came?,
     };
     match came {
+        SignedOut::Done(out) if erases(out.what) => {
+            return Err(Fault::SignedOut(Ended::TakenOut));
+        }
         SignedOut::Done(_) | SignedOut::LeftClosed => folder.leaves()?,
         SignedOut::StillWaited | SignedOut::StillSends { .. } | SignedOut::AccountClosed => {}
     }
@@ -144,13 +151,7 @@ fn goes(
         Ok(Sent::Yes) | Err(Fault::SignedOut(_)) => {}
         Err(why) => return Err(why),
     }
-    let out = device.is_shown_out(account.member)?;
-    if ends_for_good(out.what) {
-        Ok(SignedOut::Done(out))
-    } else {
-        // She can be let in again, and this computer with her. So it keeps its keys.
-        Err(Fault::SignedOut(Ended::TakenOut))
-    }
+    device.is_shown_out(account.member).map(SignedOut::Done)
 }
 
 impl ThisDevice {
@@ -190,13 +191,28 @@ impl ThisDevice {
         Ok(open)
     }
 
+    /// Asks until a server shows the signed entry that takes this computer out for good.
+    ///
+    /// # Errors
+    ///
+    /// As for [`ThisDevice::is_shown_its_end`]. When the person is only locked out it is [`Fault::SignedOut`]: she can be let in again, and this
+    /// computer with her, so it keeps its keys.
+    pub(super) fn is_shown_out(&self, member: MemberId) -> Result<Out, Fault> {
+        let out = self.is_shown_its_end(member)?;
+        if ends_for_good(out.what) {
+            Ok(out)
+        } else {
+            Err(Fault::SignedOut(Ended::TakenOut))
+        }
+    }
+
     /// Asks until a server shows the signed entry that takes this computer out, or that locks its person out. The server that is asked first can be
     /// behind.
     ///
     /// # Errors
     ///
     /// No server answers, or what they show is no proof ([`Fault::NotConfirmed`]). Then nothing here is changed.
-    pub(super) fn is_shown_out(&self, member: MemberId) -> Result<Out, Fault> {
+    pub(super) fn is_shown_its_end(&self, member: MemberId) -> Result<Out, Fault> {
         let me = Me {
             device: self.id(),
             member,
@@ -217,6 +233,16 @@ impl ThisDevice {
             }
         }
         Err(Fault::NotConfirmed)
+    }
+}
+
+/// Whether the files of the account go from this computer too.
+const fn erases(what: What) -> bool {
+    match what {
+        What::Device {
+            disk: Disk::Erase | Disk::EraseInADay,
+        } => true,
+        What::Device { disk: Disk::Keep } | What::Member | What::Account | What::Suspended => false,
     }
 }
 

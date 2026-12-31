@@ -2,16 +2,18 @@
 //!
 //! Letting one in takes two screens. The new computer shows a code and six words ([`crate::storage_page`]). Here the person puts the code in
 //! and sees six words too. Only when she says that they are the same does this computer sign that the other one belongs to her: somebody who
-//! had put his own code in the place of the right one would show her other words. Then this screen shows a line for the new computer.
+//! had put his own code in the place of the right one would show her other words. Beside the words she gives the new one a name, for example
+//! "Laptop", which only the people of the account can read. Then this screen shows a line for the new computer.
 //!
 //! Example of the other way: the phone was stolen. "Remove" beside it takes it out, and the servers answer it with a refusal from then on.
-//! "Remove all others" is for the case that nobody knows whether the thief has let a computer of his own in.
+//! "Remove all others" is for the case that nobody knows whether the thief has let a computer of his own in. After both the account makes new
+//! keys for every drive ([`Accounts::makes_new_keys`]).
 //!
 //! On stdout, for scripts: `AZDRIVE_DEVICES <drive id> <count>`, `AZDRIVE_DEVICE_IN <drive id>`, `AZDRIVE_DEVICES_OUT <drive id> <count>`.
 
 use std::sync::Arc;
 
-use azcloud_kit::devices::{words, Fault, Listed, SeenCode, ThisDevice, Vouched, Whom, Wipe};
+use azcloud_kit::devices::{words, BadName, Called, Decided, Fault, Listed, Name, SeenCode, ThisDevice, Vouched, Whom, Wipe};
 use azul::{
     callbacks::{ButtonOnClickCallbackType, TextInputOnTextInputCallbackType},
     prelude::*,
@@ -28,6 +30,7 @@ use crate::{
     code_squares,
     jobs::Job,
     spawn,
+    storage_page::says,
     ui_storage_page::{copy_text, foot, six_words, words as line_of},
     with_state, DriveState, Popup,
 };
@@ -36,6 +39,7 @@ pub(crate) const LIST: AzString = AzString::from_const_str("__azdrive_devices");
 pub(crate) const ADD: AzString = AzString::from_const_str("__azdrive_devices_add");
 pub(crate) const CODE: AzString = AzString::from_const_str("__azdrive_devices_code");
 pub(crate) const COMPARE: AzString = AzString::from_const_str("__azdrive_devices_compare");
+pub(crate) const NAME: AzString = AzString::from_const_str("__azdrive_devices_name");
 pub(crate) const SAME: AzString = AzString::from_const_str("__azdrive_devices_same");
 pub(crate) const LINE: AzString = AzString::from_const_str("__azdrive_devices_line");
 pub(crate) const REMOVE_NOW: AzString = AzString::from_const_str("__azdrive_devices_remove_now");
@@ -48,8 +52,8 @@ pub(crate) enum Shows {
     List(Option<Vec<Listed>>),
     /// The field for the code of the new computer.
     Code(String),
-    /// The six words, and the question whether the other screen shows the same.
-    Words(SeenCode),
+    /// The six words, and the question whether the other screen shows the same. `name` is what the person calls the new computer; it can stay empty.
+    Words { seen: SeenCode, name: String },
     /// It is in. The line for its screen.
     Line(String),
     /// The question before a computer goes.
@@ -91,6 +95,8 @@ pub(crate) enum DeviceEvent {
     /// "Add a computer".
     Add,
     Typed(String),
+    /// What the person calls the new computer.
+    Named(String),
     /// The camera on, or off.
     Camera,
     /// The code is there: compare the words.
@@ -138,12 +144,18 @@ impl Dialog {
             }
             return None;
         }
+        if let DeviceEvent::Named(text) = event {
+            if let Shows::Words { name, .. } = &mut self.shows {
+                *name = text;
+            }
+            return None;
+        }
         if self.busy {
             return None;
         }
         self.error = Text::default();
         let work = match event {
-            DeviceEvent::Typed(_) => None,
+            DeviceEvent::Typed(_) | DeviceEvent::Named(_) => None,
             DeviceEvent::Add => {
                 self.shows = Shows::Code(String::new());
                 None
@@ -157,7 +169,12 @@ impl Dialog {
             DeviceEvent::Compare => {
                 if let Shows::Code(text) = &self.shows {
                     match SeenCode::from_text(text.trim()) {
-                        Ok(seen) => self.shows = Shows::Words(seen),
+                        Ok(seen) => {
+                            self.shows = Shows::Words {
+                                seen,
+                                name: String::new(),
+                            }
+                        }
                         Err(_) => self.error = Text::key("azdrive-devices-no-code"),
                     }
                 }
@@ -165,7 +182,13 @@ impl Dialog {
             }
             DeviceEvent::Same => match &self.shows {
                 // This press is her word that the words are the same.
-                Shows::Words(seen) => Some(DeviceWork::LetIn(seen.clone().same_words())),
+                Shows::Words { seen, name } => match named(seen.clone().same_words(), name) {
+                    Ok(code) => Some(DeviceWork::LetIn(code)),
+                    Err(why) => {
+                        self.error = why;
+                        None
+                    }
+                },
                 Shows::List(_) | Shows::Code(_) | Shows::Line(_) | Shows::Leaving(_) => None,
             },
             DeviceEvent::Remove(who) => {
@@ -174,7 +197,7 @@ impl Dialog {
             }
             DeviceEvent::RemoveNow => match &self.shows {
                 Shows::Leaving(who) => Some(DeviceWork::TakeOut(who.whom())),
-                Shows::List(_) | Shows::Code(_) | Shows::Words(_) | Shows::Line(_) => None,
+                Shows::List(_) | Shows::Code(_) | Shows::Words { .. } | Shows::Line(_) => None,
             },
             DeviceEvent::Back => {
                 self.shows = Shows::List(None);
@@ -183,7 +206,7 @@ impl Dialog {
         };
         match self.shows {
             Shows::Code(_) => {}
-            Shows::List(_) | Shows::Words(_) | Shows::Line(_) | Shows::Leaving(_) => self.lens.close(),
+            Shows::List(_) | Shows::Words { .. } | Shows::Line(_) | Shows::Leaving(_) => self.lens.close(),
         }
         self.busy = work.is_some();
         work
@@ -197,6 +220,16 @@ impl Dialog {
             DeviceDone::In(line) => self.shows = Shows::Line(line),
             DeviceDone::Failed(why) => self.error = why,
         }
+    }
+}
+
+/// `code` with the name that the person has typed. Without one the computer stands in the list with the day on which it came.
+fn named(code: Vouched, name: &str) -> Result<Vouched, Text> {
+    match Name::new(name) {
+        Ok(name) => Ok(code.called(name)),
+        Err(BadName::Empty) => Ok(code),
+        Err(BadName::TooLong) => Err(Text::key("azdrive-storage-name-long")),
+        Err(BadName::Hidden) => Err(Text::key("azdrive-storage-name-hidden")),
     }
 }
 
@@ -246,8 +279,8 @@ impl DeviceJob {
     pub(crate) fn run(self, accounts: &Accounts, keys: &Arc<dyn KeyringStore>) -> DeviceOutcome {
         let done = accounts
             .device(&self.account, keys)
-            .and_then(|(device, _)| asks(&device, self.work).map_err(NotOpen::from))
-            .unwrap_or_else(|why| DeviceDone::Failed(crate::storage_page::says(&why)));
+            .and_then(|(device, _)| asks(&device, self.work, || accounts.makes_new_keys(&self.account)).map_err(NotOpen::from))
+            .unwrap_or_else(|why| DeviceDone::Failed(says(&why)));
         DeviceOutcome {
             number: self.number,
             drive_id: self.drive_id,
@@ -256,14 +289,19 @@ impl DeviceJob {
     }
 }
 
-fn asks(device: &ThisDevice, work: DeviceWork) -> Result<DeviceDone, Fault> {
+/// Asks the servers. `took_out` is called when computers are out, also when the list cannot be read afterwards.
+fn asks(device: &ThisDevice, work: DeviceWork, took_out: impl FnOnce()) -> Result<DeviceDone, Fault> {
     device.ready()?;
     Ok(match work {
         DeviceWork::List => DeviceDone::Listed(device.devices()?),
-        DeviceWork::LetIn(code) => DeviceDone::In(device.let_in(&code)?.to_string()),
+        DeviceWork::LetIn(code) => match device.let_in(&code)? {
+            Decided::Counts | Decided::Waits { .. } => DeviceDone::In(device.address().to_string()),
+            Decided::NotSent(_) => DeviceDone::Failed(Text::key("azdrive-devices-needs-passkey")),
+        },
         DeviceWork::TakeOut(whom) => {
             // The page does not ask yet whether the files on those computers go too, so they stay.
             let out = device.take_out(whom, Wipe::Keep)?;
+            took_out();
             DeviceDone::Out(out.devices.len(), device.devices()?)
         }
     })
@@ -322,27 +360,41 @@ fn day(at: u64) -> String {
     format_modified(Some(at), &chrono::Local)
 }
 
-/// "This computer", or since when another one is in the account. The signed log has no names of computers.
+/// What the person calls it. One without a name is "This computer", or it has the day on which it came.
 fn name_of(listed: &Listed) -> String {
-    let since = [("when", Arg::from(day(listed.since.as_secs())))];
-    match (listed.is_this, listed.waits_until) {
-        (true, _) => t("azdrive-devices-this"),
-        (false, None) => t_args("azdrive-devices-since", &since),
-        (false, Some(until)) => t_args("azdrive-devices-waits", &[("when", Arg::from(day(until.as_secs())))]),
+    match (&listed.called, listed.is_this) {
+        (Called::Name(name), true) => t_args("azdrive-devices-this-named", &[("name", Arg::from(name.as_str()))]),
+        (Called::Name(name), false) => name.as_str().to_string(),
+        (Called::Number(_), true) => t("azdrive-devices-this"),
+        (Called::Number(_), false) => since(listed),
     }
 }
 
-/// The first signs of the number of a computer, to tell two of them apart that came in on the same day, and the day on which it was seen last.
+/// Since when it is in the account, or from when it counts.
+fn since(listed: &Listed) -> String {
+    let (key, at) = match listed.waits_until {
+        None => ("azdrive-devices-since", listed.since),
+        Some(until) => ("azdrive-devices-waits", until),
+    };
+    t_args(key, &[("when", Arg::from(day(at.as_secs())))])
+}
+
+/// The first signs of the number of a computer, to tell two of them apart that came in on the same day or have the same name, and the day on which
+/// it was seen last. Where the name stands above, the day on which it came is here.
 fn small_print(listed: &Listed) -> String {
     let number: String = listed.device.to_string().chars().take(8).collect();
-    match listed.last_seen {
+    let seen = match listed.last_seen {
         Some(seen) => t_args("azdrive-devices-seen", &[("number", Arg::from(number)), ("when", Arg::from(utc_day(seen.start().as_secs())))]),
         None => number,
+    };
+    match &listed.called {
+        Called::Name(_) => format!("{} · {seen}", since(listed)),
+        Called::Number(_) => seen,
     }
 }
 
 /// The servers count days in UTC. In the zone of this computer the start of such a day can be the evening before.
-fn utc_day(at: u64) -> String {
+pub(crate) fn utc_day(at: u64) -> String {
     use chrono::Datelike;
     let day = i64::try_from(at).ok().and_then(|at| chrono::DateTime::from_timestamp(at, 0));
     day.map(|day| {
@@ -420,11 +472,19 @@ pub(crate) fn dialog_parts(d: &Dialog, app: &RefAny) -> (String, Dom) {
             lines.push(foot(buttons));
             ("azdrive-devices-add", lines)
         }
-        Shows::Words(seen) => (
+        Shows::Words { seen, name } => (
             "azdrive-devices-add",
             vec![
                 Dom::create_span_with_text(l10n::label("azdrive-devices-words-how")),
                 six_words(&words(seen.code())),
+                Dom::create_span_with_text(l10n::label("azdrive-devices-name"))
+                    .with_css("font-size: 12px; opacity: 0.75; margin-top: 8px; margin-bottom: 4px;"),
+                TextInput::create()
+                    .with_text(AzString::from(name.as_str()))
+                    .with_accessibility_name(l10n::label("azdrive-devices-name"))
+                    .with_on_text_input(app.clone(), on_name as TextInputOnTextInputCallbackType)
+                    .dom()
+                    .with_id(NAME),
                 foot(vec![
                     button(app, "azdrive-devices-not-same", ButtonType::Default, event(DeviceEvent::Back), busy),
                     button(app, "azdrive-devices-same", ButtonType::Primary, event(DeviceEvent::Same), busy).with_id(SAME),
@@ -479,11 +539,19 @@ extern "C" fn on_press(mut data: RefAny, mut info: CallbackInfo) -> Update {
     }
 }
 
-extern "C" fn on_code(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+extern "C" fn on_code(data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+    typed(data, DeviceEvent::Typed(state.get_text().as_str().to_string()))
+}
+
+extern "C" fn on_name(data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+    typed(data, DeviceEvent::Named(state.get_text().as_str().to_string()))
+}
+
+fn typed(mut data: RefAny, event: DeviceEvent) -> OnTextInputReturn {
     if let Some(mut s) = data.downcast_mut::<DriveState>() {
         if let Some(Popup::Devices(d)) = s.popup.as_mut() {
             // Typing starts no work.
-            let _none = d.on(DeviceEvent::Typed(state.get_text().as_str().to_string()));
+            let _none = d.on(event);
         }
     }
     OnTextInputReturn { update: Update::DoNothing, valid: TextInputValid::Yes }
