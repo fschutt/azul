@@ -59,9 +59,9 @@ fn x_delta_node5_7_a_whole_restore_says_what_comes_back() {
     let line = RestoreState::Done(report(2, 2, 0, &[])).passes().unwrap();
     assert_eq!(
         line,
-        "2 of 2 objects written back, 0 kept as newer; deletions made since the copy's snapshot come back: up to 48 h before the copy's last round, and every deletion the server made after that round"
+        "2 of 2 objects written back, 0 kept as newer; deletions made since the copy's snapshot come back: up to 3 h before the copy's last round, and every deletion the server made after that round"
     );
-    assert_eq!(SNAPSHOT_STALE.get(), 48 * 3_600);
+    assert_eq!(SNAPSHOT_STALE.get(), 3 * 3_600);
     let why = RestoreState::Done(report(1, 2, 0, &[]))
         .passes()
         .unwrap_err();
@@ -71,12 +71,27 @@ fn x_delta_node5_7_a_whole_restore_says_what_comes_back() {
     );
 }
 
-/// X-DELTA-OFFSITE4-2: the "up to 48 h" of the whole line is measured to the copy's last CHANGED round,
+/// The operator went back to a snapshot of Sunday, and the copy ran until Friday. RED when the line says that only the deletions of the last hours
+/// come back.
+#[test]
+fn a_storage_that_went_back_to_a_day_says_which_one() {
+    let back = RestoreReport {
+        rows_of: Some(UnixSecs::new(1_800_000_000)),
+        last_round: Some(UnixSecs::new(1_800_400_000)),
+        ..report(2, 2, 0, &[])
+    };
+    assert_eq!(
+        RestoreState::Done(back).passes().unwrap(),
+        "2 of 2 objects written back, 0 kept as newer; the storage is the one of 2027-01-15T08:00:00Z: what was deleted after that is there again"
+    );
+}
+
+/// X-DELTA-OFFSITE4-2: the "up to 3 h" of the whole line is measured to the copy's last CHANGED round,
 /// not to the loss: a copier that could not reach its target for three days leaves that round three days
 /// before it, and every deletion of those days comes back too. The line names the round and says so; the
 /// round is on the wire only when it is known (a report from before the field reads None, and its line
 /// still names the base). On the old line the bound read as the age of the loss: its first assertion
-/// fails ("(up to 48 h) come back" with no round and no "after that round").
+/// fails ("(up to 3 h) come back" with no round and no "after that round").
 #[test]
 fn x_delta_offsite4_2_the_whole_line_names_the_copy_s_last_round_and_what_came_after_it() {
     let last = UnixSecs::<crate::units::NodeClock>::new(1_791_255_600);
@@ -87,7 +102,7 @@ fn x_delta_offsite4_2_the_whole_line_names_the_copy_s_last_round_and_what_came_a
     let line = RestoreState::Done(known.clone()).passes().unwrap();
     assert_eq!(
         line,
-        "2 of 2 objects written back, 0 kept as newer; deletions made since the copy's snapshot come back: up to 48 h before the copy's last round at 2026-10-06T03:00:00Z, and every deletion the server made after that round"
+        "2 of 2 objects written back, 0 kept as newer; deletions made since the copy's snapshot come back: up to 3 h before the copy's last round at 2026-10-06T03:00:00Z, and every deletion the server made after that round"
     );
     // on the wire: the round is a number, additive, and absent when unknown
     let wire = serde_json::to_value(&known).unwrap();

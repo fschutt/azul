@@ -44,7 +44,7 @@ use super::raft::{Group, RaftNode};
 use super::{members_of, Node};
 use alone::NotAlone;
 use first_look::{Orders, Says};
-use start::{Here, Made, NotPrepared, Order, Ready};
+use start::{BeganWith, Here, Made, NotPrepared, Order, Ready};
 
 /// Where a restore is prepared, beside meta.db.
 pub(crate) const FOLDER: &str = "restore";
@@ -241,6 +241,11 @@ async fn prepare(node: &Arc<Node>, body: &[u8]) -> Result<(Made, Ready), Refused
         "the list beside the copies was kept until day {} since 1970",
         beside.through
     );
+    if node.control.client().is_none() {
+        return Err(Refused::NotNow(
+            "node.toml names no control database, so nobody knows which accounts and keys the operator has locked since the copy was made".into(),
+        ));
+    }
     let says = Says {
         maps: Arc::clone(maps),
         orders: Orders::read(node.as_ref()).await.map_err(Refused::NotNow)?,
@@ -267,6 +272,10 @@ fn read(asked: &RestoreBeginRequest) -> Result<Order, Refused> {
         .and_then(|bytes| SignedRestore::decode(&bytes).ok())
         .ok_or_else(|| Refused::NotAnOrder("`record` is not the record of a restore".into()))?;
     Ok(Order {
+        snapshot: BeganWith {
+            directory: asked.group.clone(),
+            index: asked.snapshot,
+        },
         blake3: asked.blake3.clone(),
         record,
     })

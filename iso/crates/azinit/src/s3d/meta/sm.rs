@@ -775,6 +775,12 @@ impl StateMachine {
             .map(|l| l.index)
     }
 
+    /// When this node cut the current snapshot, by its info file (no hashing). None: it came from the leader, or from an older release.
+    pub fn snapshot_cut_at(&self) -> Option<azlin_proto::units::UnixSecs> {
+        let info = read_info(&self.snap_dir.join(CURRENT))?;
+        info.cut_at.map(azlin_proto::units::UnixSecs::on)
+    }
+
     /// The snapshots as their info files record them (no hashing: `/admin/status` reads it).
     pub fn snapshots(&self) -> azlin_proto::admin_doc::Snapshots {
         let one = |f: &str| {

@@ -201,7 +201,7 @@ Three places say so:
   first reason and the first version's number (never a key or a bucket); the watcher pages it as
   `offsite-unreadable` (critical, held 24 hours after the last event).
 - `azctl offsite status` prints the snapshot as `snapshot N, up H h ago`, with `(STALE: ...)` when the
-  node judges that a restore could not be called whole from it (older than 48 hours while entries were
+  node judges that a restore could not be called whole from it (older than 3 hours while entries were
   applied since, or none for that long, whatever the node answered the copier's asks) and, while the
   node cannot cut a fresh one, `the node could not cut a fresh one: <its answer>` (a node that
   accepts the ask and leaves its snapshot where it was through two asks in a row says so: `the node
@@ -229,7 +229,7 @@ needs a longer coverage window.
 What a restore takes the deletions from is the copy's newest snapshot of the group's metadata:
 a version deleted after it was copied is in no sidecar. The node cuts a snapshot on its own once per
 50,000 log entries (weeks at a quiet cluster's traffic), so the copier asks for one: at the round
-that copies the first version, and again once the copy's newest is a day old and entries were applied
+that copies the first version, and again once the copy's newest is an hour old and entries were applied
 since. The cadence of the node's own snapshots is the node_config knob `raft_snapshot_every_entries`
 (entries between two, 50000 by default, 1000 to 1000000, read when the node starts). A restore of a
 group that holds objects and no snapshot that checks stops, saying so, unless
@@ -238,15 +238,15 @@ copied comes back and the report says so); a snapshot that could not be fetched 
 answer, a body broke off) stops it too, and nothing is passed over: run it again. A snapshot whose
 bytes do not match its hash is damaged, which is another word: it is passed over for the older one
 and named in the report. What a snapshot records as deleted stays deleted; its age only decides
-whether the report may call the restore whole (more than 48 hours older than the copy's last round:
+whether the report may call the restore whole (more than 3 hours older than the copy's last round:
 it may not). A restore that IS called whole still brings back the deletions made since the snapshot
-it took its deletions from: up to 48 hours before the copy's LAST ROUND (the copy's snapshot is at
-most a day old while the node applies entries, and a restore whose newest snapshot was torn by a
+it took its deletions from: up to 3 hours before the copy's LAST ROUND (the copy's snapshot is at
+most an hour old while the node applies entries, and a restore whose newest snapshot was torn by a
 server that died uploading it falls back to the one before), and every deletion the server made
 after that round, which is in no sidecar and no snapshot. The copy's last round moves only when a
 round changed something, so a copier that could not reach its target for three days leaves it three
 days before the loss, and the deletions of those three days come back too. The line says so and
-names the round: "deletions made since the copy's snapshot come back: up to 48 h before the copy's
+names the round: "deletions made since the copy's snapshot come back: up to 3 h before the copy's
 last round at 2026-11-10T03:14:00Z, and every deletion the server made after that round". A late
 round does not make the restore "not whole": that is a rule of the owner's to make (`offsite_lag`
 pages the copier that falls behind); the line tells the operator how far back to look. It is not

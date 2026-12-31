@@ -101,8 +101,9 @@ pub enum Comes {
 /// What becomes of a file that lies in the copy. `hidden`: since when it was deleted, as the copy says. `now` is the time of the entry that would
 /// write it.
 ///
-/// The rows decide, and not what the copy says about the file: they are of the moment of the newest snapshot, and they have heard since who was
-/// erased. When the two contradict each other, the file is hidden rather than shown.
+/// The rows decide, and not what the copy says about the file: they are of the moment of the snapshot that the storage began with, and they
+/// have heard since who was erased. The copy says what the same snapshot says. When the two contradict each other all the same, the file is
+/// hidden rather than shown.
 ///
 /// # Errors
 ///

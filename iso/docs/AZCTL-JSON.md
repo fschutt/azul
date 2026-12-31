@@ -1258,7 +1258,7 @@ A failed drill is a finding (exit 1).
 `snapshot_age_secs` is how old the copy's newest Raft snapshot is by the node's own clock, counted from the time
 the node cut it (from its upload for one that records no cut time; null when there is none, it carries no time,
 or its time is ahead of the clock), `snapshot_stale` whether a restore now would take its deletions from a
-snapshot too old (over 48 hours, with entries applied since, or none for that long whatever the node answered the
+snapshot too old (over 3 hours, with entries applied since, or none for that long whatever the node answered the
 asks) to be called whole, `snapshot_ask_error` what the node answered the copier's last ask for a fresh one while
 the asks fail, or that it accepted the ask and cut nothing (the text
 `offsite status` prints says it as "snapshot N, up H h ago"). A node on an older release says none of the

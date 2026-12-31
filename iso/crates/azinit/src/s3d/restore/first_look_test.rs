@@ -226,14 +226,18 @@ impl Tables for Database {
     }
 }
 
-/// RED when the restore goes on although nobody could read who is locked.
+/// RED when the restore goes on although nobody could read who is locked. A database without the tables is the wrong one, or one that itself
+/// came back from an older copy.
 #[tokio::test]
 async fn orders_that_cannot_be_read_stop_the_restore() {
-    let silent = Database(Err(Stopped::Waits("no answer".into())));
-    assert!(Orders::read(&silent).await.is_err());
-    let without = Database(Err(Stopped::NoSuchTable("no such table".into())));
-    let none = Orders::read(&without).await.unwrap();
-    assert_eq!(none.page(Table::KeyEnds, i64::MIN).await, Ok(Vec::new()));
+    let silent = Stopped::Waits("no answer".into());
+    let without = Stopped::NoSuchTable("no such table".into());
+    for (fault, word) in [(silent, "no answer"), (without, "azctl schema apply")] {
+        let why = Orders::read(&Database(Err(fault))).await.unwrap_err();
+        assert!(why.contains(word) && why.contains("key_ends"), "{why}");
+    }
+    let empty = Orders::read(&Database(Ok(Vec::new()))).await.unwrap();
+    assert_eq!(empty.page(Table::KeyEnds, i64::MIN).await, Ok(Vec::new()));
 }
 
 /// The leader's look goes through the pages by the place of the last row. RED when a page is left out or comes twice.

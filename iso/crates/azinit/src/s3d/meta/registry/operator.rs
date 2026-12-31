@@ -55,7 +55,9 @@ pub enum Table {
 }
 
 impl Table {
-    const fn name(self) -> &'static str {
+    /// Its name in the control database.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
         match self {
             Table::KeyEnds => "key_ends",
             Table::AccountOrders => "account_orders",

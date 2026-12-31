@@ -7,6 +7,7 @@
 //! Every change sees the ones before it ([`Overlay`]), so one entry can make a group and the next one of the same change can put
 //! somebody into it.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_erasure::{KeyHalf, SetOfWays};
@@ -101,6 +102,8 @@ struct Done {
     /// The newest restore that the entry names.
     restore: RestoreEpoch,
     asked: Asked,
+    /// Until when it had to wait, `None` when it counted at once.
+    waited_until: Option<LeaderTime>,
 }
 
 /// Whether the one who signed the entry was in when it began to count.
@@ -120,6 +123,24 @@ fn its_wait_is_over<'w>(delta: &RegistryDelta, before: &'w Waits) -> Option<&'w 
             how: WaitEnd::Counts | WaitEnd::NotAllowedAnyMore,
         } => before.get(seq),
         _ => None,
+    }
+}
+
+/// Whether a line beside the copies says that nobody comes in with the set `this`.
+fn stays_closed(held: &NewestWays, this: SetOfWays, done: &Done) -> bool {
+    match held.stand {
+        WaysStand::Open => false,
+        WaysStand::Closed => match held.set.cmp(&this) {
+            Ordering::Greater => true,
+            Ordering::Less => false,
+            // Two sets can have one number. Example: in the copy an order for set 2 waits for thirty days, which came from Alice's phone. She did not
+            // want it, and made her own set 2 with her laptop and her old code. That one counted two days later, and it is the one of the line. In the
+            // log of the copy the order waits on. The set of the line counted on the day of the line, so an order that has to wait longer is not it.
+            Ordering::Equal => {
+                let until = done.waited_until.map(DayStart::of);
+                until.is_some_and(|until| until > held.day)
+            }
+        },
     }
 }
 
@@ -211,6 +232,7 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
                     member,
                     restore,
                     asked: Asked::BySomebodyWhoIsIn,
+                    waited_until: None,
                 })
             }
             Cause::Time => None,
@@ -224,6 +246,7 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
                     member,
                     restore: waited.place.restores,
                     asked: self.who_asked(&waited.by)?,
+                    waited_until: Some(waited.counts_from),
                 });
             }
             let done = done.ok_or(broken("team_log_change_without_an_order"))?;
@@ -438,9 +461,7 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
         let held = newest_ways(&self.seen, &self.account, member)?;
         let stand = match (&held, done.asked) {
             (_, Asked::BySomebodyWhoIsOut) => WaysStand::Closed,
-            (Some(held), Asked::BySomebodyWhoIsIn)
-                if held.stand == WaysStand::Closed && held.set > this =>
-            {
+            (Some(held), Asked::BySomebodyWhoIsIn) if stays_closed(held, this, done) => {
                 WaysStand::Closed
             }
             (Some(_) | None, Asked::BySomebodyWhoIsIn) => WaysStand::Open,
@@ -450,7 +471,10 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
             WaysStand::Open => self.these_ways(member, set)?,
         }
         let newest = match held {
-            Some(held) if held.set > this => NewestWays { stand, ..held },
+            // the day of the line stays with a set that is still closed
+            Some(held) if held.set > this || (held.set == this && stand == WaysStand::Closed) => {
+                NewestWays { stand, ..held }
+            }
             Some(_) | None => NewestWays {
                 member: *member,
                 set: this,

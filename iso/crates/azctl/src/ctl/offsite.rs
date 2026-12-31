@@ -805,7 +805,7 @@ mod tests {
             ..Default::default()
         });
         assert!(
-            stale.contains("snapshot 40, up 51 h ago (STALE: older than 48 h while the node applied entries since, so a restore could not be called whole)\n  the node could not cut a fresh one: no core running\n"),
+            stale.contains("snapshot 40, up 51 h ago (STALE: older than 3 h while the node applied entries since, so a restore could not be called whole)\n  the node could not cut a fresh one: no core running\n"),
             "{stale}"
         );
         let unknown = status_text(&OffsiteStatus {
