@@ -345,6 +345,10 @@ impl AzString {
     ///
     /// - Replaces invalid UTF-8 sequences with `U+FFFD` to preserve the UTF-8 invariant required by `as_str()`.
     ///
+    /// # Safety
+    /// - The same as `U8Vec::copy_from_bytes`: unless `ptr` is null or `len` is 0, `ptr` must be valid
+    ///   for reading `start + len` bytes inside one allocation
+    ///
     /// # Arguments
     ///
     /// * `ptr` - Source byte pointer (`*const u8`).
@@ -356,8 +360,8 @@ impl AzString {
     /// A new `AzString` containing the copied UTF-8 data.
     #[inline]
     #[must_use]
-    pub fn copy_from_bytes(ptr: *const u8, start: usize, len: usize) -> Self {
-        let raw = U8Vec::copy_from_bytes(ptr, start, len);
+    pub unsafe fn copy_from_bytes(ptr: *const u8, start: usize, len: usize) -> Self {
+        let raw = unsafe { U8Vec::copy_from_bytes(ptr, start, len) };
         // Fast path for valid UTF-8: wrap `raw` directly without an extra allocation/copy, which
         // also avoids a `String::from_utf8_lossy().into_owned()` sret-in-X0 mis-threading issue.
         if core::str::from_utf8(raw.as_ref()).is_ok() {
@@ -703,16 +707,27 @@ impl U8Vec {
     /// Copies bytes from a pointer into a new Vec.
     /// This is useful for C FFI where you have a `uint8_t`* buffer.
     ///
-    /// # Safety contract (caller must ensure)
-    /// - `ptr` must be valid for reading `start + len` bytes
+    /// # Safety
+    ///
+    /// Unless `ptr` is null or `len` is 0 (both return an empty Vec without reading `ptr`):
     /// - `start + len` must not overflow
+    /// - `ptr` must be valid for reading `start + len` bytes, all inside one allocation, so `start`
+    ///   must be inside it too
+    ///
+    /// Reading through it, from here or from `AzString::copy_from_bytes`, needs `unsafe`:
+    ///
+    /// ```compile_fail,E0133
+    /// let bytes = [1u8, 2, 3, 4];
+    /// let _ = azul_css::corety::U8Vec::copy_from_bytes(bytes.as_ptr(), 0, 5);
+    /// ```
+    ///
+    /// ```compile_fail,E0133
+    /// let bytes = [b'a', b'b'];
+    /// let _ = azul_css::corety::AzString::copy_from_bytes(bytes.as_ptr(), 7, 1);
+    /// ```
     #[inline] // web-lift: inline through the sret-in-X0 chain (see AzString::copy_from_bytes)
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
-    // SAFETY/FFI: `*const T` is the C-ABI signature; the fn null-checks then derefs under the
-    // documented caller contract (C guarantees a valid ptr/len). Marking it `unsafe fn` would force
-    // unsafe blocks into the generated dll bindings.
     #[must_use]
-    pub fn copy_from_bytes(ptr: *const u8, start: usize, len: usize) -> Self {
+    pub unsafe fn copy_from_bytes(ptr: *const u8, start: usize, len: usize) -> Self {
         if ptr.is_null() || len == 0 {
             return Self::new();
         }
@@ -1454,14 +1469,14 @@ mod autotest_generated {
     #[test]
     fn azstring_copy_from_bytes_zero_len_is_empty() {
         let buf = b"hello";
-        let s = AzString::copy_from_bytes(buf.as_ptr(), 0, 0);
+        let s = unsafe { AzString::copy_from_bytes(buf.as_ptr(), 0, 0) };
         assert!(s.is_empty());
         assert_eq!(s.as_str(), "");
     }
 
     #[test]
     fn azstring_copy_from_bytes_null_ptr_is_empty() {
-        let s = AzString::copy_from_bytes(core::ptr::null(), 0, 16);
+        let s = unsafe { AzString::copy_from_bytes(core::ptr::null(), 0, 16) };
         assert!(s.is_empty());
         assert_eq!(s.as_str(), "");
     }
@@ -1469,7 +1484,7 @@ mod autotest_generated {
     #[test]
     fn azstring_copy_from_bytes_honours_the_start_offset() {
         let buf = b"0123456789";
-        let s = AzString::copy_from_bytes(buf.as_ptr(), 3, 4);
+        let s = unsafe { AzString::copy_from_bytes(buf.as_ptr(), 3, 4) };
         assert_eq!(s.as_str(), "3456");
         assert_eq!(s.len(), 4);
     }
@@ -1479,7 +1494,7 @@ mod autotest_generated {
         // start == buf.len() is only legal because len == 0 short-circuits
         // before the pointer is ever offset.
         let buf = b"abc";
-        let s = AzString::copy_from_bytes(buf.as_ptr(), buf.len(), 0);
+        let s = unsafe { AzString::copy_from_bytes(buf.as_ptr(), buf.len(), 0) };
         assert!(s.is_empty());
     }
 
@@ -1487,14 +1502,14 @@ mod autotest_generated {
     fn azstring_copy_from_bytes_zero_len_wins_over_start_overflow() {
         // `start + len` overflows `usize`, so `len == 0` must short-circuit before `debug_assert` / `ptr.add()`.
         let buf = b"abc";
-        let s = AzString::copy_from_bytes(buf.as_ptr(), usize::MAX, 0);
+        let s = unsafe { AzString::copy_from_bytes(buf.as_ptr(), usize::MAX, 0) };
         assert!(s.is_empty());
     }
 
     #[test]
     fn azstring_copy_from_bytes_null_wins_over_max_len() {
         // The null check must precede everything, even for absurd start/len.
-        let s = AzString::copy_from_bytes(core::ptr::null(), usize::MAX, usize::MAX);
+        let s = unsafe { AzString::copy_from_bytes(core::ptr::null(), usize::MAX, usize::MAX) };
         assert!(s.is_empty());
         assert_eq!(s.as_str(), "");
     }
@@ -1506,7 +1521,7 @@ mod autotest_generated {
         let buf = "héllo".as_bytes();
         assert_eq!(buf[1], 0xC3);
         assert_eq!(buf[2], 0xA9);
-        let s = AzString::copy_from_bytes(buf.as_ptr(), 2, 2);
+        let s = unsafe { AzString::copy_from_bytes(buf.as_ptr(), 2, 2) };
         assert_eq!(s.as_str(), "\u{FFFD}l");
         // The UTF-8 invariant as_str() relies on must actually hold:
         assert!(core::str::from_utf8(s.as_bytes()).is_ok());
@@ -1515,7 +1530,7 @@ mod autotest_generated {
     #[test]
     fn azstring_copy_from_bytes_keeps_valid_utf8_byte_for_byte() {
         let buf = "héllo \u{1F600}".as_bytes();
-        let s = AzString::copy_from_bytes(buf.as_ptr(), 0, buf.len());
+        let s = unsafe { AzString::copy_from_bytes(buf.as_ptr(), 0, buf.len()) };
         assert_eq!(s.as_str(), "héllo \u{1F600}");
         assert_eq!(s.as_bytes(), buf);
     }
@@ -1523,7 +1538,7 @@ mod autotest_generated {
     #[test]
     fn azstring_copy_from_bytes_preserves_interior_nul() {
         let buf = b"a\0b";
-        let s = AzString::copy_from_bytes(buf.as_ptr(), 0, 3);
+        let s = unsafe { AzString::copy_from_bytes(buf.as_ptr(), 0, 3) };
         assert_eq!(s.len(), 3, "an interior NUL is data, not a terminator");
         assert_eq!(s.as_bytes(), b"a\0b");
     }
@@ -1533,14 +1548,14 @@ mod autotest_generated {
     #[test]
     fn u8vec_copy_from_bytes_zero_len_is_empty() {
         let buf = b"hello";
-        let v = U8Vec::copy_from_bytes(buf.as_ptr(), 0, 0);
+        let v = unsafe { U8Vec::copy_from_bytes(buf.as_ptr(), 0, 0) };
         assert!(v.is_empty());
         assert_eq!(v.as_ref(), b"");
     }
 
     #[test]
     fn u8vec_copy_from_bytes_null_ptr_is_empty() {
-        let v = U8Vec::copy_from_bytes(core::ptr::null(), 0, 8);
+        let v = unsafe { U8Vec::copy_from_bytes(core::ptr::null(), 0, 8) };
         assert!(v.is_empty());
         assert_eq!(v.len(), 0);
     }
@@ -1548,7 +1563,7 @@ mod autotest_generated {
     #[test]
     fn u8vec_copy_from_bytes_null_wins_over_max_start_and_len() {
         // Neither the debug_assert nor ptr.add() may be reached for a null ptr.
-        let v = U8Vec::copy_from_bytes(core::ptr::null(), usize::MAX, usize::MAX);
+        let v = unsafe { U8Vec::copy_from_bytes(core::ptr::null(), usize::MAX, usize::MAX) };
         assert!(v.is_empty());
     }
 
@@ -1556,14 +1571,14 @@ mod autotest_generated {
     fn u8vec_copy_from_bytes_zero_len_wins_over_start_overflow() {
         // start + len overflows, but len == 0 short-circuits first.
         let buf = b"abc";
-        let v = U8Vec::copy_from_bytes(buf.as_ptr(), usize::MAX, 0);
+        let v = unsafe { U8Vec::copy_from_bytes(buf.as_ptr(), usize::MAX, 0) };
         assert!(v.is_empty());
     }
 
     #[test]
     fn u8vec_copy_from_bytes_copies_the_requested_window() {
         let buf: Vec<u8> = (0u8..=255).collect();
-        let v = U8Vec::copy_from_bytes(buf.as_ptr(), 250, 6);
+        let v = unsafe { U8Vec::copy_from_bytes(buf.as_ptr(), 250, 6) };
         assert_eq!(v.as_ref(), &[250, 251, 252, 253, 254, 255]);
         assert_eq!(v.len(), 6);
     }
@@ -1573,7 +1588,7 @@ mod autotest_generated {
         // The copy must survive the source buffer being dropped.
         let v = {
             let buf = vec![1u8, 2, 3, 4];
-            U8Vec::copy_from_bytes(buf.as_ptr(), 1, 2)
+            unsafe { U8Vec::copy_from_bytes(buf.as_ptr(), 1, 2) }
         };
         assert_eq!(v.as_ref(), &[2, 3]);
         assert!(matches!(v.destructor, U8VecDestructor::DefaultRust));
@@ -1584,7 +1599,7 @@ mod autotest_generated {
         // Arbitrary (non-UTF-8) bytes must round-trip unchanged — U8Vec has no
         // encoding invariant, unlike AzString.
         let buf: Vec<u8> = (0u8..=255).collect();
-        let v = U8Vec::copy_from_bytes(buf.as_ptr(), 0, buf.len());
+        let v = unsafe { U8Vec::copy_from_bytes(buf.as_ptr(), 0, buf.len()) };
         assert_eq!(v.as_ref(), buf.as_slice());
     }
 
@@ -1884,7 +1899,7 @@ mod autotest_generated {
             AzString::from_const_str("mixed \u{1F600}"),
             AzString::from_string(String::from("mixed \u{1F600}")),
             AzString::from("mixed \u{1F600}"),
-            AzString::copy_from_bytes(buf.as_ptr(), 0, buf.len()),
+            unsafe { AzString::copy_from_bytes(buf.as_ptr(), 0, buf.len()) },
             unsafe { AzString::from_utf8(buf.as_ptr(), buf.len()) },
             arena.intern("mixed \u{1F600}"),
         ];
@@ -2104,7 +2119,7 @@ mod autotest_generated {
         let buf = "same".as_bytes();
         let a = AzString::from_const_str("same");
         let b = AzString::from_string(String::from("same"));
-        let c = AzString::copy_from_bytes(buf.as_ptr(), 0, buf.len());
+        let c = unsafe { AzString::copy_from_bytes(buf.as_ptr(), 0, buf.len()) };
         assert_eq!(format!("{a:?}"), format!("{b:?}"));
         assert_eq!(format!("{b:?}"), format!("{c:?}"));
         assert_eq!(format!("{a}"), format!("{c}"));
@@ -2119,7 +2134,7 @@ mod autotest_generated {
         let variants = [
             AzString::from_const_str("key"),
             AzString::from_string(String::from("key")),
-            AzString::copy_from_bytes(buf.as_ptr(), 0, buf.len()),
+            unsafe { AzString::copy_from_bytes(buf.as_ptr(), 0, buf.len()) },
             arena.intern("key"),
         ];
         for v in &variants {
