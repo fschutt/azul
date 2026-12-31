@@ -16,6 +16,7 @@
 //!
 //! What the storage is told is carried out here ([`store_desk`]). What the machine is told goes on to init as it came ([`machine_desk`]).
 
+mod later;
 mod machine_desk;
 mod pieces;
 mod store_desk;
@@ -49,9 +50,12 @@ const FOLDER: &str = "operator-orders";
 
 /// How long an order may take until its answer is given.
 ///
-/// The door ends a connection after half a minute when nobody has shown a credential on it, and the operator has none. An order that takes longer
-/// goes on, and he hears that its end is not known. *Example:* a large file is brought back out of the copy in another place.
+/// The door ends a connection after half a minute when nobody has shown a credential on it, and the operator has none. The desk of the storage answers
+/// after [`GOES_ON_AFTER`]. What takes longer than this has lost its answer, and he hears that its end is not known.
 const ANSWERS_WITHIN: Duration = Duration::from_secs(24);
+
+/// After this time an order goes on without its answer ([`later`]).
+const GOES_ON_AFTER: Duration = Duration::from_secs(5);
 
 /// The two desks of this server.
 pub struct Desks {
@@ -68,6 +72,7 @@ impl Desks {
                 node.home.dir().join(FOLDER),
                 *node.net.me().id(),
                 Arc::new(OfNode(Arc::clone(node))),
+                GOES_ON_AFTER,
             ),
             machine: MachineDesk::in_folder(Path::new(passed_on::FOLDER)),
         }
