@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use azlin_guest_proof::{show, NotShown};
 use azlin_known::Read;
-use azlin_regbase::{AccountId, LeaderTime, SpaceId};
+use azlin_regbase::{AccountId, LeaderTime, MemberId, SpaceId};
 use azlin_registry::dispatch::guests::{team_of, team_to_sign, NotToAsk, TeamToSign};
 use azlin_registry::dispatch::team_log::{NoTeam, TeamStates};
 use azlin_registry::entries::{EntryKey, LogOf};
@@ -91,13 +91,7 @@ async fn shown<S: Store, R: Kind>(
         .map_err(refused)?;
     let account = asked.team.account();
 
-    // the tree over a team of ten thousand people takes some milliseconds
-    let tree = tokio::task::spawn_blocking(move || asked.team.rows().map(|tree| (asked, tree)));
-    let (asked, tree) = match tree.await {
-        Ok(Ok(made)) => made,
-        Ok(Err(why)) => return Err(fault("the tree over a team", &why)),
-        Err(why) => return Err(fault("the tree over a team", &why)),
-    };
+    let (asked, tree) = with_its_tree(asked).await?;
     let head = asked.head(tree.root()).ok_or(Refused::NotReadable)?;
     let Read::Known(head) = allowed.free().team_head(head).await else {
         // this server is no voter, for example, and another one has the key
@@ -116,6 +110,61 @@ async fn shown<S: Store, R: Kind>(
     match proof.await? {
         Ok(proof) => Reply::checked(MemberGetAnswer { head }, "who somebody is", &proof),
         Err(why) => Err(fault("the proof about somebody", &why)),
+    }
+}
+
+/// Whether everybody can check who a member of another company is, before he is let into a space.
+///
+/// Example: twelve administrators of Dora's company have let in one another, and the last one Dora. Whoever checks that she belongs to the company goes
+/// back over all of them, and one answer does not hold so many entries. She would be in the space, and no device could say who has written her files.
+///
+/// This takes no right away and gives none. The group decides about the entry, and it does not ask this: the way back can have thousands of entries, and
+/// everybody else would wait for them. A server that does not know this company or this person yet leaves the answer to the group as well.
+///
+/// # Errors
+///
+/// [`Refused::NotYet`]: his proof is longer than an answer.
+///
+/// Caller: `grant_set` for a guest.
+pub(super) async fn can_be_shown<S: Store, R: Kind>(
+    allowed: &Allowed<S, R>,
+    account: AccountId,
+    member: MemberId,
+) -> Result<(), Refused> {
+    let now = allowed.free().now();
+    let asked = allowed
+        .look_with(
+            move |rows, checks| match team_to_sign(rows, checks.teams, &account, now) {
+                Ok(team) => Ok(Some(team)),
+                Err(NoTeam::NotBegun) => Ok(None),
+                Err(NoTeam::Unreadable(why)) => Err(why),
+            },
+        )
+        .await?;
+    let Some(asked) = asked else { return Ok(()) };
+    let (asked, tree) = with_its_tree(asked).await?;
+    let proof = allowed.look(move |rows| {
+        let mut read = |place| entry(rows, &account, place);
+        let who = WhoIs::Member { member };
+        match show(&asked.team, &tree, &who, asked.at, &mut read) {
+            Err(NotShown::Entry(why)) => Err(why),
+            said => Ok(said.map(drop)),
+        }
+    });
+    match proof.await? {
+        Ok(()) => Ok(()),
+        Err(NotShown::TooLong) => Err(Refused::NotYet),
+        Err(why) => Err(fault("the proof about a guest", &why)),
+    }
+}
+
+/// The tree over a team of ten thousand people takes some milliseconds, and the others on this thread do not wait for it.
+async fn with_its_tree(asked: TeamToSign) -> Result<(TeamToSign, TeamRows), Refused> {
+    let tree = tokio::task::spawn_blocking(move || asked.team.rows().map(|tree| (asked, tree)));
+    match tree.await {
+        Ok(Ok(made)) => Ok(made),
+        Ok(Err(why)) => Err(fault("the tree over a team", &why)),
+        Err(why) => Err(fault("the tree over a team", &why)),
     }
 }
 

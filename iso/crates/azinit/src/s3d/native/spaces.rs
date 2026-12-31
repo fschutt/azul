@@ -28,6 +28,7 @@ use azlin_registry::dispatch::spaces::fetch::{list_part, space_head_of, ListPart
 use azlin_registry::dispatch::spaces::give::{given, Given, NotGiven};
 use azlin_registry::dispatch::spaces::keys::KeyRefused;
 use azlin_registry::dispatch::spaces::sealed::{Sealer, Unsound};
+use azlin_registry::dispatch::spaces::sent::lets_a_guest_in;
 use azlin_registry::dispatch::spaces::{
     Added, Message, NewKeys, Refused as NotTaken, Sent, SpacesCmd, SpacesReply,
 };
@@ -48,6 +49,7 @@ use super::allowed::orders::{Entry, Order};
 use super::allowed::{may, About, Allowed, Asked, Kind};
 use super::answer::Refused;
 use super::between::Body;
+use super::guests::can_be_shown;
 use super::proofs::certificate_of;
 use super::reply::{document, ours, Reply};
 use super::store::Store;
@@ -122,7 +124,11 @@ pub(super) async fn change<S: Store>(
         space,
         change: document(body).await?,
     };
-    let signer = sent.entry().map_err(refused)?.text.signer;
+    let entry = sent.entry().map_err(refused)?;
+    let signer = entry.text.signer;
+    if let Some(guest) = lets_a_guest_in(&entry) {
+        can_be_shown(&allowed, guest.account, guest.member).await?;
+    }
     let sent = if sent.change.keys.as_slice().is_empty() {
         sent
     } else {

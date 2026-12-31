@@ -4,11 +4,13 @@
 //! (`azlin_registry::dispatch::spaces`). Here is which order this server makes of a message, and what a device hears.
 
 use azlin_creds::AppPerms;
+use azlin_guest_proof::testkit::{member, Company};
 use azlin_regbase::{DayStart, LeaderTime};
 use azlin_registry::check::Places;
 use azlin_registry::dispatch::spaces::refused::ListSays;
 use azlin_seams::{ChainSeq, Epoch, Hash48, KeyId, MemberId, RestoreEpoch, SpaceId};
-use azlin_spaces::{EntryText, Grantee, HistoryMode, SpaceOp};
+use azlin_spaces::{EntryText, GrantRole, GrantTo, Grantee, HistoryMode, Payer, SpaceOp};
+use azlin_teamlog::Role;
 use azlin_wire::body::Body as _;
 use azlin_wire::ids::{Again, LogName};
 use azlin_wire::question::{Ask, Question};
@@ -20,6 +22,7 @@ use azlin_wire::values::{EntryCount, Envelope, Setting, Signatures, SpaceEntryBy
 use azlin_wire::verbs::{SpaceChange, SpaceEntry, WrapKind};
 
 use super::super::allowed::{May, Yes};
+use super::super::guests::tests::log_of;
 use super::super::test_bed::*;
 use super::*;
 
@@ -147,6 +150,45 @@ async fn an_entry_reaches_the_group_as_it_was_sent() {
         })));
     }
     assert_eq!(orders(&bed), sent);
+}
+
+/// Twelve administrators of another company have let in one another, and the last one Dora. No device could check who she is, so the order goes nowhere.
+/// Carol was let in by the founder, and the group decides about her.
+#[tokio::test]
+async fn a_guest_whom_nobody_can_check_is_not_let_in() {
+    const CAROL: u8 = 2;
+    const DORA: u8 = 15;
+    let mut theirs = Company::new(2);
+    for n in 2..15 {
+        theirs.lets_in(n - 1, n, Role::Member, &[]);
+        theirs.gets_role(n, Role::Admin);
+    }
+    theirs.lets_in(14, DORA, Role::Member, &[]);
+    let bed = Bed::new();
+    bed.desk.has(row(&theirs.account()));
+    bed.desk.around().registry.seed(&log_of(&theirs));
+    let laptop = bed.laptop().await;
+    let lets_in = |n| SpaceOp::Grant {
+        to: GrantTo::Guest {
+            account: theirs.account(),
+            member: member(n),
+            first_entry: theirs.first_entry(),
+            log: theirs.place(),
+        },
+        role: GrantRole::Viewer,
+        cap_bytes: None,
+        payer: Payer::Owner,
+    };
+    let dora = bytes(&entry(HERS, lets_in(DORA)));
+    let got = bed.ask(&laptop, GrantSet { space: HERS }, &dora).await;
+    let not_yet = WhyForbidden::NotYet;
+    assert_eq!(got.refused(), Refusal::from(Forbidden { why: not_yet }));
+    assert_eq!(orders(&bed), []);
+
+    leader_says(&bed, SpacesReply::Added(added()));
+    let carol = bytes(&entry(HERS, lets_in(CAROL)));
+    let got = bed.ask(&laptop, GrantSet { space: HERS }, &carol).await;
+    assert_eq!(got.done::<EntryAdded>().seq, added().seq);
 }
 
 /// No disk takes a new piece of a file: two signed maps have one number, for example, and the operator has not said which one counts. Bob is taken out of
