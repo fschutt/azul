@@ -106,6 +106,9 @@ pub(crate) const fn signs_beside(first: &Signer) -> Option<CosignedBy> {
 
 /// Whether an order that was signed at `signed` was too old when the entry that carries it came. The servers take it for a day,
 /// and a clock can be ten minutes fast.
+///
+/// The servers also refuse an order from more than ten minutes in the future, by their own clock. Here `came` can be the time
+/// of the device that put the order in, and the clock of that one can be an hour slow. So nobody is refused for that here.
 pub(crate) fn was_too_old(signed: Stamp, came: Stamp) -> bool {
     let end = signed.checked_add(A_DAY);
     let end = end.and_then(|end| end.checked_add(MAX_AHEAD));
