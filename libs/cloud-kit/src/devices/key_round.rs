@@ -40,6 +40,15 @@ pub struct KeyRound {
     pub spaces: BTreeMap<SpaceId, Result<SpaceKeyNow, Fault>>,
 }
 
+/// Why a program makes a round now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhyNow {
+    /// The [`KeyClock`] says so.
+    Clock,
+    /// This program has just taken somebody out, so keys are due.
+    TookOut,
+}
+
 /// What a person has to hear about the keys. The most important thing, when there are several.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeysLeft<'a> {
@@ -65,24 +74,16 @@ impl KeyRound {
     /// window open for the one with the fault.
     #[must_use]
     pub fn left(&self, space: SpaceId) -> KeysLeft<'_> {
-        let of_spaces = self.spaces.values().filter_map(|now| now.as_ref().err());
-        let faults: Vec<&Fault> = self
-            .account
-            .as_ref()
-            .err()
-            .into_iter()
-            .chain(of_spaces)
-            .collect();
-        if let Some(alarm) = faults.iter().copied().find(|why| why.is_alarm()) {
+        if let Some(alarm) = self.faults().find(|why| why.is_alarm()) {
             return KeysLeft::Alarm(alarm);
         }
         if self.account == Ok(KeysNow::NobodyHasHerKey) {
             return KeysLeft::HerKey;
         }
-        if let Some(why) = faults.iter().copied().find(|why| !passes(why)) {
+        if let Some(why) = self.faults().find(|why| !passes(why)) {
             return KeysLeft::Failed(why);
         }
-        if let Some(why) = faults.first().copied() {
+        if let Some(why) = self.faults().next() {
             return KeysLeft::NoAnswer(why);
         }
         let no_time = |now: &Result<SpaceKeyNow, Fault>| *now == Ok(SpaceKeyNow::NoSignedTime);
@@ -96,6 +97,28 @@ impl KeyRound {
                 | Err(_),
             )
             | None => KeysLeft::Nothing,
+        }
+    }
+
+    fn faults(&self) -> impl Iterator<Item = &Fault> {
+        let of_spaces = self.spaces.values().filter_map(|now| now.as_ref().err());
+        self.account.as_ref().err().into_iter().chain(of_spaces)
+    }
+
+    /// What holds after this round: itself, or `before` when the storage gave no answer. Example: her laptop was offline for an hour. Nobody has
+    /// taken anybody out, so there is nothing to say. When she has pressed "Remove" at the beginning of that hour, this program knows that keys are
+    /// due, says it, and goes on saying it.
+    pub fn since(self, before: Option<KeyRound>, why: WhyNow) -> KeyRound {
+        let heard_nothing = self.account != Ok(KeysNow::NobodyHasHerKey)
+            && self.faults().next().is_some()
+            && self.faults().all(passes);
+        match (why, before) {
+            (WhyNow::Clock, Some(before)) if heard_nothing => before,
+            (WhyNow::Clock, None) if heard_nothing => KeyRound {
+                account: Ok(KeysNow::Good),
+                spaces: BTreeMap::new(),
+            },
+            (WhyNow::Clock | WhyNow::TookOut, Some(_) | None) => self,
         }
     }
 
@@ -243,7 +266,7 @@ const AGAIN: Duration = Duration::from_secs(5 * 60);
 ///         sleep(clock.wait(Instant::now()));
 ///         let round = device.key_round("Laptop");
 ///         clock.went(&round, Instant::now());
-///         // Here the program shows what `round.left(space)` says.
+///         // Here the program keeps `round.since(before, WhyNow::Clock)`, and shows what `left(space)` says of it.
 ///     }
 /// }
 /// ```
