@@ -299,7 +299,8 @@ impl PayPage {
     fn context<'a>(&'a self, offer: &'a Offer) -> PillContext<'a> {
         PillContext {
             country: self.country.unwrap_or_default(),
-            currency: offer.currency.as_deref().unwrap_or_default(),
+            // A site that names none has no way to pay that this page could show.
+            currency: offer.currency.as_deref().map_or("", str::trim),
             months: self.months().map_or(1, Months::get),
             recurring: false,
             surfaces: SHOWS,
