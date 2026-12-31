@@ -306,4 +306,4 @@ pub(super) async fn read_records(
 
 #[cfg(test)]
 #[path = "after_restore_test.rs"]
-mod tests;
+pub(super) mod tests;

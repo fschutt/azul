@@ -57,8 +57,9 @@ pub(super) struct Others {
     accounts: BTreeMap<AccountId, Known>,
     /// The newest heads that were shown. One such memory follows one metadata group, and a device knows the key of one.
     pin: HeadPin,
-    /// The announced restores that this device has read. As long as the servers show no row for the team log of another account,
-    /// they do not say how much of it is left. Whoever was let in before the restore is not known then.
+    /// The announced restores that this device has read. In a space the servers show them with a row for each team log that the
+    /// member list names: how much of it is left. Without the row of an account none of its people is known who was let in before
+    /// the restore.
     restores: Arc<Restores>,
 }
 

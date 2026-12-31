@@ -35,6 +35,8 @@
 //! | `links.rs` | the links of a space, for whoever makes them |
 //! | `links_memory.rs` | the same with a storage in memory, for tests |
 //! | `link_visit.rs` | opening a link that somebody has sent |
+//! | `ask_files.rs` | asking somebody for files: the request, and the link that shows it |
+//! | `incoming.rs` | what came in there: keep it or delete it |
 //! | `send_back.rs` | sending a file to whoever made a link |
 //! | `space_change.rs` | another entry in the list of a space |
 //! | `account_order.rs` | an order that can need a passkey or a second person, and what a signed order says |
@@ -53,10 +55,12 @@
 mod account_order;
 mod after_restore;
 mod anew;
+mod ask_files;
 mod change;
 mod coming;
 mod fault;
 mod folder;
+mod incoming;
 mod is_out;
 mod join;
 mod keep;
@@ -107,10 +111,12 @@ pub use azlin_seams::AccountKind;
 pub use azlin_session::{AccountNotice, Closed, Ended, Refused, Said};
 pub use azlin_teamlog::{EscrowReason, OpName, PolicyScope, Role, Which, Wipe};
 pub use azlin_wire::ids::Voucher;
+pub use ask_files::{Asked, AskedFor, ItsLink, Most, NotAsked};
 pub use change::{FilesThere, Listed, NewKey, TakenOut};
 pub use coming::{CameIn, PersonComing};
 pub use fault::{Fault, NotByInvitation, NotByPaper};
 pub use folder::{client_folder, connect, here, Account, AccountFolder, Here, Starts};
+pub use incoming::{Cleared, Incoming, Kept, NotKept, SentAs, SentFile, Unopened};
 pub use is_out::{leaves_if_out, IfOut};
 pub use join::{Joining, Shown};
 pub use keep::{KeysNow, SpaceKeyNow};

@@ -1395,9 +1395,9 @@ impl AfterFriday {
 /// something, or when what was given on Friday still counts.
 #[tokio::test(flavor = "multi_thread")]
 async fn after_a_restore_every_device_reads_its_lists_again() {
-    let storage = Storage::start(1);
     let folder = Room::new("client");
     let (mut after, friday) = AfterFriday::new();
+    let storage = Storage::start_for(1, friday.new.account());
     let phone = client(&storage, &folder).await;
     shows_the_log(&storage, &friday, 0..friday.team.len(), at(300));
     let mut team = reads_the_log(&phone, &friday).await.unwrap();
@@ -1462,8 +1462,8 @@ async fn a_restore_that_the_operator_has_not_signed_takes_nothing_back() {
 /// which has read the list on Friday, or a phone that has never read it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_list_that_ends_before_the_cut_is_an_alarm_for_a_new_phone_too() {
-    let storage = Storage::start(1);
     let mut in_the_copy = Anna::new();
+    let storage = Storage::start_for(1, in_the_copy.new.account());
     in_the_copy.orders(group(LEADS), at(70));
     in_the_copy.laptop_makes_the_space(at(100));
     in_the_copy.laptop_grants(LEADS, at(120));

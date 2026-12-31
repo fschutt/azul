@@ -289,8 +289,8 @@ async fn team_by_records(
     Err(NotRead::List { list, why })
 }
 
-/// See [`team_by_records`]. The record that a server shows in a space has the rows of the space, and for a member of its
-/// account also the row of the team log.
+/// See [`team_by_records`]. The record that a server shows in a space has the rows of the space, and one for each team log that
+/// the member list names.
 async fn space_by_records(
     client: &Client,
     members: &MemberList,

@@ -99,8 +99,7 @@ impl MemberList {
         })
     }
 
-    /// See [`TeamLog::restores`]. These have the rows of the space with them, and for a member of its account also the row of
-    /// the team log.
+    /// See [`TeamLog::restores`]. These have the rows of the space with them, and one for each team log that the list names.
     #[must_use]
     pub const fn restores(&self) -> &Arc<Restores> {
         self.history.restores()
