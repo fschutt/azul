@@ -2,6 +2,7 @@
 //! Carol's phone has the one of her own company. Every entry is a real one, signed with real keys, and the servers show the
 //! rest with real proofs.
 
+use azlin_chain::{ChainId, RestoreRow};
 use azlin_guest_proof::testkit::{device, member, Company, Servers};
 use azlin_guest_proof::KeyNow;
 use azlin_known::Read;
@@ -21,7 +22,10 @@ use azlin_wire::{
 };
 
 use super::*;
-use crate::signed_in::{MemberList, TeamLog, Who};
+use crate::signed_in::{
+    after_restore::tests::{read, rows_of, signed},
+    MemberList, TeamLog, Who,
+};
 
 const HOUR: u64 = 3600;
 const PLANS: SpaceId = SpaceId::from_bytes([0x51; 16]);
@@ -41,6 +45,9 @@ struct World {
     theirs: Company,
     rows: Vec<SpaceRow>,
     last: Option<Hash48>,
+    /// The restore that every signed head names, and its record.
+    restore: RestoreEpoch,
+    records: Arc<Restores>,
 }
 
 impl World {
@@ -60,6 +67,8 @@ impl World {
             theirs,
             rows: Vec::new(),
             last: None,
+            restore: RestoreEpoch::ZERO,
+            records: Arc::default(),
         };
         world.waits(0);
         world.anna_orders(SpaceOp::Create {
@@ -138,6 +147,36 @@ impl World {
         (row, entry.expect("a short entry").hash)
     }
 
+    /// The storage burns down and comes back from a copy that has everything so far. The record has a row for the member list,
+    /// and one for each team log that the list names.
+    fn is_set_back(&mut self) {
+        let logs = [&self.ours, &self.theirs].map(|company| {
+            let place = company.place();
+            (ChainId::team_log(company.account()), place.seq, place.hash)
+        });
+        let hash = self.last.expect("a first entry");
+        let list = (ChainId::space(PLANS), self.place().space_chain, hash);
+        let ends = logs.into_iter().chain([list]);
+        let rows = ends.map(|(chain, seq, hash)| RestoreRow::Chain {
+            head: azlin_chain::Head { chain, seq, hash },
+            before: self.restore,
+        });
+        let record = signed(1, &rows_of(rows));
+        self.restore = record.epoch();
+        self.records = read([record]);
+    }
+
+    /// This head as the servers sign it now.
+    fn signs(&self, head: &TeamHead) -> Signed<TeamHead> {
+        self.servers.sign(TeamHead {
+            place: Place {
+                restores: self.restore,
+                ..head.place
+            },
+            ..*head
+        })
+    }
+
     fn carol(&self) -> Grantee {
         Grantee::External {
             account: self.theirs.account(),
@@ -176,15 +215,16 @@ fn gives(to: GrantTo, role: GrantRole) -> SpaceOp {
     }
 }
 
-/// What a device has that reads the log of this company now.
-fn log_of(company: &Company) -> TeamLog {
+/// What a device has that reads the log of this company now, by these records.
+fn log_of(company: &Company, records: &Arc<Restores>) -> TeamLog {
     let rows = company.log().map(|(sent, entry)| TeamRow {
         seq: entry.seq,
         time: entry.at,
         entry: sent.clone(),
     });
     let rows: Vec<TeamRow> = rows.collect();
-    let mut log = TeamLog::new(company.account(), TrustedKeys::none());
+    let log = TeamLog::new(company.account(), TrustedKeys::none());
+    let mut log = log.by(Arc::clone(records)).expect("every record");
     log.take(&rows, company.now()).expect("a right log");
     log
 }
@@ -198,7 +238,7 @@ struct Reader {
 
 impl Reader {
     fn anna(world: &World) -> Reader {
-        let team = log_of(&world.ours);
+        let team = log_of(&world.ours, &world.records);
         Reader {
             list: MemberList::new(PLANS, &team),
             team,
@@ -211,14 +251,20 @@ impl Reader {
         let (account, first_entry) = (world.ours.account(), world.ours.first_entry());
         Reader {
             list: MemberList::of_another(PLANS, account, first_entry),
-            team: log_of(&world.theirs),
+            team: log_of(&world.theirs, &world.records),
             asked: Vec::new(),
         }
     }
 
+    /// The servers have named the restore. What was read before does not count any more.
+    fn begins_anew(&mut self, world: &World) {
+        let records = Arc::clone(&world.records);
+        self.list = self.list.by(records).expect("every record");
+    }
+
     /// Reads the own log and the list on to their ends.
     fn reads(&mut self, world: &World) -> Result<(), BadList> {
-        self.team = log_of(world.company(self.team.account()));
+        self.team = log_of(world.company(self.team.account()), &world.records);
         for _ in 0..8 {
             let next = self.list.next().expect("a short list").get() as usize;
             match self.list.take(&world.rows[next..], &self.team, world.now()) {
@@ -239,6 +285,7 @@ impl Reader {
                 .expect("somebody to ask about");
             let company = world.company(question.account());
             let (head, proof) = company.answers(&world.servers, &who);
+            let head = world.signs(head.told());
             let now = (
                 world.servers.time(world.now()),
                 Running::since_the_start(Span::ZERO),
@@ -264,7 +311,8 @@ impl Reader {
     }
 
     fn who(&self, world: &World) -> Who {
-        Who::new(&self.team, &self.list, Arc::default(), world.now()).expect("a right list")
+        let records = Arc::clone(self.list.restores());
+        Who::new(&self.team, &self.list, records, world.now()).expect("a right list")
     }
 
     /// Asks everything that is needed before somebody can say whether this author may write.
@@ -592,22 +640,16 @@ fn a_guest_asks_what_became_of_an_order_that_waited() {
 /// again, and when a head from before the restore still counts.
 #[test]
 fn after_a_restore_the_other_companies_are_shown_anew() {
-    let world = World::new();
+    let mut world = World::new();
     let mut anna = Reader::anna(&world);
     anna.reads(&world).expect("a right list");
-    let restore = RestoreEpoch::new(1);
     let theirs = world.theirs.account();
     let who = WhoIs::Device {
         device: device(CAROL),
     };
     let (before, proof) = world.theirs.answers(&world.servers, &who);
-    let after = world.servers.sign(TeamHead {
-        place: Place {
-            restores: restore,
-            ..before.told().place
-        },
-        ..*before.told()
-    });
+    world.is_set_back();
+    let after = world.signs(before.told());
     let shows = |others: &mut Others, head: &Signed<TeamHead>| {
         let running = Running::since_the_start(Span::ZERO);
         let now = (world.servers.time(world.now()), running);
@@ -619,9 +661,38 @@ fn after_a_restore_the_other_companies_are_shown_anew() {
     let not_read = shows(others, &after).expect_err("a restore that nobody has read about");
     assert_eq!(not_read.who_is_wrong(), WhoIsWrong::AskAgain);
 
-    let mut others = others.by(Arc::default(), restore);
+    let mut others = others.by(Arc::clone(&world.records), world.restore);
     assert_eq!(others.signed(theirs), None);
     shows(&mut others, &before).expect_err("a head from before the restore");
     shows(&mut others, &after).expect("a right answer");
     assert_eq!(others.signed(theirs), Some(world.now()));
+}
+
+/// The storage was set back to a copy, and Anna and Carol go on with the folder. RED when the files of the other one are from
+/// "somebody unknown" from then on, or when Carol cannot read any more who is in the folder.
+#[test]
+fn after_a_restore_a_guest_and_her_host_know_each_other() {
+    let mut world = World::new();
+    let (mut anna, mut carol) = (Reader::anna(&world), Reader::carol(&world));
+    anna.reads(&world).expect("a right list");
+    carol.reads(&world).expect("a right list");
+
+    world.is_set_back();
+    world.waits(HOUR);
+    let at = world.place();
+    let bobs_laptop = Author {
+        home: Home::Here,
+        member: member(BOB),
+        device: device(BOB),
+        signer: world.ours.signer(&device(BOB)).id(),
+    };
+    for (mut reader, author) in [(anna, world.carols_phone()), (carol, bobs_laptop)] {
+        reader.begins_anew(&world);
+        reader.reads(&world).expect("a right list");
+        reader.ends_waits(&world);
+        let mut who = reader.who(&world);
+        reader.asks_about(&world, &mut who, &author, &at);
+        let writer = who.writer(&author, &at);
+        assert!(matches!(writer, Read::Known(Writer::May(_))), "{writer:?}");
+    }
 }
