@@ -89,8 +89,9 @@ fn send(
     (done.map(|applied| applied.reply), counted.calls.get())
 }
 
-const NEEDS: [AccountNeeds; 4] = [
+const NEEDS: [AccountNeeds; 5] = [
     AccountNeeds::Writes,
+    AccountNeeds::Commits,
     AccountNeeds::Deletes,
     AccountNeeds::Open,
     AccountNeeds::LooksItself,
@@ -100,13 +101,13 @@ const NEEDS: [AccountNeeds; 4] = [
 fn an_account_takes_what_its_state_allows() {
     let mut fx = Fixture::personal();
     let expected = [
-        (AccountState::Writable, [true, true, true, true]),
+        (AccountState::Writable, [true, true, true, true, true]),
         // a row that is read-only and names no reason: the stricter table counts
-        (AccountState::ReadOnly, [false, false, true, true]),
-        (AccountState::Locked, [false, false, false, true]),
+        (AccountState::ReadOnly, [false, false, false, true, true]),
+        (AccountState::Locked, [false, false, false, false, true]),
         // While an account is being closed no file of it changes. A lost phone still goes out.
-        (AccountState::Deleting, [false, false, true, true]),
-        (AccountState::Archived, [false, false, false, true]),
+        (AccountState::Deleting, [false, false, false, true, true]),
+        (AccountState::Archived, [false, false, false, false, true]),
     ];
     assert_eq!(expected.map(|(state, _)| state), STATES);
     for (state, taken) in expected {
@@ -138,6 +139,40 @@ fn an_unpaid_account_deletes_and_takes_nothing_new() {
     assert_eq!(answer, Ok(Answer::Stopped(unpaid)));
     let (answer, _) = send(&fx.reg, &fx, fx.account, AccountNeeds::Deletes);
     assert_eq!(answer, Ok(Answer::GroupKey(KeyOutcome::Done)));
+}
+
+/// Emil has not paid, and deletes a film from his encrypted drive to make room. His laptop writes an entry and a new head for that, and
+/// no file. RED when an unpaid account takes neither of them: he can never make room. An account that moves, that waits for its owner
+/// after a paper code was used, or that is banned takes no change at all.
+#[test]
+fn whoever_has_not_paid_still_deletes_on_an_encrypted_drive() {
+    for (why, commits) in [
+        (ReadOnlyWhy::Unpaid, true),
+        (ReadOnlyWhy::Operator, true),
+        (ReadOnlyWhy::Moving, false),
+        (ReadOnlyWhy::LockdownPending, false),
+    ] {
+        let mut fx = Fixture::personal();
+        assert!(fx.set_account(fx.account, |row| {
+            row.state = AccountState::ReadOnly;
+            row.holds = Holds::empty().with(why).expect("a reason that can be held");
+        }));
+        let done = Ok(Answer::GroupKey(KeyOutcome::Done));
+        let (answer, _) = send(&fx.reg, &fx, fx.account, AccountNeeds::Commits);
+        assert_eq!(answer == done, commits, "{why:?}: {answer:?}");
+        let (answer, _) = send(&fx.reg, &fx, fx.account, AccountNeeds::Writes);
+        let refused = Stopped::Account(AccountSays::ReadOnly(why));
+        assert_eq!(answer, Ok(Answer::Stopped(refused)), "a file");
+    }
+
+    let mut fx = Fixture::personal();
+    let next_day = DayStart::of(entry(&fx, 10).ctx.now).next();
+    assert!(fx.set_account(fx.account, |row| row.ban_until = next_day));
+    let banned = Ok(Answer::Stopped(Stopped::Account(AccountSays::Banned)));
+    for needs in [AccountNeeds::Writes, AccountNeeds::Commits] {
+        let (answer, _) = send(&fx.reg, &fx, fx.account, needs);
+        assert_eq!(answer, banned, "{needs:?}");
+    }
 }
 
 #[test]
