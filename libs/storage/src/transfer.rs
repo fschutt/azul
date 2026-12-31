@@ -132,6 +132,7 @@ struct Relay<'a> {
 
 impl Ctl for Relay<'_> {
     fn bytes(&self, done: u64) {
+        // drop: whoever shows the progress has gone, and the transfer goes on
         let _ = self
             .sender
             .lock()

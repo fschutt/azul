@@ -270,8 +270,8 @@ impl<D: Drive> EncryptedDrive<D> {
     /// sync's). `expect`: what the index must hold of `key` when the object is named - checked in
     /// the index change that names it, after the hours the upload may have taken
     /// (X-DELTA-AZDRIVE-FILES-3); [`Expect::Any`] for a write that replaces whatever is there.
-    /// `None` when this drive does not upload that way: its bucket resumes no uploads, or the
-    /// file is small enough to be packed - the caller streams it then.
+    /// `None` when this drive does not upload that way: its bucket resumes no uploads, the file
+    /// goes up in chunks, or it is small enough to be packed - the caller streams it then.
     pub(crate) fn put_file_resumable(
         &self,
         key: &str,
@@ -282,6 +282,10 @@ impl<D: Drive> EncryptedDrive<D> {
     ) -> Result<Option<Spooled>, DriveError> {
         check_key(key)?;
         self.refuse_changes()?;
+        // Chunks that went up stay up, so a cut upload goes on by itself (`crate::content`).
+        if self.writes_chunks().is_some() {
+            return Ok(None);
+        }
         let Some(folder) = self.inner.resume_folder() else {
             return Ok(None);
         };

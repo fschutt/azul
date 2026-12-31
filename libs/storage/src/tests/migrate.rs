@@ -310,6 +310,12 @@ fn only_a_drives_own_files_are_plaintext() {
     assert!(!is_plaintext_key(".azlin/meta/manifest"));
     let id = ObjectId::generate().unwrap();
     assert!(!is_plaintext_key(&id.bucket_key()));
+    // A pack of a drive whose files lie in chunks, and three files of the user that only look a little like one.
+    let (space, pack) = ("5".repeat(32), "ab".repeat(16));
+    assert!(!is_plaintext_key(&format!("s/{space}/p/ab/{pack}")));
+    assert!(is_plaintext_key(&format!("s/{space}/p/cd/{pack}")));
+    assert!(is_plaintext_key(&format!("s/{space}/ab/{pack}")));
+    assert!(is_plaintext_key("s/notes.txt"));
     assert!(MigrationState::from_json("{\"format\": \"other\", \"moved\": 0, \"bytes\": 0}").is_err());
 }
 

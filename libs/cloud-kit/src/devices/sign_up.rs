@@ -1,24 +1,31 @@
 //! A new account: its first entry, the paper with the code, and the first space.
 
-use std::{sync::Arc, time::SystemTime};
+use std::{cmp::Ordering, sync::Arc, time::SystemTime};
 
 use azlin_client::{
-    enroll::{paper_text, NewAccount, OwnDevice},
+    enroll::{paper_text, NewAccount, NoEntry, OwnDevice},
     first::{AccountAddress, StorageAddress},
     new_keys::names::EntryNames,
     signed_in::{NewSpace, TeamLog},
-    Client, ClientVersion,
+    Client, ClientVersion, NoLink, NotDone, Refusal,
 };
 use azlin_keys::strong::recovery::WayForm;
 use azlin_seams::{AccountKind, OsEntropy, SpaceId, Stamp};
 use azlin_session::Ended;
 use azlin_spaces::SpaceKind;
 use azlin_teamlog::EnrolledBy;
-use azlin_wire::{ids::Voucher, values::Setting};
+use azlin_wire::{
+    claimed::Claimed,
+    ids::Voucher,
+    refuse::{Forbidden, WhyForbidden, WhyNoAccount},
+    values::Setting,
+    verbs::EntryAdded,
+};
 use azul_storage::runtime::block_on;
 use zeroize::Zeroizing;
 
 use super::{
+    after_restore,
     fault::Fault,
     folder::AccountFolder,
     this_device::{HowNew, ThisDevice},
@@ -36,6 +43,8 @@ pub struct SignUp {
     folder: AccountFolder,
     address: AccountAddress,
     new: NewAccount,
+    /// Whose rules the account begins with.
+    kind: AccountKind,
 }
 
 impl std::fmt::Debug for SignUp {
@@ -49,7 +58,8 @@ impl SignUp {
     /// begins. `who` are the names of the person and of this computer ([`EntryNames::Person`]): the people whom she lets in later read them
     /// in the list of the account, and no server does.
     ///
-    /// The names of an earlier try stay as they are, because its first entry can be with the servers already.
+    /// The names of an earlier try stay as they are, because its first entry can be with the servers already. `kind` is the one of this call, also
+    /// when the earlier try had another one: after [`Fault::OtherKind`] the person has chosen anew. The keys and the paper stay the same.
     ///
     /// # Errors
     ///
@@ -61,11 +71,17 @@ impl SignUp {
         who: &EntryNames,
     ) -> Result<SignUp, Fault> {
         let draw = || Ok(NewAccount::draw(kind, who, wall_clock(), &mut OsEntropy)?);
-        let (address, new) = folder.begin(storage, draw)?;
+        let (address, kept) = folder.begin(storage, draw)?;
+        let before = kept.to_secret_bytes().map_err(NoEntry::from)?;
+        let new = kept.with_rules_of(kind);
+        if *new.to_secret_bytes().map_err(NoEntry::from)? != *before {
+            folder.begins_with_rules(&address, &new)?;
+        }
         Ok(SignUp {
             folder: folder.clone(),
             address,
             new,
+            kind,
         })
     }
 
@@ -89,9 +105,12 @@ impl SignUp {
     ///
     /// `voucher` is the secret that came with a payment or an invitation. A storage that is free asks for none.
     ///
+    /// The storage can ask for the rules of another kind: the operator has invited a company, and the person has chosen an account for herself.
+    /// Stricter rules are taken without a question. Before softer ones the person decides.
+    ///
     /// # Errors
     ///
-    /// The storage takes no new account, or it does not answer. The same can be tried again.
+    /// The storage takes no new account, or it does not answer. The same can be tried again. [`Fault::OtherKind`]: see there.
     pub fn send(
         &self,
         client: Arc<Client>,
@@ -99,10 +118,26 @@ impl SignUp {
         voucher: Option<Voucher>,
     ) -> Result<ThisDevice, Fault> {
         let voucher = voucher.map_or(Setting::Unset, Setting::Is);
-        // The clock of this moment, and not the one of the beginning: the person may have set a wrong one right since.
-        let new = &self.new;
-        let change = new.first_change_at(wall_clock(), WayForm::One, &mut OsEntropy)?;
-        let sent = block_on(client.add_to_team(self.new.ask(voucher), &change))?;
+        let mut sent = sends(&client, &self.new, voucher)?;
+        if let Some(wants) = sent.as_ref().err().and_then(other_kind) {
+            // The kinds stand in the order of their rules, the softest first.
+            match wants.cmp(&self.kind) {
+                Ordering::Greater => {
+                    let same = self.new.to_secret_bytes().map_err(NoEntry::from)?;
+                    let stricter = NewAccount::from_secret_bytes(&same)?.with_rules_of(wants);
+                    // Written down before it is sent, as the first one was.
+                    self.folder.begins_with_rules(&self.address, &stricter)?;
+                    sent = sends(&client, &stricter, voucher)?;
+                }
+                // One server that lies could make the account of a company one in which nobody writes down who did what.
+                Ordering::Less => {
+                    let chosen = self.kind;
+                    return Err(Fault::OtherKind { chosen, wants });
+                }
+                // These are the rules that it has refused. The sign-in below says whether there is an account.
+                Ordering::Equal => {}
+            }
+        }
         let own = OwnDevice::from_secret_bytes(&self.new.first_device().to_secret_bytes())?;
         let device = ThisDevice::of(&self.folder, self.address, client, version, own)?;
         match (device.renew(), sent) {
@@ -118,6 +153,35 @@ impl SignUp {
             .is_in(self.address, (device.own(), member), Vec::new())?;
         device.first_space()?;
         Ok(device)
+    }
+}
+
+/// Sends the first entry with the rules of `new`. It names the newest restore of the storage, or the servers refuse it for good.
+fn sends(
+    client: &Client,
+    new: &NewAccount,
+    voucher: Setting<Voucher>,
+) -> Result<Result<Claimed<EntryAdded>, NotDone>, Fault> {
+    let restores = after_restore::newest(client)?;
+    // The clock of this moment, and not the one of the beginning: the person may have set a wrong one right since.
+    let now = wall_clock();
+    let change = new.first_change_at(now, restores, WayForm::One, &mut OsEntropy)?;
+    Ok(block_on(client.add_to_team(new.ask(voucher), &change))?)
+}
+
+/// The kind whose rules the storage asks for. `None`: it refuses for another reason.
+fn other_kind(why: &NotDone) -> Option<AccountKind> {
+    let (NotDone::Refused(refused) | NotDone::NoNode(NoLink::Refused(refused))) = why else {
+        return None;
+    };
+    match refused.to_show() {
+        Refusal::Forbidden(Forbidden {
+            why:
+                WhyForbidden::NewAccount {
+                    why: WhyNoAccount::SofterRules { kind },
+                },
+        }) => Some(*kind),
+        _another_reason => None,
     }
 }
 
@@ -157,7 +221,7 @@ impl ThisDevice {
             record.making.get_or_insert(drawn);
         })?;
         let space = record.making.ok_or(Fault::NoAccount)?;
-        let sent = self.make_space(space, &team);
+        let sent = self.make_space(space, SpaceKind::Root, &team);
         match (self.space(space, HowNew::Now), sent) {
             (Ok(seen), _) if seen.list.state().is_created() => {}
             (_, Err(why)) | (Err(why), Ok(())) => return Err(why),
@@ -179,16 +243,14 @@ impl ThisDevice {
             .is_some_and(|device| device.enrolled_by == EnrolledBy::Genesis))
     }
 
-    fn make_space(&self, space: SpaceId, team: &TeamLog) -> Result<(), Fault> {
+    pub(super) fn make_space(
+        &self,
+        space: SpaceId,
+        kind: SpaceKind,
+        team: &TeamLog,
+    ) -> Result<(), Fault> {
         let now = self.now()?;
-        let new = NewSpace::make(
-            space,
-            SpaceKind::Root,
-            team,
-            self.own(),
-            now,
-            &mut OsEntropy,
-        )?;
+        let new = NewSpace::make(space, kind, team, self.own(), now, &mut OsEntropy)?;
         block_on(self.client().change_space(new.ask(), new.change()))??;
         Ok(())
     }
@@ -199,3 +261,7 @@ pub(super) fn wall_clock() -> Stamp {
     let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     Stamp::from_secs(since.map_or(0, |since| since.as_secs()))
 }
+
+#[cfg(test)]
+#[path = "sign_up_test.rs"]
+mod tests;

@@ -21,6 +21,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt,
+    sync::Arc,
 };
 
 use azul_crypto::hash::{HashAlg, Hasher};
@@ -29,7 +30,7 @@ use super::{
     bucket::Bucket,
     certainty::Certainty,
     hex,
-    leaving::{self, Seen},
+    leaving::{self, packs::PacksCleaned, Seen},
     objects::{Mode, ObjectId as GitId, Objects, TreeEntry},
     pointer,
     repo::{MetaRepo, MARKED},
@@ -39,7 +40,7 @@ use super::{
     wal::LeaseGuard,
     MetaError,
 };
-use crate::{crypto::ObjectId, BatchDelete, Drive, DriveError};
+use crate::{content::ChunkedFile, crypto::ObjectId, BatchDelete, Drive, DriveError};
 
 /// The proof that the change which was to name a new object did not happen. Made from an error that
 /// says so - a [`DriveError::Conflict`] (the index's own check of the change's expectation) or one whose
@@ -986,6 +987,8 @@ pub enum NotYet {
     /// A state of the drive that an earlier run saw is not in its history any more: the history was
     /// replaced, and the days are counted anew.
     Rewritten,
+    /// Somebody asked to keep every old version until this time (seconds since 1970).
+    Kept { until: u64 },
 }
 
 impl fmt::Display for NotYet {
@@ -1033,6 +1036,9 @@ impl fmt::Display for NotYet {
             }
             NotYet::Rewritten => {
                 f.write_str("the drive's history was replaced: its days are counted anew")
+            }
+            NotYet::Kept { until } => {
+                write!(f, "somebody asked to keep everything until {until}")
             }
         }
     }
@@ -1179,6 +1185,9 @@ pub(crate) struct Analysis {
     pub(crate) live: HashMap<ObjectId, u64>,
     /// The ones the head names alone: what a restore of an old version has already brought back.
     pub(crate) head: HashSet<ObjectId>,
+    /// The versions in chunks ([`crate::content`]) that the head, the window and the state before it name.
+    /// A confirmed purge does not look at them.
+    pub(crate) chunked: Vec<Arc<ChunkedFile>>,
     /// Objects old commits released and nothing live names.
     pub(crate) candidates: BTreeMap<ObjectId, Candidate>,
     /// The old commits whose trees were read this time.
@@ -1330,6 +1339,8 @@ struct Walk<'a> {
     objects: &'a Objects,
     seen_trees: HashSet<(GitId, bool)>,
     seen_blobs: HashSet<GitId>,
+    /// The versions in chunks. They name no object.
+    chunked: Vec<Arc<ChunkedFile>>,
 }
 
 impl<'a> Walk<'a> {
@@ -1338,6 +1349,7 @@ impl<'a> Walk<'a> {
             objects,
             seen_trees: HashSet::new(),
             seen_blobs: HashSet::new(),
+            chunked: Vec::new(),
         }
     }
 
@@ -1495,6 +1507,9 @@ impl<'a> Walk<'a> {
                 .as_ref()
                 .map_or(object.stored_size, |packed| packed.pack.object_len);
             into.entry(object.bucket_object()).or_insert(stored);
+        }
+        if let Some(file) = entry.chunks() {
+            self.chunked.push(Arc::clone(file));
         }
         Ok(())
     }
@@ -1654,6 +1669,7 @@ fn analyse_by(
     }
 
     let mut analysis = Analysis {
+        chunked: std::mem::take(&mut walk.chunked),
         revision: 0,
         now,
         started: crate::time::Stopwatch::start(),
@@ -2026,6 +2042,9 @@ pub struct ReclaimReport {
     /// Since when the drive's days are counted (seconds since 1970): its first round, a restore, or a list
     /// that did not read.
     pub counting_since: Option<u64>,
+    /// What the round did with the packs of files in chunks. `None`: there are none, or the round did not
+    /// get to them.
+    pub packs: Option<PacksCleaned>,
 }
 
 impl ReclaimReport {
@@ -2063,6 +2082,7 @@ impl ReclaimReport {
             leaves: None,
             link_since: None,
             counting_since: None,
+            packs: None,
         }
     }
 
@@ -2165,6 +2185,9 @@ impl ReclaimReport {
         }
         if let Some(why) = &self.stopped {
             line.push_str(&format!(", stopped: {why}"));
+        }
+        if let Some(packs) = &self.packs {
+            line.push_str(&format!("; {}", packs.line()));
         }
         line
     }

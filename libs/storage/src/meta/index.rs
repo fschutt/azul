@@ -30,6 +30,7 @@ use std::{
 
 use super::{
     bucket::{Bucket, DriveBucket},
+    chunks::{self, AppliedBatch, Chunks},
     hex, keys,
     objects::{Commit, Mode, ObjectId},
     pack::PackWriter,
@@ -48,7 +49,12 @@ use super::{
     MetaError,
 };
 use crate::{
-    crypto::{DriveKey, ObjectId as DataId},
+    content::{
+        own::{self, OwnShelf},
+        places::{ChunkPlaces, OnTop, Step},
+        ContentSetup, NewFiles,
+    },
+    crypto::{DriveKey, ObjectId as DataId, DATA_PREFIX},
     encrypted::{
         Content, EncryptedDrive, IndexChange, IndexEntry, IndexPage, IndexProvider, NameIndex, Upkept,
     },
@@ -64,6 +70,8 @@ use crate::{
     },
     Drive, DriveError, ListRequest, DEFAULT_PAGE_SIZE,
 };
+use azlin_content::index::EntryAt;
+use azlin_keys::DeviceId;
 use azul_crypto::hash::sha256_parts;
 
 /// Reads poll the bucket at most this often by default (seconds).
@@ -169,7 +177,7 @@ fn entry_of(
 
 /// Makes what a change of `path` reads and rewrites local: every folder on
 /// the way whole (a change rewrites them), and the entry itself.
-fn ensure_for_change<B: Bucket, S: Sealer>(
+pub(super) fn ensure_for_change<B: Bucket, S: Sealer>(
     local: &mut Local,
     root: &ObjectId,
     path: &str,
@@ -204,6 +212,15 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
     /// is (see the module docs); `Conflict` when an expectation does not hold. The data objects
     /// the batch left unnamed in the head - they stay in the history, which still names them.
     pub fn apply_index(&mut self, changes: &[IndexChange]) -> Result<Vec<DataId>, MetaError> {
+        self.apply_index_with(changes, None).map(|applied| applied.held)
+    }
+
+    /// [`MetaRepo::apply_index`] together with what `top` makes of the index of the chunks, in one entry.
+    pub(super) fn apply_index_with(
+        &mut self,
+        changes: &[IndexChange],
+        mut top: Option<&mut dyn OnTop>,
+    ) -> Result<AppliedBatch, MetaError> {
         for change in changes {
             if reserved(change.path()) {
                 return Err(MetaError::Drive(DriveError::InvalidKey {
@@ -220,8 +237,8 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
             if self.store.before_jump().is_some() {
                 self.pull()?;
             }
-            match self.apply_on_the_head(changes)? {
-                Applied::Done(held) => return Ok(held),
+            match self.apply_on_the_head(changes, &mut top)? {
+                Applied::Done(applied) => return Ok(applied),
                 Applied::Apart => {}
             }
         }
@@ -230,8 +247,12 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
         })
     }
 
-    /// One try of [`MetaRepo::apply_index`].
-    fn apply_on_the_head(&mut self, changes: &[IndexChange]) -> Result<Applied, MetaError> {
+    /// One try of [`MetaRepo::apply_index_with`].
+    fn apply_on_the_head(
+        &mut self,
+        changes: &[IndexChange],
+        top: &mut Option<&mut dyn OnTop>,
+    ) -> Result<Applied, MetaError> {
         let ours = self.head;
         // The drive's head that was seen to go on from this copy after a jump, and whether one was seen that does not.
         let (mut goes_on, mut apart) = (None, false);
@@ -239,6 +260,7 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
         let said = self.message("Drive change");
         let local = &mut self.local;
         let mut outcome: Option<(ObjectId, Vec<ObjectId>, Vec<DataId>)> = None;
+        let mut said_of_chunks = Chunks::Written(String::new());
         let (began, watch) = (crate::time::now_unix(), crate::time::Stopwatch::start());
         let result = self.store.publish_after(|state, packs, came| {
             if crate::time::now_unix().abs_diff(began).max(watch.secs()) > CHANGE_SECS {
@@ -322,6 +344,26 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
                     IndexChange::Keep { .. } => {}
                 }
             }
+            if let Some(top) = top.as_mut() {
+                let known = top.knows().map(str::to_string);
+                let there = chunks::state_in(local, base.as_ref(), known.as_deref(), packs)?;
+                said_of_chunks = Chunks::Written(there.state.clone());
+                let at = EntryAt::new(state.head_seq + 1).ok_or_else(|| MetaError::Corrupt {
+                    key: super::keys::MANIFEST.to_string(),
+                    reason: String::from("its entries have no more numbers"),
+                })?;
+                match top.on_top_of(there, at).map_err(MetaError::Drive)? {
+                    Step::Write(notes) => {
+                        let root = base.as_ref();
+                        let more = chunks::changes_for(notes, local, root, &mut removed_folders, packs)?;
+                        tree_changes.extend(more);
+                    }
+                    Step::Later => {
+                        said_of_chunks = Chunks::Later;
+                        return Ok(None);
+                    }
+                }
+            }
             if tree_changes.is_empty() && removed_folders.is_empty() {
                 return Ok(None);
             }
@@ -337,6 +379,9 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
             }
             if base == Some(root) {
                 return Ok(None);
+            }
+            if top.is_some() {
+                said_of_chunks = Chunks::Written(chunks::state_of(&local.objects, &root)?);
             }
             let commit = local.objects.write_commit(&Commit {
                 tree: root,
@@ -396,22 +441,25 @@ impl<B: Bucket, S: Sealer> MetaRepo<B, S> {
         };
         self.store.jump_is_settled();
         self.save();
-        Ok(Applied::Done(held))
+        Ok(Applied::Done(AppliedBatch {
+            held,
+            chunks: said_of_chunks,
+        }))
     }
 }
 
 /// What one try to write a batch became.
 enum Applied {
-    /// It is in the index, or nothing had to change. The data objects that the head names no more.
-    Done(Vec<DataId>),
+    /// It is in the index, or nothing had to change, or `top` wants to do something first.
+    Done(AppliedBatch),
     /// The index does not go on from this copy, and nothing was written: [`MetaRepo::pull`] joins the two first.
     Apart,
 }
 
 /// A device's copy and when it last polled.
-struct Inner<B: Bucket, S: Sealer> {
-    repo: MetaRepo<B, S>,
-    last_poll: Option<u64>,
+pub(super) struct Inner<B: Bucket, S: Sealer> {
+    pub(super) repo: MetaRepo<B, S>,
+    pub(super) last_poll: Option<u64>,
     /// The last listing's entries, folded by its delimiter and sorted: its next page at the same
     /// tree is cut from them instead of walking the tree and reading every pointer again (a
     /// listing of N entries in pages of P would cost N * N / P). Any change of the tree makes a
@@ -476,7 +524,7 @@ impl<B: Bucket, S: Sealer> MetaIndex<B, S> {
         self
     }
 
-    fn lock(&self) -> MutexGuard<'_, Inner<B, S>> {
+    pub(super) fn lock(&self) -> MutexGuard<'_, Inner<B, S>> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -496,7 +544,11 @@ impl<B: Bucket, S: Sealer> MetaIndex<B, S> {
     /// (a user's refresh, [`ListRequest::refresh`]): then a bucket that refuses says so; one
     /// that cannot be reached still leaves the copy to answer - unless `only_bucket`
     /// ([`ListRequest::only_bucket`]).
-    fn fresh(&self, asked: bool, only_bucket: bool) -> Result<MutexGuard<'_, Inner<B, S>>, DriveError> {
+    pub(super) fn fresh(
+        &self,
+        asked: bool,
+        only_bucket: bool,
+    ) -> Result<MutexGuard<'_, Inner<B, S>>, DriveError> {
         let mut inner = self.lock();
         let now = inner.repo.store().now();
         let due = asked
@@ -694,6 +746,10 @@ impl<B: Bucket, S: Sealer> NameIndex for MetaIndex<B, S> {
         // The index keeps the history: nothing it released may be deleted now.
         Ok(Released::held(held))
     }
+
+    fn chunks(&self) -> Option<&dyn ChunkPlaces> {
+        Some(self)
+    }
 }
 
 /// The keys of `found` for `request`, with S3's semantics as the memory index has them: keys
@@ -797,7 +853,8 @@ fn open_or_create<D: Drive + ?Sized + 'static, S: Sealer + Clone>(
 }
 
 /// Whether the drive in `bucket` holds what an index leaves behind or what it names: an object
-/// under the repository's own folder, or a data object (`data/<two hex digits>/...`).
+/// under the repository's own folder, a data object (`data/<two hex digits>/...`), or a pack
+/// (`s/<space>/...`).
 fn holds_remnants<D: Drive + ?Sized>(bucket: &D) -> Result<bool, DriveError> {
     let mut request = ListRequest::recursive(super::keys::ROOT);
     request.max_keys = 1;
@@ -805,21 +862,25 @@ fn holds_remnants<D: Drive + ?Sized>(bucket: &D) -> Result<bool, DriveError> {
         return Ok(true);
     }
     // A user's own folder `data/` is no data object; only the fan-out folders are.
-    let mut request = ListRequest::folder("data/");
+    let fan_out = |folder: &str| {
+        let digits = folder.strip_prefix(DATA_PREFIX).and_then(|rest| rest.strip_suffix('/'));
+        digits.is_some_and(|digits| {
+            digits.len() == 2 && digits.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+    };
+    Ok(has_folder(bucket, DATA_PREFIX, &fan_out)? || has_folder(bucket, own::PACKS, &own::is_folder_of_packs)?)
+}
+
+/// Whether one of the folders in `folder` is one that `is_ours` knows, as far as eight pages of the listing say.
+fn has_folder<D: Drive + ?Sized>(
+    bucket: &D,
+    folder: &str,
+    is_ours: &dyn Fn(&str) -> bool,
+) -> Result<bool, DriveError> {
+    let mut request = ListRequest::folder(folder);
     for _ in 0..8 {
         let page = bucket.list(&request)?;
-        let fan_out = |folder: &String| {
-            folder
-                .strip_prefix("data/")
-                .and_then(|rest| rest.strip_suffix('/'))
-                .is_some_and(|digits| {
-                    digits.len() == 2
-                        && digits
-                            .bytes()
-                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                })
-        };
-        if page.folders.iter().any(fan_out) {
+        if page.folders.iter().any(|folder| is_ours(folder)) {
             return Ok(true);
         }
         match page.next {
@@ -895,6 +956,9 @@ pub struct IndexProfile {
     /// Whether the drives pack small files together ([`crate::packing`]), their journal in each
     /// drive's cache folder.
     pub packing: bool,
+    /// How the drives write new files: as chunks in packs ([`crate::content`]), or as objects. Files
+    /// of the other kind are read all the same.
+    pub new_files: NewFiles,
     /// Where a restore of the drives is announced: the token server's word as the app last read it
     /// ([`RestoreSource::new`]), or - for a drive that is not the token server's, a provider that
     /// opens no copy of an index, a test - [`RestoreSource::none`] with its reason. Without a source
@@ -918,6 +982,7 @@ impl IndexProfile {
             cache_root: None,
             lazy: false,
             packing: false,
+            new_files: NewFiles::Objects,
             // gate:restore-none allow: a test's provider has no token server to ask [X-DELTA-AZDRIVE-SYNC-3]
             restore: RestoreSource::none("a test's provider has no token server to ask"),
             reclaim: ReclaimOptions::shadow(),
@@ -935,6 +1000,8 @@ pub struct MetaIndexProvider {
     /// Whether the drives it opens pack small files ([`crate::packing`]), their journal in
     /// each drive's cache folder.
     packing: bool,
+    /// How the drives it opens write new files.
+    new_files: NewFiles,
     /// Where a restore of the drives it opens is announced (the token server's word).
     restore: RestoreSource,
     /// How the reclaimer of the drives it maintains runs.
@@ -958,6 +1025,7 @@ impl MetaIndexProvider {
             cache_root: profile.cache_root,
             lazy: profile.lazy,
             packing: profile.packing,
+            new_files: profile.new_files,
             restore: profile.restore,
             reclaim: profile.reclaim,
             last_reclaim: Mutex::new(None),
@@ -1374,6 +1442,19 @@ impl MetaIndexProvider {
                 });
             }
         }
+        if report.mode == ReclaimMode::Delete && report.stopped.is_none() {
+            let shelf = OwnShelf::new(Arc::clone(&bucket), drive_key.clone());
+            let folder = drive.and_then(|drive| self.drive_cache_dir(drive));
+            let packs = leaving::packs::Packs {
+                shelf: &shelf,
+                folder: folder.as_deref(),
+                key: drive_key,
+            };
+            // The objects are gone already, so an error here does not hide what was done.
+            report.packs = index
+                .with_repo(|repo| leaving::packs::round(repo, &self.reclaim, &packs))
+                .unwrap_or_else(|why| Some(leaving::packs::PacksCleaned::stopped(why)));
+        }
         Ok(report)
     }
 
@@ -1726,6 +1807,16 @@ impl MetaIndexProvider {
     }
 }
 
+/// The id of this device in the pointers of the files that it writes: the first half of the SHA-256 of its name
+/// for the index.
+fn device_of(uuid: &str) -> DeviceId {
+    let mut id = [0; 16];
+    for (to, from) in id.iter_mut().zip(sha256_parts(&[b"azlin device of a drive v1", uuid.as_bytes()])) {
+        *to = from;
+    }
+    DeviceId::from_bytes(id)
+}
+
 impl IndexProvider for MetaIndexProvider {
     fn reclaim_mode(&self, _drive: &str) -> ReclaimMode {
         self.reclaim.mode
@@ -1792,6 +1883,22 @@ impl IndexProvider for MetaIndexProvider {
             Some(dir) => options.with_journal(dir.join("packs")),
             None => options,
         })
+    }
+
+    /// The packs lie in the bucket itself, and what this device knows of them beside its copy of the
+    /// index. Another device may write chunks when this one does not, so every drive can read them.
+    fn content(
+        &self,
+        drive: &str,
+        bucket: Arc<dyn Drive>,
+        drive_key: &DriveKey,
+    ) -> Result<Option<ContentSetup>, DriveError> {
+        Ok(Some(ContentSetup {
+            shelf: Arc::new(OwnShelf::new(bucket, drive_key.clone())),
+            new_files: self.new_files,
+            device: device_of(&self.device_id()),
+            folder: self.drive_cache_dir(drive),
+        }))
     }
 
     fn open_index(
