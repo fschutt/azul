@@ -149,7 +149,7 @@ fn the_program_with_the_keys_waits_for_a_disk() {
     store.set_data_dirs(&bed.disks());
     bed.follows(&store);
     assert!(bed.beside[at].start());
-    let folder = bed.folder.path().join(".azlin-keys");
+    let folder = bed.folder.path().join(".azlin-keys-7");
     assert!(folder.is_dir());
     let (settings, handed) = bed.beside[at].given_now().unwrap();
     let settings: crate::s3d::keyholder::program::KeysSettings =
