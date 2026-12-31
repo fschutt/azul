@@ -165,12 +165,17 @@ fn millis_of(wall: WallTime) -> Millis {
     wall.seen_from(WallTime::from_millis(Millis::ZERO)).size()
 }
 
-/// Nobody was asked for the time, because the list in the map of the cluster has this fault.
+/// Why nobody was asked for the time.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "the time servers in the map of the cluster cannot be asked (`azctl map time-servers`): {0}"
-)]
-pub struct NoServers(pub String);
+pub enum NoServers {
+    /// The list in the map of the cluster has this fault. The operator signs a better one.
+    #[error("the time servers in the map of the cluster cannot be asked (`azctl map time-servers`): {0}")]
+    List(String),
+    /// This server had a map, and its copy does not count any more, for this reason. Another list does not help: the server needs the map
+    /// again.
+    #[error("this server asks no time server until it has the map of the cluster again, because its copy does not count: {0}")]
+    MapLost(String),
+}
 
 /// What one round of questions brought.
 #[derive(Clone, Debug)]
@@ -241,7 +246,7 @@ impl Doubt {
     /// The word in the status.
     const fn word(&self) -> ClockDoubt {
         match self {
-            Doubt::NoServers(NoServers(_)) => ClockDoubt::NoServers,
+            Doubt::NoServers(NoServers::List(_) | NoServers::MapLost(_)) => ClockDoubt::NoServers,
             Doubt::NotCompared(why) | Doubt::Wrong(why) => match why {
                 UntrustedWhy::NoTime(NoTime::NotAsked) | UntrustedWhy::NotTheSameClock => {
                     ClockDoubt::NotAsked
