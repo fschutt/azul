@@ -23,7 +23,7 @@ use tokio::time::Instant;
 use super::allowed::Who;
 use super::counts::{Counted, Counts};
 use super::names::Place;
-use crate::s3d::placed::BodyWritten;
+use super::on_disks::OnDisks;
 
 /// One upload.
 pub struct Upload {
@@ -48,7 +48,7 @@ pub enum State {
 
 /// The bytes are on the disks.
 pub struct Open {
-    pub written: BodyWritten,
+    pub written: OnDisks,
     /// The commit that the metadata group was asked for, when nobody knows whether it counted.
     pub asked: Option<Once>,
     since: Instant,
@@ -58,7 +58,7 @@ pub struct Open {
 
 impl Open {
     #[must_use]
-    pub fn new(written: BodyWritten, room: Counted<Who>) -> Open {
+    pub fn new(written: OnDisks, room: Counted<Who>) -> Open {
         Open {
             written,
             asked: None,
@@ -132,7 +132,7 @@ impl Uploads {
 
     /// # Errors
     /// The node stops. The caller gives up what it has written, and gets it back for that.
-    pub fn add(&self, upload: Upload) -> Result<(), Option<BodyWritten>> {
+    pub fn add(&self, upload: Upload) -> Result<(), Option<OnDisks>> {
         match self.held().as_mut() {
             Some(table) => {
                 table.insert(upload.id, Arc::new(upload));
@@ -152,7 +152,7 @@ impl Uploads {
     }
 
     /// Takes out what nobody comes for any more, and returns what has to be given up on the disks.
-    pub fn sweep(&self) -> Vec<BodyWritten> {
+    pub fn sweep(&self) -> Vec<OnDisks> {
         let all: Vec<Arc<Upload>> = match self.held().as_ref() {
             Some(table) => table.values().cloned().collect(),
             None => return Vec::new(),
@@ -181,7 +181,7 @@ impl Uploads {
 
     /// Takes no more uploads, and returns what has to be given up of those that are here. It waits for the
     /// commits that are under way.
-    pub async fn close(&self) -> Vec<BodyWritten> {
+    pub async fn close(&self) -> Vec<OnDisks> {
         let table = self.held().take();
         let mut left = Vec::new();
         for upload in table.unwrap_or_default().into_values() {
@@ -199,15 +199,11 @@ impl Uploads {
     }
 }
 
-/// What of an upload is to be thrown away.
-fn leftover(state: State) -> Option<BodyWritten> {
+/// What of an upload is to be thrown away. When nobody knows whether its commit counted, its session is ended all the same: for one that was
+/// committed that changes nothing.
+fn leftover(state: State) -> Option<OnDisks> {
     match state {
-        State::Open(open) => match (open.written.session, &open.asked) {
-            // without a session nobody can say whether the pieces became an object
-            (None, Some(_)) => None,
-            // the end of a session that was committed changes nothing
-            (Some(_), _) | (None, None) => Some(open.written),
-        },
+        State::Open(open) => Some(open.written),
         State::Done(_) | State::Over => None,
     }
 }

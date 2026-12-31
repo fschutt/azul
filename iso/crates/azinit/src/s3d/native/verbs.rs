@@ -23,6 +23,7 @@ use super::between::{After, Behind, Body, ComesFrom, Link, Out};
 use super::counts::Counts;
 use super::credential::Judge;
 use super::limit::in_time;
+use super::on_disks::OnDisks;
 use super::reply::{tell, Reply};
 use super::session::Guest;
 use super::store::Store;
@@ -34,7 +35,6 @@ use super::{
     guests, heads, links, object_restore, objects, operator, packs, pay, refresh, requests,
     restores, retention, space_list, spaces, team_log, watch,
 };
-use crate::s3d::placed::BodyWritten;
 
 /// The numbers that the verbs go by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,7 +139,7 @@ impl<S: Store> Verbs<S> {
 }
 
 impl<S: Store> Inner<S> {
-    async fn forget(&self, left: Vec<BodyWritten>) {
+    async fn forget(&self, left: Vec<OnDisks>) {
         if left.is_empty() {
             return;
         }
@@ -189,7 +189,9 @@ impl<S: Store> Inner<S> {
             Question::MapGet(ask) => self.map_get(guest, ask),
             Question::RestoreGet(ask) => match ask.of {
                 WhoseRow::Own => restores::restore_get(self.enter(guest, &ask).await?, ask).await,
-                WhoseRow::InSpace { .. } => Err(Refused::NotBuilt),
+                WhoseRow::InSpace { .. } => {
+                    restores::restore_get_in_space(self.enter(guest, &ask).await?, ask).await
+                }
             },
             Question::PackPut(ask) => {
                 packs::pack_put(self.enter(guest, &ask).await?, ask, body).await

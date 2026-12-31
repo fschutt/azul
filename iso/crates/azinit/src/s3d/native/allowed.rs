@@ -86,9 +86,10 @@ use super::between::ComesFrom;
 use super::limit::End;
 use super::limits::Share;
 use super::names::Bucket;
+use super::on_disks::OnDisks;
 use super::operator::Desks;
 use super::pay::Prices;
-use super::restores::record_for;
+use super::restores::{record_for, record_in_space, InSpace};
 use super::session::Guest;
 use super::store::{Moves, Standing, Store, TooFast};
 use super::told::Told;
@@ -98,7 +99,6 @@ use crate::s3d::map::Signed;
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use crate::s3d::meta::registry::member::{AskedPaper, Paper};
 use crate::s3d::meta::registry::visitors::{AskedVisit, Visited};
-use crate::s3d::placed::BodyWritten;
 use crate::s3d::NodeError;
 
 pub use azlin_proto::contract4::native::Right;
@@ -432,7 +432,7 @@ impl<S: Store> Free<S> {
     }
 
     /// Gives up an upload that nobody comes for any more.
-    pub async fn forget(&self, written: &BodyWritten) {
+    pub async fn forget(&self, written: &OnDisks) {
         self.store.forget(written).await;
     }
 
@@ -877,6 +877,23 @@ impl<S: Store> Allowed<S, may::Anybody> {
     ) -> Result<Option<SignedRestore>, Refused> {
         let (asker, now) = (self.whether.asker.clone(), self.free().now());
         self.look_with(move |rows, checks| record_for(rows, checks.teams, &asker, number, now))
+            .await
+    }
+}
+
+impl<S: Store> Allowed<S, may::Read> {
+    /// The signed record of a restore of the whole storage, with the row of an account that the member list of the space names
+    /// ([`record_in_space`]).
+    ///
+    /// # Errors
+    /// The rows cannot be read now.
+    pub(super) async fn restore_in_space(
+        &self,
+        account: AccountId,
+        number: Setting<RestoreEpoch>,
+    ) -> Result<InSpace, Refused> {
+        let (owner, space) = (self.held.owner, self.held.space);
+        self.look(move |rows| record_in_space(rows, &owner, &space, &account, number))
             .await
     }
 }

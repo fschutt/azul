@@ -77,6 +77,7 @@ use super::limits::pace::Rates;
 use super::limits::{Fair, Share, Sizes};
 use super::listed::{self, Row as ListedRow};
 use super::names::{where_lies, Bucket, Place, Shelf};
+use super::on_disks::OnDisks;
 use super::operator::Desks;
 use super::pay::Prices;
 use super::room::Used;
@@ -97,7 +98,7 @@ use crate::s3d::meta::registry::row::RowSays;
 use crate::s3d::meta::registry::visitors::{AskedVisit, Visited};
 use crate::s3d::meta::registry::SqlRegistry;
 use crate::s3d::placed::tests::MemMeta;
-use crate::s3d::placed::{write_session, BodyWritten};
+use crate::s3d::placed::write_session;
 use crate::s3d::store::faults::DiskFault;
 use crate::s3d::stored::{Stored, Wanted};
 use crate::s3d::{ingest, seal_entry, LeaderView, NodeError};
@@ -131,6 +132,8 @@ pub(crate) enum Fault {
     LostBefore(&'static str),
     /// The next entry of this kind counts, and its answer gets lost.
     LostAfter(&'static str),
+    /// The group answers the next entry of this kind with an error, and does not do it.
+    NotDone(&'static str),
     /// The group has no leader for every entry of this kind: nothing is logged. It stays so until the test ends it.
     NoLeaderFor(&'static str),
     /// The next entry of this kind counts, its answer gets lost, and from then on the group has no leader.
@@ -474,6 +477,7 @@ impl Desk {
             Some(
                 Fault::LostBefore(_)
                 | Fault::LostAfter(_)
+                | Fault::NotDone(_)
                 | Fault::NoLeaderFor(_)
                 | Fault::LostAfterThenNoLeader(_)
                 | Fault::NoKeyRows
@@ -494,6 +498,9 @@ impl Desk {
         }
         if self.fails(Fault::LostBefore(kind)) {
             return lost();
+        }
+        if self.fails(Fault::NotDone(kind)) {
+            return Ok(RaftResponse::Error("a fault (test)".into()));
         }
         if let Some((bucket, chunks, proof)) = request.proof_mut() {
             let check = &self.stage.view.check;
@@ -992,11 +999,11 @@ impl Store for Arc<Desk> {
         quota: QuotaCheck,
         length: u64,
         body: B,
-    ) -> Result<BodyWritten, NodeError>
+    ) -> Result<OnDisks, NodeError>
     where
         B: Stream<Item = Result<Bytes, NodeError>> + Unpin + Send,
     {
-        write_session(
+        let written = write_session(
             Arc::clone(&self.stage.shards),
             Arc::clone(&self.stage.view),
             |request| async move {
@@ -1013,8 +1020,9 @@ impl Store for Arc<Desk> {
             body,
             ByteSize::new(length),
             None,
-        )
-        .await
+        );
+        let written = OnDisks::of(written.await?);
+        Ok(written.expect("a body on shard disks has a session"))
     }
 
     async fn propose(&self, by: By, request: RaftRequest) -> Result<Said, NodeError> {
@@ -1066,8 +1074,8 @@ impl Store for Arc<Desk> {
         Ok(Desk::around(self).health)
     }
 
-    async fn forget(&self, written: &BodyWritten) {
-        let session = written.session.unwrap();
+    async fn forget(&self, written: &OnDisks) {
+        let session = written.session();
         let _ = self
             .propose(By::OwnWork, RaftRequest::SessionAbort { session, at: 0 })
             .await;
