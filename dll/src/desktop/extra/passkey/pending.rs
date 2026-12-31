@@ -40,7 +40,7 @@ impl Outcome {
     /// The request waited its whole timeout.
     #[must_use]
     pub(super) fn timed_out() -> Self {
-        Self::Ended(PasskeyStatus::NotAllowed, String::from("the passkey request timed out"))
+        Self::Ended(PasskeyStatus::TimedOut, String::from("the passkey request timed out"))
     }
 }
 

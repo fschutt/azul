@@ -1,0 +1,15 @@
+# row: C1
+# why: a question that names one file opens the others of the space too
+# killers: azinit:s3d::native::allowed::tests::whoever_asks_for_one_file_gets_no_other, azinit:s3d::native::allowed::tests::a_link_opens_the_object_in_the_header_and_no_other
+# replay: iso/scripts/mutants.sh --patch iso/mutants/one-file-opens-the-others.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/native/allowed/objects.rs
++++ b/iso/crates/azinit/src/s3d/native/allowed/objects.rs
+@@ -106,7 +106,7 @@
+ /// document, and whoever has the link must not get to the others.
+ fn gives(about: &About, what: &ObjectName) -> bool {
+     match about {
+-        About::Object(_, named) | About::Part(_, named, _) => named == what,
++        About::Object(_, _) | About::Part(_, _, _) => true,
+         About::Account
+         | About::Space(_)
+         | About::Log(_, _)

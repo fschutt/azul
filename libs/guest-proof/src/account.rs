@@ -329,12 +329,14 @@ pub(crate) struct Delegate {
     pub(crate) expires: Option<Stamp>,
 }
 
-/// An entry that was checked: its hash, the hash of the one before it, and the time at which it came (`Check::at`).
+/// An entry that was checked: its hash, the hash of the one before it, the time at which it came (`Check::at`), and the hash of
+/// the order in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Link {
     pub(crate) hash: Hash48,
     pub(crate) prev: Hash48,
     pub(crate) time: Stamp,
+    pub(crate) order: Hash48,
 }
 
 /// What this device knows of one other account, out of answers to `member_get` that it has checked.

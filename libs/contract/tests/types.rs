@@ -403,6 +403,7 @@ mod period {
             "no_such_checkout",
             "already_issued",
             "mandate_stopped",
+            "nobody_fetched",
         ] {
             let refusal = read(&format!(r#"{{"error":"{word}","message":"why"}}"#));
             assert!(refusal.is_final(), "{word} ends the grant");
@@ -438,8 +439,8 @@ mod period {
     }
 
     /// X-DELTA-MONEY6-1, word by word as the token server sends them: the two refusals a restore
-    /// can lift are `not_paid` and `mandate_stopped`; the three that no restore touches
-    /// (`issue_key_wrong`, `no_such_checkout`, `already_issued`) are final for good, and so is a
+    /// can lift are `not_paid` and `mandate_stopped`; the four that no restore touches
+    /// (`issue_key_wrong`, `no_such_checkout`, `already_issued`, `nobody_fetched`) are final for good, and so is a
     /// refusal this build does not know (it is not final at all: an update may read it).
     #[test]
     fn x_delta_money6_1_a_stopped_mandate_is_revivable_like_a_payment_taken_back() {
@@ -452,7 +453,12 @@ mod period {
             assert!(refusal.is_final(), "{word}: nothing is issued meanwhile");
             assert!(refusal.is_revivable(), "{word}: a restore lifts it");
         }
-        for word in ["issue_key_wrong", "no_such_checkout", "already_issued"] {
+        for word in [
+            "issue_key_wrong",
+            "no_such_checkout",
+            "already_issued",
+            "nobody_fetched",
+        ] {
             let refusal = read(word);
             assert!(refusal.is_final(), "{word}");
             assert!(!refusal.is_revivable(), "{word}: no restore touches it");
@@ -462,7 +468,7 @@ mod period {
         }
     }
 
-    /// X-DELTA-AZDRIVE-MONEY-4: the five refusals that end a grant are about the CHECKOUT, the
+    /// X-DELTA-AZDRIVE-MONEY-4: the six refusals that end a grant are about the CHECKOUT, the
     /// three that are about the request never end one - no refusal is both, none is neither of
     /// them and also the server's wait.
     #[test]
@@ -476,6 +482,7 @@ mod period {
             IssueRefusal::NotPaid,
             IssueRefusal::MandateStopped,
             IssueRefusal::AlreadyIssued,
+            IssueRefusal::NobodyFetched,
             IssueRefusal::IssuerKeyMissing,
             IssueRefusal::TryAgain,
             IssueRefusal::Unavailable,
@@ -488,9 +495,9 @@ mod period {
                 refusal.as_str()
             );
         }
-        assert_eq!(all.iter().filter(|r| r.is_final()).count(), 5);
+        assert_eq!(all.iter().filter(|r| r.is_final()).count(), 6);
         assert_eq!(all.iter().filter(|r| r.is_about_the_request()).count(), 3);
-        // X-DELTA-MONEY3-1, X-DELTA-MONEY6-1: of the five, a payment taken back and the stop a
+        // X-DELTA-MONEY3-1, X-DELTA-MONEY6-1: of the six, a payment taken back and the stop a
         // repeat reversal put on its mandate can be put back (the token server's restore approves
         // the checkout again and lifts the stop that sat on the reversal it answered); a wrong key,
         // a checkout gone and every month issued stay final for good

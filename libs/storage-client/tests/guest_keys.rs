@@ -1,6 +1,6 @@
 //! Anna shares "Plans" with Carol, who has an account of her own. Anna's phone may not read Carol's log, so the servers show it which key
-//! is Carol's, with the entry that Carol's own device has signed. Every entry here is a real one, and the proof is the one that a server
-//! makes.
+//! is Carol's, with the entry that Carol's own device has signed. That Carol has left her company comes in the same way. Every entry here is
+//! a real one, and the proof is the one that a server makes.
 
 mod common;
 
@@ -10,6 +10,7 @@ use azlin_chain::{Restores, TeamHead};
 use azlin_client::{
     enroll::{NewAccount, OwnDevice},
     new_keys::{
+        due_in_space,
         names::{EntryNames, Name},
         Files, JustRead, NextSpaceKey, NoNewKey, Outcome, ReadSoFar, Why,
     },
@@ -17,25 +18,29 @@ use azlin_client::{
     Client, SpaceEnds,
 };
 use azlin_contract::native::Verb;
-use azlin_guest_proof::show;
+use azlin_guest_proof::{
+    show,
+    testkit::{member, Company},
+};
 use azlin_keys::{
     strong::{recovery::WayForm, KeyBundle, StrongKeys},
     EntropyError,
 };
 use azlin_known::Read;
-use azlin_regbase::Place;
 use azlin_seams::{sim::Rng, AccountKind, ChainSeq, Entropy, Epoch, KeyId, MemberId, Span, Stamp};
 use azlin_space_log::UpTo;
 use azlin_spaces::{
-    write_entry, EntryText, GrantRole, GrantTo, Payer, SpaceKind, SpaceOp, SPACE_CHAIN_DOMAIN,
+    write_entry, DueReason, EntryText, GrantRole, GrantTo, HistoryMode, Payer, SpaceKind, SpaceOp,
+    TableName, SPACE_CHAIN_DOMAIN,
 };
-use azlin_teamlog::TrustedKeys;
+use azlin_teamlog::{Role, TrustedKeys};
 use azlin_wire::{
     body::Body,
     refuse::{Missing, NotFound},
-    values::{List as Row, Signatures, SpaceEntryBytes},
+    values::{List as Row, Setting, Signatures, SpaceEntryBytes},
     verbs::{
-        MemberGetAnswer, MissingWrap, SpaceEntry, SpaceRow, TeamRow, WhoIs, WrapKind, WrappedKey,
+        GuestPlace, GuestPlaces, LogGetAnswer, LogPage, MemberGetAnswer, MemberProof, MissingWrap,
+        SpaceEntry, SpaceRow, TeamRow, WhoIs, WrapKind, WrappedKey,
     },
 };
 use azul_testroom::Room;
@@ -69,9 +74,17 @@ const NO_FILES: Files<'static> = Files {
     ends: &SpaceEnds::NoLog,
 };
 
-/// Anna shares the space with Carol without a passkey, and that waits for a day. By now it counts.
-fn two_days_ago() -> Stamp {
-    earlier(Span::days(2))
+/// Anna shares a space without a passkey, and that waits for a day. What she has done before yesterday counts by now.
+fn days_ago(days: u64) -> Stamp {
+    earlier(Span::days(days))
+}
+
+/// What a server answers now when somebody asks for a person of another account.
+fn shows(storage: &Storage, head: TeamHead, proof: &MemberProof) {
+    let mut state = storage.state();
+    let head = state.group.sign(head);
+    let says = Fate::says_with(MemberGetAnswer { head }, &proof.write().unwrap());
+    state.fate(Verb::MemberGet, says);
 }
 
 fn key_of(person: &KeyBundle) -> KeyId {
@@ -87,13 +100,13 @@ struct Account {
 }
 
 impl Account {
-    fn opened_by(name: &str, seed: u64) -> Account {
+    fn opened_by(name: &str, time: Stamp, seed: u64) -> Account {
         let who = EntryNames::Person {
             name: Name::new(name).unwrap(),
             mail: None,
             device: None,
         };
-        let (kind, time) = (AccountKind::Personal, two_days_ago());
+        let kind = AccountKind::Personal;
         let new = NewAccount::draw(kind, &who, time, &mut drawn(seed)).unwrap();
         let first = new.first_change(WayForm::ForTests, &mut drawn(seed + 1));
         let first = first.unwrap();
@@ -124,10 +137,6 @@ impl Account {
         log
     }
 
-    fn place(&self) -> Place {
-        self.log(NOW).place().unwrap()
-    }
-
     /// What a server answers now when somebody asks for the person of this account.
     fn shows_her(&self, storage: &Storage) {
         let team = self.log(NOW).at(NOW);
@@ -140,38 +149,30 @@ impl Account {
             row.map(|row| row.entry.clone()).ok_or(())
         };
         let proof = show(&team, &rows, &who, NOW, &mut entry).unwrap();
-        let mut state = storage.state();
-        let head = state.group.sign(TeamHead {
+        let head = TeamHead {
             account: self.new.account(),
-            place: self.place(),
+            place: self.log(NOW).place().unwrap(),
             state: rows.root(),
+            times: team.tip().times().unwrap(),
             signed: NOW,
-        });
-        let answer = MemberGetAnswer { head };
-        let says = Fate::says_with(answer, &proof.write().unwrap());
-        state.fate(Verb::MemberGet, says);
+        };
+        shows(storage, head, &proof);
     }
 }
 
-/// "Plans" as the servers have it, and the two people in it.
+/// "Plans" as the servers have it, and Anna, who has made it.
 struct Plans {
     anna: Account,
-    carol: Account,
     rows: Vec<SpaceRow>,
     wraps: Vec<WrappedKey>,
 }
 
 impl Plans {
-    /// Anna makes the space and shares it with Carol.
-    fn new() -> Plans {
-        let (anna, carol) = (
-            Account::opened_by("Anna", 1),
-            Account::opened_by("Carol", 3),
-        );
-        let (time, kind) = (two_days_ago(), SpaceKind::Shared);
-        let log = anna.log(time);
+    fn of_anna(time: Stamp) -> Plans {
+        let anna = Account::opened_by("Anna", time, 1);
+        let (log, kind) = (anna.log(time), SpaceKind::Shared);
         let new = NewSpace::make(SPACE, kind, &log, anna.phone(), time, &mut drawn(5)).unwrap();
-        let mut plans = Plans {
+        Plans {
             rows: vec![SpaceRow {
                 seq: ChainSeq::MIN,
                 time,
@@ -179,31 +180,34 @@ impl Plans {
             }],
             wraps: new.change().keys.as_slice().to_vec(),
             anna,
-            carol,
+        }
+    }
+
+    /// Anna shares the space with this guest.
+    fn lets_in(&mut self, to: GrantTo, time: Stamp) {
+        let grant = SpaceOp::Grant {
+            to,
+            role: GrantRole::Editor,
+            cap_bytes: None,
+            payer: Payer::Owner,
         };
-        let place = plans.list(time).place().unwrap();
-        let her_log = plans.carol.log(time);
+        self.orders(grant, time);
+    }
+
+    /// Anna's phone signs this order, and the servers take it.
+    fn orders(&mut self, op: SpaceOp, time: Stamp) {
+        let place = self.list(time).place().unwrap();
         let text = EntryText {
             space: SPACE,
             seq: place.seq.next().unwrap(),
             prev: place.hash,
             epoch: place.restores,
-            signer: plans.anna.phone().id(),
-            team: log.place().unwrap(),
-            op: SpaceOp::Grant {
-                to: GrantTo::Guest {
-                    account: plans.carol.new.account(),
-                    member: plans.carol.member(),
-                    first_entry: her_log.at(time).genesis_hash().unwrap(),
-                    log: her_log.place().unwrap(),
-                },
-                role: GrantRole::Editor,
-                cap_bytes: None,
-                payer: Payer::Owner,
-            },
+            signer: self.anna.phone().id(),
+            team: self.anna.log(time).place().unwrap(),
+            op,
         };
         let written = write_entry(&text).unwrap();
-        let key = plans.anna.phone().signing_key().unwrap();
+        let key = self.anna.phone().signing_key().unwrap();
         let signatures = key.sign(&SPACE_CHAIN_DOMAIN, &written, &mut drawn(6));
         let signatures = signatures.unwrap().as_bytes().to_vec();
         let entry = SpaceEntry {
@@ -212,8 +216,7 @@ impl Plans {
             cosigners: Row::new(Vec::new()).unwrap(),
             passkeys: Row::new(Vec::new()).unwrap(),
         };
-        plans.takes(entry, time);
-        plans
+        self.takes(entry, time);
     }
 
     fn takes(&mut self, entry: SpaceEntry, time: Stamp) {
@@ -241,19 +244,46 @@ impl Plans {
         does(&JustRead::of(&log, list, restores, self.anna.phone(), NOW).unwrap())
     }
 
-    fn next_key(&self, list: &MemberList) -> Result<NextSpaceKey, NoNewKey> {
+    fn next_key(&self, list: &MemberList, why: Why) -> Result<NextSpaceKey, NoNewKey> {
         let keys = self.opens(&self.anna);
         self.reads(list, |lists| {
-            NextSpaceKey::make(lists, &keys, Why::Wanted, &NO_FILES, &mut drawn(7))
+            NextSpaceKey::make(lists, &keys, why, &NO_FILES, &mut drawn(7))
         })
     }
 
+    /// Why Anna's phone would make a new key now.
+    async fn due(&self, client: &Client, list: &MemberList) -> Vec<DueReason> {
+        let (log, restores) = (self.anna.log(NOW), Arc::new(Restores::new()));
+        let lists = JustRead::of(&log, list, restores, self.anna.phone(), NOW).unwrap();
+        let due = due_in_space(client, &lists).await.unwrap();
+        due.into_iter().map(|due| due.reason).collect()
+    }
+
     /// The servers take the new key.
-    fn have(&mut self, next: &NextSpaceKey) {
-        self.takes(next.change().entry.clone(), NOW);
+    fn have(&mut self, next: &NextSpaceKey, time: Stamp) {
+        self.takes(next.change().entry.clone(), time);
         self.wraps.extend_from_slice(next.change().keys.as_slice());
         assert_eq!(next.outcome(&self.list(NOW)), Outcome::Counts);
     }
+}
+
+/// Carol with an account of her own, and "Plans", which Anna shares with her.
+fn shared_with_carol(history: HistoryMode) -> (Plans, Account) {
+    let time = days_ago(2);
+    let carol = Account::opened_by("Carol", time, 3);
+    let log = carol.log(time);
+    let guest = GrantTo::Guest {
+        account: carol.new.account(),
+        member: carol.member(),
+        first_entry: log.at(time).genesis_hash().unwrap(),
+        log: log.place().unwrap(),
+    };
+    let mut plans = Plans::of_anna(time);
+    if history != HistoryMode::Full {
+        plans.orders(SpaceOp::History { mode: history }, time);
+    }
+    plans.lets_in(guest, time);
+    (plans, carol)
 }
 
 /// To whom the new key is sealed.
@@ -278,21 +308,21 @@ fn second() -> Epoch {
 async fn a_guest_opens_the_space() {
     let (storage, folder) = (Storage::start(1), Room::new("client"));
     let client = annas_client(&storage, &folder).await;
-    let mut plans = Plans::new();
-    assert!(plans.opens(&plans.carol).newest().is_err());
+    let (mut plans, carol) = shared_with_carol(HistoryMode::Full);
+    assert!(plans.opens(&carol).newest().is_err());
 
     let mut list = plans.list(NOW);
-    plans.carol.shows_her(&storage);
+    carol.shows_her(&storage);
     read_guest_keys(&client, &mut list, NOW).await.unwrap();
-    let next = plans.next_key(&list).unwrap();
-    let both = [&plans.anna, &plans.carol].map(|of| key_of(of.new.person()));
+    let next = plans.next_key(&list, Why::Wanted).unwrap();
+    let both = [&plans.anna, &carol].map(|of| key_of(of.new.person()));
     assert_eq!(whom(&next), BTreeSet::from(both));
     // She was shown a moment ago, so nobody asks for her again.
     read_guest_keys(&client, &mut list, NOW).await.unwrap();
     assert_eq!(storage.state().count(Verb::MemberGet), 1);
 
-    plans.have(&next);
-    let hers = plans.opens(&plans.carol);
+    plans.have(&next, NOW);
+    let hers = plans.opens(&carol);
     let newest = hers.newest().unwrap();
     assert_eq!(
         (newest.epoch, newest.key_id()),
@@ -308,7 +338,7 @@ async fn a_guest_opens_the_space() {
 async fn a_space_with_a_guest_gets_a_new_key() {
     let (storage, folder) = (Storage::start(1), Room::new("client"));
     let client = annas_client(&storage, &folder).await;
-    let mut plans = Plans::new();
+    let (mut plans, carol) = shared_with_carol(HistoryMode::Full);
     let mut list = plans.list(NOW);
     let nobody = NotFound {
         what: Missing::Person,
@@ -316,14 +346,11 @@ async fn a_space_with_a_guest_gets_a_new_key() {
     let refused = Fate::Refused(nobody.into());
     storage.state().fate(Verb::MemberGet, refused);
     read_guest_keys(&client, &mut list, NOW).await.unwrap();
-    let next = plans.next_key(&list).unwrap();
-    let (annas, carols) = (
-        key_of(plans.anna.new.person()),
-        key_of(plans.carol.new.person()),
-    );
+    let next = plans.next_key(&list, Why::Wanted).unwrap();
+    let (annas, carols) = (key_of(plans.anna.new.person()), key_of(carol.new.person()));
     assert_eq!(whom(&next), BTreeSet::from([annas]));
-    plans.have(&next);
-    assert!(plans.opens(&plans.carol).newest().is_err());
+    plans.have(&next, NOW);
+    assert!(plans.opens(&carol).newest().is_err());
 
     let missing = MissingWrap {
         kind: WrapKind::SpaceKey,
@@ -342,12 +369,154 @@ async fn a_space_with_a_guest_gets_a_new_key() {
     // A server names a key that is missing. Nobody seals to it as long as nobody has signed that it is Carol's.
     let mut list = plans.list(NOW);
     assert_eq!(gives(&list), []);
-    plans.carol.shows_her(&storage);
+    carol.shows_her(&storage);
     read_guest_keys(&client, &mut list, NOW).await.unwrap();
     let given = gives(&list);
     assert_eq!(given.len(), 1);
     plans.wraps.extend(given);
-    let hers = plans.opens(&plans.carol);
+    let hers = plans.opens(&carol);
     assert_eq!(hers.newest().unwrap().key_id(), next.key().key_id());
+    client.stop().await;
+}
+
+/// Whoever comes into this space later does not read what is older. So key 1 is not for Carol, and her computer neither says that it is missing nor
+/// asks for it every time.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_key_that_is_not_for_a_guest_is_not_missing() {
+    let (storage, folder) = (Storage::start(1), Room::new("client"));
+    let client = annas_client(&storage, &folder).await;
+    let (mut plans, carol) = shared_with_carol(HistoryMode::Forward);
+    let mut list = plans.list(NOW);
+    carol.shows_her(&storage);
+    read_guest_keys(&client, &mut list, NOW).await.unwrap();
+    let next = plans.next_key(&list, Why::Wanted).unwrap();
+    plans.have(&next, NOW);
+
+    let hers = plans.opens(&carol);
+    assert_eq!(hers.newest().unwrap().key_id(), next.key().key_id());
+    assert!(matches!(hers.numbered(Epoch::FIRST), Read::NotThere));
+    assert_eq!(hers.missing_from(), None);
+    client.stop().await;
+}
+
+/// Carol's number in the company where she works.
+const CAROL: u8 = 3;
+
+fn waits_until(company: &mut Company, then: Stamp) {
+    company.waits(then.as_secs() - company.now().as_secs());
+}
+
+/// Anna's phone reads the list, and the servers show it how Carol stands in her company now.
+async fn reads_with_carol(
+    client: &Client,
+    storage: &Storage,
+    plans: &Plans,
+    company: &Company,
+) -> MemberList {
+    let mut company = company.clone();
+    waits_until(&mut company, NOW);
+    let root = company.settled().rows().unwrap().root();
+    let who = WhoIs::Member {
+        member: member(CAROL),
+    };
+    let proof = company.shows(&who).unwrap();
+    shows(storage, company.head_with(root), &proof);
+    let mut list = plans.list(NOW);
+    read_guest_keys(client, &mut list, NOW).await.unwrap();
+    list
+}
+
+/// The table that goes along with a new key. The entry of the key names it.
+fn table_of(next: &NextSpaceKey) -> &GuestPlaces {
+    match &next.change().guests {
+        Setting::Is(table) => table,
+        Setting::Unset => panic!("a space with a guest, and no table"),
+    }
+}
+
+/// Every server has this table for the newest key, or says that it has none.
+fn show_table(storage: &Storage, table: Setting<&GuestPlaces>) {
+    let mut state = storage.state();
+    state.no_more_fates();
+    for _ in 0..9 {
+        let says = match table {
+            Setting::Is(table) => {
+                let page = LogPage::Guests;
+                Fate::says_with(LogGetAnswer { page }, &table.write().unwrap())
+            }
+            Setting::Unset => Fate::says(LogGetAnswer {
+                page: LogPage::NoGuests,
+            }),
+        };
+        state.fate(Verb::LogGet, says);
+    }
+}
+
+/// Carol leaves her company after key 2 was made. No list that Anna reads says so, and the table of key 2 ends before that entry. So key 3
+/// is due. Its table names the entry, and no other key comes because of her, although Carol still stands in the list of "Plans". A server
+/// that hides the table changes neither.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_who_left_her_company_makes_the_next_key_due_once() {
+    let (storage, folder) = (Storage::start(1), Room::new("client"));
+    let client = annas_client(&storage, &folder).await;
+    let mut company = Company::new(2);
+    waits_until(&mut company, days_ago(30));
+    company.lets_in(1, CAROL, Role::Member, &[]);
+    let mut plans = Plans::of_anna(days_ago(20));
+    let guest = GrantTo::Guest {
+        account: company.account(),
+        member: member(CAROL),
+        first_entry: company.first_entry(),
+        log: company.place(),
+    };
+    plans.lets_in(guest, days_ago(20));
+    let ends_at = |company: &Company| {
+        vec![GuestPlace {
+            account: company.account(),
+            place: company.place(),
+        }]
+    };
+
+    let list = reads_with_carol(&client, &storage, &plans, &company).await;
+    assert_eq!(plans.due(&client, &list).await, []);
+    let second = plans.next_key(&list, Why::Wanted).unwrap();
+    let table = table_of(&second);
+    assert_eq!(table.places.as_slice(), ends_at(&company));
+    assert_eq!(whom(&second).len(), 2);
+    plans.have(&second, days_ago(10));
+    let list = plans.list(NOW);
+    let state = list.state();
+    let named = &state
+        .epoch_record(state.key_epoch().unwrap())
+        .unwrap()
+        .guests;
+    assert_eq!(*named, Some(TableName::of(&table.write().unwrap())));
+
+    waits_until(&mut company, days_ago(8));
+    company.takes_out(CAROL);
+    let list = reads_with_carol(&client, &storage, &plans, &company).await;
+    let carol_left = DueReason::Member {
+        account: company.account(),
+        member: member(CAROL),
+    };
+    for shown in [Setting::Is(table), Setting::Unset] {
+        show_table(&storage, shown);
+        assert_eq!(plans.due(&client, &list).await, [carol_left]);
+    }
+
+    let third = plans.next_key(&list, Why::Due(carol_left)).unwrap();
+    assert_eq!(
+        whom(&third),
+        BTreeSet::from([key_of(plans.anna.new.person())])
+    );
+    let table = table_of(&third);
+    assert_eq!(table.places.as_slice(), ends_at(&company));
+    plans.have(&third, NOW);
+    storage.state().no_more_fates();
+    let list = reads_with_carol(&client, &storage, &plans, &company).await;
+    for shown in [Setting::Is(table), Setting::Unset] {
+        show_table(&storage, shown);
+        assert_eq!(plans.due(&client, &list).await, []);
+    }
     client.stop().await;
 }

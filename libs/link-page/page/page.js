@@ -38,6 +38,7 @@ const TEXTS = {
     app: "Open this link in AzDrive.", drive: "Open in AzDrive",
     broken: "This link cannot take files. Ask for a new one.",
     unseen: "This file cannot be shown here.",
+    asked: "Somebody asks you for files.", none: "There are no files here.",
     mark: "Link {id} · {day}",
   },
   de: {
@@ -72,6 +73,7 @@ const TEXTS = {
     app: "Öffnen Sie diesen Link in AzDrive.", drive: "In AzDrive öffnen",
     broken: "Dieser Link kann keine Dateien annehmen. Bitten Sie um einen neuen.",
     unseen: "Diese Datei lässt sich hier nicht anzeigen.",
+    asked: "Jemand bittet Sie um Dateien.", none: "Hier sind keine Dateien.",
     mark: "Link {id} · {day}",
   },
 };
@@ -448,6 +450,18 @@ function inside(path) {
 
 const count = (n) => (n === 1 ? say("one") : say("files", { n: new Intl.NumberFormat(LANGUAGE).format(n) }));
 
+/** A link without a file: somebody asks for files, or the last one was removed. */
+function showNone() {
+  run.over = true;
+  show(
+    heading(list.title || say("title")),
+    message(list.message),
+    facts(say(list.takes ? "asked" : "none"), list.ends && say("until", { day: day(list.ends) })),
+    broken(),
+    list.app ? el("div", { class: "row" }, toDrive(list.takes ? { class: "button main" } : {})) : null,
+  );
+}
+
 function showFolder(path) {
   run.over = true;
   const { folders, files } = inside(path);
@@ -488,7 +502,8 @@ function render(place) {
   // By its name: a live folder may have another list by now.
   const file = place && place.file !== undefined ? list.files.findIndex(({ name }) => name === place.file) : -1;
   const path = place?.path && list.files.some(({ name }) => name.startsWith(place.path)) ? place.path : list.root;
-  if (list.files.length === 1) showFile(0, false);
+  if (list.files.length === 0) showNone();
+  else if (list.files.length === 1) showFile(0, false);
   else if (file >= 0) showFile(file, true);
   else showFolder(path);
 }

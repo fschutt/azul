@@ -265,6 +265,7 @@ fn by_the_order(c: &Ctx<'_>, counted: &[MemberId]) -> Result<When, Refusal> {
         | Op::App { .. }
         | Op::GroupKind { .. }
         | Op::GroupRename { .. }
+        | Op::Rename { .. }
         | Op::GroupState { .. }
         | Op::GroupRole { .. }
         | Op::DeviceRefuse { .. }
@@ -437,6 +438,7 @@ fn facts(c: &Ctx<'_>) -> PersonFacts {
         | Op::App { .. }
         | Op::GroupKind { .. }
         | Op::GroupRename { .. }
+        | Op::Rename { .. }
         | Op::GroupState { .. }
         | Op::GroupRole { .. }
         | Op::DeviceRefuse { .. }
@@ -495,6 +497,7 @@ fn gives(c: &Ctx<'_>) -> Gives {
         | Op::App { .. }
         | Op::GroupKind { .. }
         | Op::GroupRename { .. }
+        | Op::Rename { .. }
         | Op::GroupState { .. }
         | Op::GroupRole { .. }
         | Op::DeviceRefuse { .. }

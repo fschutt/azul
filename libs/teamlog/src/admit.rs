@@ -58,8 +58,8 @@ use crate::devices::{Device, DeviceState};
 use crate::invite::{check_join, JoinArgs};
 use crate::members::{Member, MemberState, MOST_AWAY};
 use crate::ops::{
-    names_hash, AppName, EntitlementVersion, EscrowReason, GroupKind, GroupRole, GroupState, Op,
-    OpName, PolicyScope, UnknownOp, Wipe, APP_BODY_MAX,
+    names_hash, AppName, EntitlementVersion, EscrowReason, GroupKind, GroupRole, GroupState,
+    NameOf, Op, OpName, PolicyScope, UnknownOp, Wipe, APP_BODY_MAX,
 };
 use crate::order::{
     counts_in_the_order, counts_in_the_order_from, has_the_role_above, since_when, whom_it_is_about,
@@ -1043,6 +1043,7 @@ fn what_it_does(state: &TeamState, op: &Op) -> Gives {
         | Op::App { .. }
         | Op::GroupKind { .. }
         | Op::GroupRename { .. }
+        | Op::Rename { .. }
         | Op::GroupState { .. }
         | Op::GroupRole { .. }
         | Op::MemberRekey { .. }
@@ -1094,6 +1095,7 @@ fn signs_with_a_way_back(op: OpName) -> MaySign {
         | OpName::GroupMove
         | OpName::GroupKind
         | OpName::GroupRename
+        | OpName::Rename
         | OpName::GroupState
         | OpName::GroupRole
         | OpName::GroupRekey
@@ -1360,6 +1362,31 @@ pub struct IfSent {
     pub after: TeamState,
 }
 
+/// Whether an order can still go to the servers, and how. It looks at the log only, and not at who has signed the order.
+///
+/// # Errors
+///
+/// The log has gone on, and the order cannot be carried ([`Refusal::Chain`]), or it does not count any more, for example
+/// [`Refusal::ChangedSince`].
+///
+/// Implements planning/architecture.md section 5.9 (`order_carry`).
+///
+/// Caller: [`if_sent`]; a device before it looks at the signatures of an order.
+pub fn how_it_goes(state: &TeamState, order: &RawEntry, now: Stamp) -> Result<Goes, Refusal> {
+    let settled = settled_to(state, now);
+    let Err(why) = check_chain(&settled, &meta_of(order), now) else {
+        return Ok(Goes::ByItself);
+    };
+    // One that cannot be carried goes in by itself or not at all.
+    let Ok(carried) = CarriedOrder::read(&order.preimage) else {
+        return Err(why);
+    };
+    let first = first_signer(&order.signer);
+    let beside = order.cosigs.iter().map(|(by, _)| by);
+    still_counts(&settled, &carried, first.iter().chain(beside), now)?;
+    Ok(Goes::Carried)
+}
+
 /// Asks the rules about an order that is still with the people who sign it. `p` is the order itself, checked against `state`.
 ///
 /// A device asks this before anybody sends something, and also when it belongs to nobody who has signed yet. Example: Anna's
@@ -1376,25 +1403,21 @@ pub struct IfSent {
 ///
 /// Caller: `azul-storage-client` (`AdminOrder`).
 pub fn if_sent(state: &TeamState, p: &Proposal, now: Stamp) -> Result<IfSent, Refusal> {
-    let mut after = settled_to(state, now).into_owned();
     let e = p.entry();
-    let by_itself = check_chain(&after, &meta_of(e), now);
-    let (goes, admitted) = match (by_itself, CarriedOrder::read(&e.preimage)) {
-        (Ok(()), _) => (Goes::ByItself, admit(&after, p, now)?),
-        // It goes in by itself or not at all.
-        (Err(why), Err(_)) => return Err(why),
-        (Err(why), Ok(order)) => {
-            let last = after.head().ok_or(why)?;
-            let first = first_signer(&e.signer);
-            let beside = e.cosigs.iter().map(|(by, _)| by);
-            still_counts(&after, &order, first.iter().chain(beside), now)?;
+    let goes = how_it_goes(state, e, now)?;
+    let mut after = settled_to(state, now).into_owned();
+    let admitted = match goes {
+        Goes::ByItself => admit(&after, p, now)?,
+        Goes::Carried => {
+            let full = Refusal::Chain(ChainRefusal::Full);
+            let last = after.head().ok_or(Refusal::NotOfThisLog)?;
             let next = EntryMeta {
-                seq: last.seq.next().ok_or(Refusal::Chain(ChainRefusal::Full))?,
+                seq: last.seq.next().ok_or(full)?,
                 prev: last.hash,
                 epoch: after.tip().epoch(),
                 ..meta_of(e)
             };
-            (Goes::Carried, ordered(&after, p, next, now)?)
+            ordered(&after, p, next, now)?
         }
     };
     let gives = admitted.gives();
@@ -1513,6 +1536,7 @@ pub(crate) fn still_allowed(
         | Op::App { .. }
         | Op::GroupKind { .. }
         | Op::GroupRename { .. }
+        | Op::Rename { .. }
         | Op::GroupState { .. }
         | Op::GroupRole { .. }
         | Op::DeviceRefuse { .. }
@@ -1621,6 +1645,7 @@ fn authorize(c: &Ctx<'_>) -> Result<Vec<MemberId>, Refusal> {
         Op::GroupMove { group, new_parent } => group_move(c, group, new_parent),
         Op::GroupKind { group, kind } => group_kind(c, group, *kind),
         Op::GroupRename { group } => group_rename(c, group),
+        Op::Rename { who } => rename(c, who),
         Op::GroupState { group, state, ends } => group_state(c, group, *state, *ends),
         Op::GroupRole {
             group,
@@ -2077,10 +2102,60 @@ fn group_rename(c: &Ctx<'_>, group: &GroupId) -> Result<Vec<MemberId>, Refusal> 
     if c.state.groups().kind_of(group) == GroupKind::Everyone {
         return Err(args("the everyone group is never renamed"));
     }
-    if c.names.is_none_or(|name| name == names_hash(&[])) {
-        return Err(args("a rename signs a new name"));
-    }
+    signs_a_new_name(c)?;
     Ok(Vec::new())
+}
+
+/// An order that changes a name and has none beside it would leave the old one there, and everybody would think that it is new.
+fn signs_a_new_name(c: &Ctx<'_>) -> Result<(), Refusal> {
+    if c.names.is_none_or(|name| name == names_hash(&[])) {
+        Err(args("a rename signs a new name"))
+    } else {
+        Ok(())
+    }
+}
+
+/// `rename` | a member: whoever may change his role, so an owner or admin, or a group admin for somebody of his subtree, and
+/// for himself only an owner; the device of a person: that person; the device of an app: as for a member | the entry signs the
+/// hash of a new name | none.
+///
+/// Example: an admin who names the devices of others could call his own phone "Anna's phone" and hers "old, please lock".
+fn rename(c: &Ctx<'_>, who: &NameOf) -> Result<Vec<MemberId>, Refusal> {
+    match who {
+        NameOf::Member { member } => may_name(c, member)?,
+        NameOf::Device { device } => {
+            let found = c.state.device(device).ok_or(Refusal::SubjectUnknown)?;
+            if found.state == DeviceState::Revoked {
+                return Err(Refusal::Invalid(Invalid::DeviceRevoked));
+            }
+            match c.subject(&found.member)?.kind {
+                MemberKind::App => may_name(c, &found.member)?,
+                MemberKind::Person => match gate(c, row(OpName::Rename), Some(&found.member))? {
+                    Gate::Own => {}
+                    Gate::Role(_) | Gate::ByGroupRole | Gate::Delegate => return Err(c.no_role()),
+                },
+            }
+        }
+    }
+    signs_a_new_name(c)?;
+    Ok(Vec::new())
+}
+
+/// Whether the signer may say what this member is called.
+fn may_name(c: &Ctx<'_>, member: &MemberId) -> Result<(), Refusal> {
+    let g = gate(c, row(OpName::Rename), None)?;
+    let subject = c.subject(member)?;
+    if subject.state == MemberState::Removed {
+        return Err(Refusal::Invalid(Invalid::WrongMemberState(subject.state)));
+    }
+    if !reach_member(c, &g, member) {
+        return Err(c.out_of_scope());
+    }
+    let signer = c.signer_role().ok_or_else(|| c.no_role())?;
+    if !role_touchable(signer, subject.role) {
+        return Err(c.no_role());
+    }
+    not_too_new(c, subject)
 }
 
 /// `group_state` | admin; group_admin for a group of its subtree; an owner of the group or of one above it

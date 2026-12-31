@@ -298,13 +298,14 @@ extern "C" fn on_way(mut data: RefAny, _info: CallbackInfo, state: SegmentedStat
 }
 
 extern "C" fn on_line(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
-    let _ = with_app(&mut data, |s, _| {
+    let update = with_app(&mut data, |s, _| {
         if let Some(editor) = s.editor.as_mut() {
             editor.space.line = state.get_text().as_str().to_string();
         }
+        Update::DoNothing
     });
     OnTextInputReturn {
-        update: Update::DoNothing,
+        update: update.unwrap_or(Update::DoNothing),
         valid: TextInputValid::Yes,
     }
 }

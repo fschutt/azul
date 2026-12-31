@@ -110,7 +110,7 @@ fn an_account_that_is_not_ready_gets_no_code_and_stays() {
     }
 }
 
-/// One server says no, and the next one may still take the device. So AzMail signs its end only when the device is out, or when the person wants it.
+/// One server says no, and the next one may still take the device. So AzMail signs its end only when the person wants it.
 #[test]
 fn a_device_leaves_its_account_only_when_it_is_out_or_the_person_says_so() {
     use azcloud_kit::devices::{Closed, Ended, Said};
@@ -127,13 +127,13 @@ fn a_device_leaves_its_account_only_when_it_is_out_or_the_person_says_so() {
         for fault in [Fault::InUse, Fault::NoSpaceKnown, Fault::NotConfirmed, Fault::Busy] {
             assert_eq!(next(&fault, if_closed), Next::Stays, "{fault}");
         }
-        assert_eq!(next(&Fault::SignedOut(Ended::TakenOut), if_closed), Next::Leaves(devices::IfClosed::Ask));
+        assert_eq!(next(&Fault::SignedOut(Ended::TakenOut), if_closed), Next::LeavesIfOut);
         assert_eq!(next(&Fault::Waits { until: None }, if_closed), Next::Waits(None));
     }
     for closed in [Closed::Locked, Closed::Banned] {
         let closed = Fault::NoCredential(Refused::Closed(closed));
         assert_eq!(next(&closed, IfClosed::Ask), Next::AsksHer);
-        assert_eq!(next(&closed, IfClosed::Remove), Next::Leaves(devices::IfClosed::RemoveAnyway));
+        assert_eq!(next(&closed, IfClosed::Remove), Next::LeavesTheClosed);
     }
 }
 
