@@ -11,8 +11,8 @@ use azlin_wire::{
     limits::{LOG_ENDS_BODY_MOST, RECORDS_BODY_MOST},
     values::RecordCount,
     verbs::{
-        LogAppend, LogAppendAnswer, LogEntryKind, LogGet, LogPage, LogWanted, LoggedRecord,
-        Records, RecordsOf, Rest,
+        GuestPlaces, LogAppend, LogAppendAnswer, LogEntryKind, LogGet, LogPage, LogWanted,
+        LoggedRecord, Records, RecordsOf, Rest,
     },
 };
 use bytes::Bytes;
@@ -208,6 +208,60 @@ impl Client {
             LogPage::Ends | LogPage::NoEnds | LogPage::Records { .. } | LogPage::InPacks { .. } => {
                 Err(odd(()))
             }
+        }
+    }
+
+    /// How far the author of the key with this number had read the log of each guest's account. `named` is what the entry of that key in the
+    /// member list says about the table.
+    ///
+    /// Nobody but the author has signed it: the entry names its hash, so a server can hold it back and cannot change it.
+    ///
+    /// `None`: no server shows this table. Up to three of them were asked.
+    ///
+    /// # Errors
+    ///
+    /// The storage could not be asked.
+    pub async fn log_guests_of_key(
+        &self,
+        space: SpaceId,
+        key_epoch: Epoch,
+        named: &TableName,
+    ) -> Result<Option<GuestPlaces>, NotDone> {
+        self.until_stopped(Box::pin(async {
+            let mut teller = Teller::default();
+            loop {
+                let asked = Box::pin(self.guests_by(space, key_epoch, named, &mut teller)).await;
+                match asked {
+                    Ok(table) => return Ok(Some(table)),
+                    Err(why) if teller.asks_another(&why) => {}
+                    Err(NotDone::NoAnswer(Lost::Odd)) => return Ok(None),
+                    Err(why) => return Err(why),
+                }
+            }
+        }))
+        .await
+    }
+
+    async fn guests_by(
+        &self,
+        space: SpaceId,
+        key_epoch: Epoch,
+        named: &TableName,
+        teller: &mut Teller,
+    ) -> Result<GuestPlaces, NotDone> {
+        let what = LogWanted::GuestsOfKey { key_epoch };
+        let (page, body) = self.log_page(space, what, teller).await?;
+        match page {
+            LogPage::Guests if TableName::of(&body) == *named => {
+                let table = Claimed::<GuestPlaces>::read(&body).map_err(odd)?;
+                Ok(table.to_check())
+            }
+            LogPage::Guests
+            | LogPage::NoGuests
+            | LogPage::Ends
+            | LogPage::NoEnds
+            | LogPage::Records { .. }
+            | LogPage::InPacks { .. } => Err(odd(())),
         }
     }
 
