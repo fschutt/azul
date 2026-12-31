@@ -5,11 +5,10 @@
 //! here, before he writes his first entry.
 //!
 //! That there was a restore is no secret: its number stands in every signed head. How far the log of a team went is one. So the record shows
-//! that row to whoever may read this log, and to nobody else.
-//!
-//! In a space there is one more reason to have it. Carol of another company is a guest in Anna's folder, and the entries of its member list name places
-//! in the logs of both companies. Whether such an entry is from before the restore Anna's device finds out with the row of Carol's company. So whoever
-//! reads in the space gets the row of every account that its list names.
+//! that row to two kinds of people only:
+//! - whoever may read this log;
+//! - whoever reads in a space whose member list names the account. Carol of another company is a guest in Anna's folder, and the entries of its list
+//!   name places in the logs of both companies. Whether such an entry is from before the restore Anna's device finds out with the row of Carol's company.
 
 use azlin_regbase::{AccountId, LeaderTime, SpaceId};
 use azlin_registry::check::may;

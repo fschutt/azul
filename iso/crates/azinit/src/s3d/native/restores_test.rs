@@ -160,6 +160,35 @@ fn a_guest_and_her_host_get_the_row_of_each_other() {
     assert!(matches!(asks(&rows, owner, eight), InSpace::NoRestore));
 }
 
+/// Bob's company opened its account after the storage came back, and Bob is a guest in Anna's folder now. RED when her device hears that the folder
+/// does not name him: it would take his entries for those of a stranger. The record without a row says that his log began after the restore.
+#[test]
+fn a_guest_whose_account_is_younger_than_the_copy_has_no_row() {
+    let anna = opened_by(ANNA);
+    let mut rows = came_back(&anna);
+    let owner = anna.owner.who.account;
+    let bobs = Fixture::new().account_row(BOB, AccountKind::Team);
+    rows.seed(&[
+        Change::PutAccount(bobs),
+        Change::AddEntry(first_entry(BOB)),
+        guest_of(BOB, owner),
+    ]);
+    let there = record_in_space(&rows, &owner, &HERS, &BOB, Setting::Unset).unwrap();
+    let InSpace::Record(record) = there else {
+        panic!("the folder names Bob: {there:?}");
+    };
+    assert_eq!((record.number, logs_in(&record)), (NUMBER, vec![]));
+    let of = WhoseRow::InSpace {
+        space: HERS,
+        account: BOB,
+    };
+    let number = Setting::Unset;
+    assert_eq!(
+        RestoreGet { number, of }.check_record(&record, None),
+        Ok(())
+    );
+}
+
 /// The operator has set back the files of one space with the restore 9. RED when anybody gets its record: it names the space.
 #[test]
 fn the_record_of_one_space_is_not_given_to_anybody() {
