@@ -26,6 +26,7 @@
 //! | `people.rs` | inviting another person, and sharing a space with her |
 //! | `coming.rs` | somebody comes in who was invited |
 //! | `keep.rs` | new keys after somebody has gone, and the keys for whoever has come |
+//! | `key_round.rs` | all of that for the account and each of its spaces, again and again |
 //! | `paying.rs` | paying for a new account, for the next months and for more storage |
 //! | `months.rs` | where the orders and the months of an account are kept |
 //! | `sign_out.rs` | this computer goes, and deletes its keys |
@@ -56,6 +57,7 @@ mod folder;
 mod is_out;
 mod join;
 mod keep;
+mod key_round;
 mod link_drive;
 mod link_visit;
 mod links;
@@ -105,6 +107,7 @@ pub use folder::{client_folder, connect, here, Account, AccountFolder, Here, Sta
 pub use is_out::{leaves_if_out, IfOut};
 pub use join::{Joining, Shown};
 pub use keep::{KeysNow, SpaceKeyNow};
+pub use key_round::{KeyClock, KeyRound, KeysLeft};
 pub use link_drive::LinkDrive;
 pub use link_visit::{Does, LinkVisit, NoFile};
 pub use links::{LinkFault, MadeLink, MyLinks, Renewed, Share, SpaceLinks};
