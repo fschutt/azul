@@ -499,7 +499,9 @@ impl Ask for RestoreGet {
     /// says how many rows it has, that is how many logs the storage had on that day: about two for each space and one for each account. The number is
     /// signed, so it cannot be left out for a stranger. The hashes in it tell him nothing.
     ///
-    /// The row of another account is for whoever reads in the space. The entries of its list of members name places in the log of that account already.
+    /// The row of another account is for whoever reads in the space. The entries of its list of members name places in the log of that account already. The
+    /// row tells one number more: how long that log was on the day of the copy. Example: the list names place 25 in the log of Carol's company, and the row
+    /// says 900. That holds too for an account whose guests left the space long ago. It is a count, and it names nobody.
     fn right(&self) -> Right {
         match self.of {
             WhoseRow::Own => Right::Anybody,
