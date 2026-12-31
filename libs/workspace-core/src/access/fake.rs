@@ -2,13 +2,13 @@
 //! off, can miss a change on one of its machines, and can come back with an old copy of itself.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
 use crate::{
     access::{
-        model::{Account, AccountUse, Aside, Entry, Names, Passwords, Place, Ref, RefKind, Seen, Stops},
+        model::{Account, AccountUse, Aside, Entry, Names, Place, Ref, RefKind, Refs, Seen, Session, SessionBy, Sessions, Stops},
         seam::{AccessSystems, Off, Take, Taken},
     },
     words::Words,
@@ -21,6 +21,27 @@ struct Door {
     shows: String,
 }
 
+/// An account of a server.
+#[derive(Clone, Debug)]
+struct Login {
+    usage: AccountUse,
+    /// The fingerprints that sign in as this account. `None`: every key of the server does.
+    keys: Option<Vec<String>>,
+    /// The fingerprints that were taken out of it.
+    had: Vec<String>,
+    programs: Vec<String>,
+    /// What ran before all programs of the account were ended.
+    stopped: Vec<String>,
+    /// A key that a program of the account writes into its file again, and what somebody shows who has it.
+    writes: Option<Door>,
+}
+
+impl Default for Login {
+    fn default() -> Login {
+        Login { usage: AccountUse::Shared, keys: None, had: Vec::new(), programs: Vec::new(), stopped: Vec::new(), writes: None }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct System {
     doors: Vec<Door>,
@@ -30,12 +51,41 @@ struct System {
     hours: Option<u64>,
     open_mode: Option<String>,
     passwords: bool,
-    /// Raised by every lock: the mark of a mailbox.
-    locks: u64,
-    /// What runs for an account of a server.
-    programs: BTreeMap<String, Vec<String>>,
-    /// The same of accounts that ended.
-    stopped: BTreeMap<String, Vec<String>>,
+    /// Raised by every lock and every new administrator's password.
+    made: u64,
+    accounts: BTreeMap<String, Login>,
+    /// The open SSH sessions, and what shows that somebody sits in one.
+    sessions: Vec<(Session, String)>,
+    /// The server cannot say which sessions there are.
+    hides_sessions: bool,
+}
+
+impl System {
+    fn is_there(&self, item: &Ref) -> bool {
+        let runs = |(name, login): (&String, &Login)| starts(name, login).iter().any(|one| one.same(item));
+        self.doors.iter().any(|door| door.entry.item.same(item)) || self.accounts.iter().any(runs)
+    }
+
+    /// The fingerprints that sign in as an account.
+    fn keys_of(&self, login: &Login) -> Vec<String> {
+        let here = || self.doors.iter().filter(|door| door.entry.item.kind == RefKind::SshKey).map(|door| door.entry.item.id.clone());
+        match &login.keys {
+            None => here().collect(),
+            Some(keys) => here().filter(|key| keys.contains(key)).collect(),
+        }
+    }
+
+    /// Ends the programs of an account. They can start again.
+    fn end(&mut self, account: &str) -> Option<Aside> {
+        let login = self.accounts.get_mut(account)?;
+        // whatever wrote the key back was one of them
+        login.writes = None;
+        let programs = std::mem::take(&mut login.programs);
+        login.stopped.extend(programs);
+        self.sessions.retain(|(session, _)| session.account != account);
+        let login = self.accounts.get(account)?;
+        Some(Aside { account: account.to_string(), programs: Names::Of(login.stopped.clone()) })
+    }
 }
 
 /// The stand-in.
@@ -60,52 +110,95 @@ impl FakeSystems {
         self.places.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Changes a place, which is made when there is none.
+    fn change<T>(&self, place: &Place, how: impl FnOnce(&mut System) -> T) -> T {
+        how(self.all().entry(place.clone()).or_default())
+    }
+
     /// Adds a thing that opens `place` for whoever shows `shows`.
     pub fn door(&self, place: &Place, item: Ref, person: Option<&str>, shows: &str) {
-        let door = Door { entry: Entry { item, person: person.map(str::to_string), made_at: None }, shows: shows.to_string() };
-        self.all().entry(place.clone()).or_default().doors.push(door);
+        self.entry(place, Entry { person: person.map(str::to_string), ..Entry::of(item) }, shows);
+    }
+
+    /// [`Self::door`], with everything that the place says about it.
+    pub fn entry(&self, place: &Place, entry: Entry, shows: &str) {
+        let door = Door { entry, shows: shows.to_string() };
+        self.change(place, |system| system.doors.push(door));
+    }
+
+    /// Somebody at the system takes a thing away by hand.
+    pub fn close(&self, place: &Place, item: &Ref) {
+        self.change(place, |system| system.doors.retain(|door| !door.entry.item.same(item)));
     }
 
     /// Makes a place known with nothing in it.
     pub fn place(&self, place: &Place) {
-        self.all().entry(place.clone()).or_default();
+        self.change(place, |_| ());
     }
 
     /// A program runs for an account of a server. Every key of the server signs in as this account.
     pub fn program(&self, place: &Place, account: &str, name: &str) {
-        self.all().entry(place.clone()).or_default().programs.entry(account.to_string()).or_default().push(name.to_string());
+        self.change(place, |system| system.accounts.entry(account.to_string()).or_default().programs.push(name.to_string()));
+    }
+
+    /// Only these keys sign in as the account.
+    pub fn account(&self, place: &Place, account: &str, usage: AccountUse, keys: &[&str]) {
+        self.change(place, |system| {
+            let login = system.accounts.entry(account.to_string()).or_default();
+            (login.usage, login.keys) = (usage, Some(keys.iter().map(|key| (*key).to_string()).collect()));
+        });
+    }
+
+    /// A program of the account writes the key into its file again, each time that it is taken out.
+    pub fn writes_back(&self, place: &Place, account: &str, item: Ref, shows: &str) {
+        let door = Door { entry: Entry::of(item), shows: shows.to_string() };
+        self.change(place, |system| system.accounts.entry(account.to_string()).or_default().writes = Some(door));
+    }
+
+    /// Somebody signed in at a server and stays there. Whoever is in it shows `shows`.
+    pub fn session(&self, place: &Place, account: &str, name: &str, by: SessionBy, shows: &str) {
+        let session = Session { item: Ref::new(RefKind::Session, format!("{account}/{name}"), account), account: account.to_string(), by };
+        self.change(place, |system| {
+            system.accounts.entry(account.to_string()).or_default();
+            system.sessions.push((session, shows.to_string()));
+        });
+    }
+
+    /// The server says which sessions there are, or that it does not know.
+    pub fn hide_sessions(&self, place: &Place, hides: bool) {
+        self.change(place, |system| system.hides_sessions = hides);
     }
 
     /// What runs for an account of a server.
     #[must_use]
     pub fn programs(&self, place: &Place, account: &str) -> Vec<String> {
-        self.all().get(place).and_then(|s| s.programs.get(account)).cloned().unwrap_or_default()
+        self.all().get(place).and_then(|system| system.accounts.get(account)).map(|login| login.programs.clone()).unwrap_or_default()
     }
 
     /// Changes how a place is.
     pub fn set(&self, place: &Place, hours: Option<u64>, open_mode: Option<&str>, passwords: bool) {
-        let mut all = self.all();
-        let system = all.entry(place.clone()).or_default();
-        system.hours = hours;
-        system.open_mode = open_mode.map(str::to_string);
-        system.passwords = passwords;
+        self.change(place, |system| {
+            system.hours = hours;
+            system.open_mode = open_mode.map(str::to_string);
+            system.passwords = passwords;
+        });
     }
 
     /// Switches a place off or on.
     pub fn switch(&self, place: &Place, on: bool) {
-        self.all().entry(place.clone()).or_default().off = !on;
+        self.change(place, |system| system.off = !on);
     }
 
     /// A machine of the place stops taking changes and keeps what it has, or catches up.
     pub fn behind(&self, place: &Place, machine: &str, is_behind: bool) {
-        let mut all = self.all();
-        let system = all.entry(place.clone()).or_default();
-        if is_behind {
-            let doors = system.doors.clone();
-            system.behind.insert(machine.to_string(), doors);
-        } else {
-            system.behind.remove(machine);
-        }
+        self.change(place, |system| {
+            if is_behind {
+                let doors = system.doors.clone();
+                system.behind.insert(machine.to_string(), doors);
+            } else {
+                system.behind.remove(machine);
+            }
+        });
     }
 
     /// What the place is now, to bring back later.
@@ -119,10 +212,12 @@ impl FakeSystems {
         self.all().insert(place.clone(), copy.0);
     }
 
-    /// Whether `shows` opens the place, on any of its machines. A place that is off opens for nobody.
+    /// Whether `shows` opens the place, on any of its machines, or somebody who shows it is in it. A place that is off opens for nobody.
     #[must_use]
     pub fn opens(&self, place: &Place, shows: &str) -> bool {
-        self.all().get(place).is_some_and(|s| !s.off && s.doors.iter().chain(s.behind.values().flatten()).any(|d| d.shows == shows))
+        let all = self.all();
+        let Some(system) = all.get(place).filter(|system| !system.off) else { return false };
+        system.doors.iter().chain(system.behind.values().flatten()).any(|door| door.shows == shows) || system.sessions.iter().any(|(_, sits)| sits == shows)
     }
 
     /// What was asked, in order: `take <place>`.
@@ -140,59 +235,111 @@ impl FakeSystems {
 #[derive(Clone, Debug)]
 pub struct OldCopy(System);
 
+/// What runs in an account.
+fn starts(account: &str, login: &Login) -> Vec<Ref> {
+    login.programs.iter().map(|program| Ref::new(RefKind::Starts, format!("{account}/unit/{program}"), program.as_str())).collect()
+}
+
+/// What the list of a server says about its accounts.
+fn accounts(system: &System) -> Vec<Account> {
+    let of = |names: &[String]| Names::Of(names.to_vec());
+    let account = |(name, login): (&String, &Login)| Account {
+        name: name.clone(),
+        usage: login.usage,
+        keys: system.keys_of(login),
+        had: login.had.clone(),
+        stops: Stops { services: of(&login.programs), jobs: of(&[]), root_jobs: of(&[]), sites: of(&[]) },
+        starts: Refs::Of(starts(name, login)),
+    };
+    system.accounts.iter().map(account).collect()
+}
+
 impl AccessSystems for FakeSystems {
     fn look(&self, place: &Place) -> Result<Seen, Off> {
         let all = self.all();
-        let system = all.get(place).filter(|s| !s.off).ok_or_else(off)?;
+        let system = all.get(place).filter(|system| !system.off).ok_or_else(off)?;
         let mut entries: Vec<Entry> = Vec::new();
         for door in &system.doors {
-            if !entries.iter().any(|e| e.item.same(&door.entry.item)) {
+            if !entries.iter().any(|entry| entry.item.same(&door.entry.item)) {
                 entries.push(door.entry.clone());
             }
         }
-        let keys: Vec<String> = entries.iter().filter(|e| e.item.kind == RefKind::SshKey).map(|e| e.item.id.clone()).collect();
-        let of = |names: &[String]| Names::Of(names.to_vec());
-        let stops = |programs: &[String]| Stops { services: of(programs), jobs: of(&[]), root_jobs: of(&[]), sites: of(&[]) };
-        let account = |(name, programs): (&String, &Vec<String>)| Account { name: name.clone(), usage: AccountUse::Shared, keys: keys.clone(), stops: stops(programs) };
-        let accounts = system.programs.iter().map(account).collect();
-        Ok(Seen { entries, accounts, cut: false, hours: system.hours, open_mode: system.open_mode.clone(), passwords: if system.passwords { Passwords::Taken } else { Passwords::KeysOnly }, partial: false, outside: Vec::new(), missed: system.behind.keys().cloned().collect(), ..Seen::default() })
+        let is_server = matches!(place, Place::Shell { .. });
+        if is_server && system.passwords {
+            entries.push(Entry::of(Ref::new(RefKind::PasswordSignIn, "", "")));
+        }
+        let sessions = match system.hides_sessions {
+            _ if !is_server => Sessions::NotAsked,
+            true => Sessions::NotKnown,
+            false => Sessions::Of(system.sessions.iter().map(|(session, _)| session.clone()).collect()),
+        };
+        Ok(Seen {
+            entries,
+            own: Vec::new(),
+            part: Seen::missed(system.behind.keys().cloned().collect()).into_iter().collect(),
+            hours: system.hours,
+            open_mode: system.open_mode.clone(),
+            accounts: accounts(system),
+            sessions,
+        })
     }
 
     fn take(&self, take: &Take) -> Result<Taken, Off> {
         self.called("take", &take.place);
         let mut all = self.all();
-        let system = all.get_mut(&take.place).filter(|s| !s.off).ok_or_else(off)?;
-        let theirs = |door: &Door| {
-            take.items.iter().any(|i| i.same(&door.entry.item)) || (take.whole && door.entry.person.as_deref().is_some_and(|p| take.person.is(p)))
-        };
-        let gone: BTreeSet<Ref> = system.doors.iter().filter(|d| theirs(d)).map(|d| d.entry.item.clone()).chain(take.items.iter().cloned()).collect();
-        let mailbox = gone.iter().any(|i| i.kind == RefKind::Mailbox);
-        let mut marks = Vec::new();
-        if mailbox {
-            system.locks += 1;
-            let label = format!("lock-{}", system.locks);
-            // a mailbox stays, with a password that nobody knows
-            for door in system.doors.iter_mut().filter(|d| d.entry.item.kind == RefKind::Mailbox && theirs(d)) {
-                door.shows = format!("known to nobody {label}");
-                door.entry.item.label.clone_from(&label);
-            }
-            marks = gone.iter().filter(|i| i.kind == RefKind::Mailbox).map(|i| (i.id.clone(), label.clone())).collect();
+        let system = all.get_mut(&take.place).filter(|system| !system.off).ok_or_else(off)?;
+        let mut taken = Taken::default();
+        for account in &take.accounts {
+            taken.kept.extend(system.end(account).filter(|aside| aside.programs != Names::Of(Vec::new())));
         }
-        system.doors.retain(|d| d.entry.item.kind == RefKind::Mailbox || !theirs(d));
-        let mut kept = Vec::new();
-        for account in gone.iter().filter(|i| i.kind == RefKind::ServerAccount).map(|i| &i.id) {
-            if let Some(programs) = system.programs.remove(account) {
-                kept.push(Aside { account: account.clone(), programs: Names::Of(programs.clone()) });
-                system.stopped.insert(account.clone(), programs);
+        for item in &take.items {
+            match item.kind {
+                // a mailbox stays, with a password that nobody knows, and whatever else opens it ends
+                RefKind::Mailbox => {
+                    system.made += 1;
+                    let mark = format!("lock-{}", system.made);
+                    for door in system.doors.iter_mut().filter(|door| door.entry.item.same(item)) {
+                        door.shows = format!("known to nobody {mark}");
+                        door.entry.item.label.clone_from(&mark);
+                    }
+                    let opens_it = |door: &Door| !matches!(door.entry.item.kind, RefKind::Mailbox | RefKind::MailRights) && door.entry.person.as_deref().is_some_and(|address| address.eq_ignore_ascii_case(&item.id));
+                    system.doors.retain(|door| !opens_it(door));
+                    taken.marks.push((item.id.clone(), mark));
+                }
+                RefKind::AdminPassword => {
+                    system.made += 1;
+                    let id = format!("{:016}", system.made);
+                    for door in system.doors.iter_mut().filter(|door| door.entry.item.same(item)) {
+                        door.shows = format!("known to nobody {id}");
+                        door.entry.item.id.clone_from(&id);
+                    }
+                }
+                RefKind::Session => system.sessions.retain(|(session, _)| !session.item.same(item)),
+                RefKind::SshKey => {
+                    let signs_in = |system: &System, login: &Login| system.keys_of(login).contains(&item.id);
+                    let opened: Vec<String> = system.accounts.iter().filter(|(_, login)| signs_in(system, login)).map(|(name, _)| name.clone()).collect();
+                    system.doors.retain(|door| !door.entry.item.same(item));
+                    system.sessions.retain(|(session, _)| !opened.contains(&session.account));
+                    for (name, login) in system.accounts.iter_mut().filter(|(name, _)| opened.contains(name)) {
+                        login.had.push(item.id.clone());
+                        if let Some(door) = login.writes.as_ref().filter(|door| door.entry.item.same(item)) {
+                            system.doors.push(door.clone());
+                            taken.back.push(Account { name: name.clone(), usage: login.usage, keys: vec![item.id.clone()], had: Vec::new(), stops: Stops::default(), starts: Refs::NotKnown });
+                        }
+                    }
+                }
+                _ => system.doors.retain(|door| !door.entry.item.same(item)),
             }
+            let is_left = item.kind != RefKind::Mailbox && system.is_there(item);
+            if is_left { taken.left.push(item.clone()) } else { taken.gone.push(item.clone()) }
         }
-        Ok(Taken { gone: gone.into_iter().collect(), missed: system.behind.keys().cloned().collect(), kept, marks, ..Taken::default() })
+        Ok(taken)
     }
 
     fn limit_hours(&self, place: &Place, hours: u64) -> Result<Vec<String>, Off> {
         self.called("hours", place);
         let mut all = self.all();
-        let system = all.get_mut(place).filter(|s| !s.off).ok_or_else(off)?;
+        let system = all.get_mut(place).filter(|system| !system.off).ok_or_else(off)?;
         system.hours = Some(system.hours.map_or(hours, |h| h.min(hours)));
         Ok(system.behind.keys().cloned().collect())
     }
@@ -201,9 +348,10 @@ impl AccessSystems for FakeSystems {
         let place = Place::Shell { server: server.to_string() };
         self.called("start", &place);
         let mut all = self.all();
-        let system = all.get_mut(&place).filter(|s| !s.off).ok_or_else(off)?;
-        if let Some(programs) = system.stopped.remove(account) {
-            system.programs.insert(account.to_string(), programs);
+        let system = all.get_mut(&place).filter(|system| !system.off).ok_or_else(off)?;
+        if let Some(login) = system.accounts.get_mut(account) {
+            let programs = std::mem::take(&mut login.stopped);
+            login.programs.extend(programs);
         }
         Ok(Vec::new())
     }

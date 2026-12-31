@@ -242,6 +242,11 @@ impl Job {
         out
     }
 
+    /// How many things it has in the saved file. One that ended keeps only what a person said stays.
+    fn count(&self) -> usize {
+        self.ways.len() + self.open_steps().count() + if self.is_ended() { 0 } else { self.places.len() }
+    }
+
     /// A worker has it now.
     fn begin(&mut self, what: &StartWhat) {
         match what {
@@ -360,9 +365,9 @@ impl Book {
         format!("acc-{}", self.counter)
     }
 
-    /// How many things are open in all jobs together.
-    fn open_count(&self) -> usize {
-        self.jobs.iter().map(|job| job.open_ways().count() + job.open_steps().count() + if job.is_ended() { 0 } else { job.places.len() }).sum()
+    /// How many things all jobs together have in the saved file, without the job `except`.
+    fn count(&self, except: &str) -> usize {
+        self.jobs.iter().filter(|job| job.id != except).map(Job::count).sum()
     }
 
     /// Adds a job. With nothing to do there is none. Finished jobs make room, open ones never do.
@@ -370,7 +375,7 @@ impl Book {
         if new.works.is_empty() && new.places.is_empty() && new.cause != Cause::Removed {
             return Ok(None);
         }
-        if self.open_count().saturating_add(new.works.len()).saturating_add(new.places.len()) > MAX_OPEN {
+        if self.count("").saturating_add(new.works.len()).saturating_add(new.places.len()) > MAX_OPEN {
             return Err(Words::new("azworkspace-access-limit-jobs").arg("max", MAX_OPEN));
         }
         let mut finished = self.jobs.iter().filter(|j| j.is_done()).count();
@@ -593,7 +598,7 @@ impl Book {
 
     /// Takes in what a reading of a place showed. `turn` is [`Job::turn`] when it began.
     fn take_in(&mut self, id: &str, place: &Place, turn: u32, judged: Judged, now: u64) {
-        let of_others: usize = self.jobs.iter().filter(|job| job.id != id).map(|job| job.ways.len()).sum();
+        let of_others = self.count(id);
         let Some(person) = self.job(id).map(|job| job.person.clone()) else { return };
         // what was taken away from the person here before, and how often it was there again
         let earlier: Vec<(Ref, u32)> = self.gone.iter().filter(|gone| gone.place == *place && gone.person == person).map(|gone| (gone.item.clone(), gone.back)).collect();
@@ -607,7 +612,8 @@ impl Book {
         // the ones that are on the list already come first, so that the limit cuts none of them off
         found.sort_by_key(|one| job.way(place, &one.item).is_none());
         let elsewhere = job.ways.iter().filter(|way| way.way.place != *place).count();
-        let room = MAX_WAYS.saturating_sub(elsewhere).min(MAX_OPEN.saturating_sub(of_others).saturating_sub(elsewhere));
+        let beside = of_others + elsewhere + job.places.len() + job.open_steps().count();
+        let room = MAX_WAYS.saturating_sub(elsewhere).min(MAX_OPEN.saturating_sub(beside));
         if found.iter().filter(|one| is_listed(one.whose)).count() > room {
             part.push(Words::new("azworkspace-access-read-many").arg("max", room));
             let mut free = room;
@@ -760,6 +766,9 @@ impl Book {
         };
         job.end = end;
         job.decided.clear();
+        // The log has the rest. A place that left the workspace is kept, because it is read when it is there again
+        job.places.retain(AtPlace::is_gone);
+        job.ways.retain(|way| matches!(way.state, State::Stays { .. }));
         self.note(now, &by, &person, act, None, Vec::new(), why);
     }
 
@@ -781,6 +790,7 @@ impl Book {
         if entry.ways.iter().any(|way| !is_asked(way) && ways.iter().any(|one| one.same(&way.way))) {
             return Err(Words::new("azworkspace-access-not-by-hand"));
         }
+        let successor = entry.successor.clone();
         let accounts: Vec<(Place, String)> = ways.iter().filter(|one| one.item.kind == RefKind::Starts).filter_map(|one| Some((one.place.clone(), one.item.account()?.to_string()))).collect();
         let is_with = |way: &Way| way.way.item.kind == RefKind::Starts && accounts.iter().any(|(place, account)| way.way.place == *place && way.way.item.account() == Some(account.as_str()));
         let mut said: Vec<(Place, Vec<Ref>)> = Vec::new();
@@ -800,6 +810,15 @@ impl Book {
         }
         entry.turn = entry.turn.saturating_add(1);
         let came_back = entry.cause == Cause::CameBack;
+        // a mailbox stays on the list of the mail server after it was locked. From now on it counts as one of theirs, and the successor gets it
+        let is_mailbox = |way: &&WayIn| word == Word::Goes && way.item.kind == RefKind::Mailbox;
+        let mailboxes: Vec<WayIn> = said.iter().flat_map(|(place, items)| items.iter().map(move |item| WayIn::new(place, item.clone()))).filter(|way| is_mailbox(&way)).collect();
+        entry.about.extend(mailboxes.iter().cloned());
+        for WayIn { place, item } in mailboxes {
+            if let (Place::Mail { server }, Some(to)) = (&place, &successor) {
+                keep(self, server, &item.id, &item.id, to, now);
+            }
+        }
         for (place, items) in said {
             if word == Word::Stays {
                 // it is allowed: from now on it does not count as something that came back
@@ -996,7 +1015,7 @@ impl Book {
     pub fn allow(&mut self, job: &str, by: &str, now: u64) {
         let Some(found) = self.jobs.iter().find(|j| j.id == job && j.cause == Cause::CameBack) else { return };
         let (person, about) = (found.person.clone(), found.about.clone());
-        for at in found.places.iter().map(|at| at.place.clone()).collect::<Vec<Place>>() {
+        for at in about.iter().map(|way| way.place.clone()).collect::<std::collections::BTreeSet<Place>>() {
             let items: Vec<Ref> = about.iter().filter(|way| way.place == at).map(|way| way.item.clone()).collect();
             self.gone.retain(|g| !(g.place == at && items.iter().any(|i| i.same(&g.item))));
             self.note(now, by, &person, Act::Spared, Some(at), items, None);
@@ -1478,6 +1497,7 @@ impl Workspace {
             if is_removal && job.places.is_empty() {
                 // the workspace has no place that lets anybody in
                 job.end = End::Out { at: now };
+                self.access.note(now, &by, &who.id, Act::Out, None, Vec::new(), None);
             }
             for (place, items) in open {
                 self.access.note(now, &by, &who.id, Act::StillOpen, Some(place), items, Some(Words::new("azworkspace-access-server-gone")));

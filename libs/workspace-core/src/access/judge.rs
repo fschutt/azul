@@ -50,6 +50,12 @@ enum Scope {
     LeftBehind,
 }
 
+/// A mailbox of the person.
+struct Own<'a> {
+    address: &'a str,
+    is_locked: bool,
+}
+
 struct Judge<'a> {
     ws: &'a Workspace,
     book: &'a Book,
@@ -211,9 +217,9 @@ impl Judge<'_> {
             Cause::Device(name) => Some(name.as_str()),
             Cause::Removed | Cause::Changed | Cause::CameBack => None,
         };
-        for entry in &seen.entries {
+        let whose_is = |entry: &Entry| {
             let of_them = entry.person.as_deref().is_some_and(|person| member == Some(person) || self.is_person(person));
-            let whose = match entry.item.kind {
+            match entry.item.kind {
                 _ if self.is_named(&entry.item) => self.theirs(entry),
                 RefKind::Member if leaves && is_member(entry) => Whose::Theirs,
                 RefKind::Member if entry.person.is_none() && self.asks_about_nobodys() => Whose::Nobodys,
@@ -229,8 +235,11 @@ impl Judge<'_> {
                 // whoever wrote it knows its code
                 RefKind::Invitation if leaves && entry.maker.as_deref().is_some_and(|maker| member == Some(maker) || self.is_person(maker)) => Whose::Nobodys,
                 _ => Whose::SomebodyElses,
-            };
-            self.found(&entry.item, whose, ClosedBy::Order);
+            }
+        };
+        let all: Vec<(&Ref, Whose)> = seen.entries.iter().map(|entry| (&entry.item, whose_is(entry))).collect();
+        for (item, whose) in all {
+            self.found(item, whose, ClosedBy::Order);
         }
     }
 
@@ -243,11 +252,6 @@ impl Judge<'_> {
 
     fn mail(&mut self, server: &str) {
         let seen = self.seen;
-        /// A mailbox of the person.
-        struct Own<'a> {
-            address: &'a str,
-            is_locked: bool,
-        }
         let mut boxes: Vec<Own<'_>> = Vec::new();
         for entry in seen.entries.iter().filter(|entry| entry.item.kind == RefKind::Mailbox) {
             let whose = match self.theirs(entry) {
@@ -257,7 +261,7 @@ impl Judge<'_> {
                     if is_locked { Whose::Locked } else { Whose::Theirs }
                 }
                 // a member makes no mailboxes: only somebody who ran the server may have a second one
-                Whose::SomebodyElses if self.admin && is_nobodys(self.ws, self.book, self.place, entry) => Whose::Nobodys,
+                Whose::SomebodyElses if self.admin && !self.is_locked(server, &entry.item) && is_nobodys(self.ws, self.book, self.place, entry) => Whose::Nobodys,
                 whose => whose,
             };
             self.found(&entry.item, whose, ClosedBy::Order);

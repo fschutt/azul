@@ -113,7 +113,7 @@ pub(crate) fn removal_places(ws: &Workspace, who: &Who, admin: bool, member: Opt
         Place::DeployKeys { .. } => had_account,
         Place::Mail { .. } | Place::Site { .. } | Place::Shell { .. } | Place::Mesh | Place::Drive { .. } | Place::Pages | Place::Shared => true,
     };
-    let mut out: Vec<Place> = all.list.iter().filter(concerns).cloned().collect();
+    let mut out: Vec<Place> = all.list.iter().filter(concerns).filter(|place| !is_gone(ws, place, all)).cloned().collect();
     // they can have been the last member that this workspace has in its list
     if member.is_some() && !out.contains(&Place::Shared) {
         out.push(Place::Shared);
