@@ -405,3 +405,40 @@ fn an_id_for_the_team_waits_for_its_answer_and_replaces_only_when_told() {
     assert_eq!(app_id_in(&file, Provider::Google).as_deref(), Some("one"));
     assert_eq!(app_id_in(&file, Provider::Microsoft), None);
 }
+
+/// Where the others read the ID does not matter here: a drive in a bucket and the log of a team get the same bytes.
+#[test]
+fn an_id_goes_to_the_team_and_a_colleagues_other_one_stays_until_it_is_replaced() {
+    let given = |id: &str, replace| ForTeam { account: String::from("a1"), provider: Provider::Google, id: id.to_string(), there: None, replace };
+    let place = std::cell::RefCell::new(None::<Vec<u8>>);
+    let put = |bytes: &[u8], keep: &dyn Fn(&[u8]) -> bool| {
+        if place.borrow().as_deref().is_some_and(keep) {
+            return Ok(SettingsPut::Kept);
+        }
+        place.replace(Some(bytes.to_vec()));
+        Ok(SettingsPut::Written)
+    };
+    let there = || app_id_in(place.borrow().as_deref().unwrap(), Provider::Google).unwrap();
+    assert_eq!(share(&given("one", false), put), Shared::There);
+    assert_eq!(share(&given("one", false), put), Shared::There, "it is there already");
+    assert_eq!(share(&given("two", false), put), Shared::Other(String::from("one")));
+    assert_eq!(there(), "one");
+    assert_eq!(share(&given("two", true), put), Shared::There);
+    assert_eq!(there(), "two");
+    assert_eq!(share(&given("two", false), |_, _| Err(String::from("no"))), Shared::Failed(String::from("no")));
+    assert!(matches!(share(&given("no id", false), put), Shared::Failed(_)));
+}
+
+/// A storage that does not answer takes no app ID away.
+#[test]
+fn the_copy_of_the_teams_ids_stays_when_they_cannot_be_read() {
+    let dir = crate::testutil::TempDir::new("team-app-ids");
+    let file = |provider| Ok(Some(app_file(provider, "one").unwrap()));
+    assert!(mirror_apps(&dir.0, file));
+    let here = |provider| read_app(&dir.0, provider).unwrap().map(|app| app.client_id);
+    assert_eq!(here(Provider::Microsoft).as_deref(), Some("one"));
+    assert!(!mirror_apps(&dir.0, |_| Err(String::from("no answer"))));
+    assert_eq!(here(Provider::Google).as_deref(), Some("one"));
+    assert!(mirror_apps(&dir.0, |_| Ok(None)), "somebody has taken them back");
+    assert_eq!(here(Provider::Google), None);
+}

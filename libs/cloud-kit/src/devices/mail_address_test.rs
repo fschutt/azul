@@ -3,15 +3,16 @@
 use std::collections::BTreeSet;
 
 use azlin_client::{
-    enroll::{NewAccount, WithKey},
+    enroll::{tell_the_team, NewAccount, WithKey},
     new_keys::names::{EntryNames, Name},
+    signed_in::TeamLog,
 };
 use azlin_keys::strong::recovery::WayForm;
-use azlin_seams::{AccountKind, Stamp};
-use azlin_teamlog::TrustedKeys;
+use azlin_seams::{AccountKind, OsEntropy, Stamp};
+use azlin_teamlog::{AppName, TrustedKeys};
 use azlin_wire::verbs::{TeamChange, TeamRow};
 
-use super::*;
+use super::{super::team_note::note_in, *};
 
 fn at(minute: u64) -> Stamp {
     Stamp::from_secs(1_800_000_000 + 60 * minute)
@@ -26,6 +27,14 @@ fn takes(team: &mut TeamLog, change: &TeamChange, time: Stamp) {
         };
         team.take(&[row], time).unwrap();
     }
+}
+
+fn name() -> AppName {
+    AppName::new(NAME).unwrap()
+}
+
+fn address_in(team: &TeamLog) -> AddressIs {
+    AddressIs::read(note_in(team, &name()))
 }
 
 /// Bob reads the same log as Anna. He gets the server of his domain and types no name of it.
@@ -45,7 +54,7 @@ fn a_colleague_finds_the_mail_server() {
     let mut tells = |body: Vec<u8>, now: Stamp| {
         let stored = BTreeSet::new();
         let inside = WithKey::of(&team, anna.first_device(), anna.person(), &stored, now);
-        let told = tell_the_team(&inside.unwrap(), &name().unwrap(), body, &mut OsEntropy);
+        let told = tell_the_team(&inside.unwrap(), &name(), body, &mut OsEntropy);
         takes(&mut team, &told.unwrap(), now);
         address_in(&team)
     };
@@ -74,10 +83,10 @@ fn what_is_no_name_of_a_server_is_refused_before_it_is_written_and_when_it_is_re
     }
     let good = AddressIs::At(vec![MailAddress::of("example.org", Some("mx1.example.org.")).unwrap()]);
     let text = String::from_utf8(good.written().unwrap()).unwrap();
-    assert_eq!(AddressIs::read(text.as_bytes()), good);
+    assert_eq!(AddressIs::read(Some(text.as_bytes())), good);
     for (from, to) in [("mx1.example.org", "mx1 example.org"), ("465", "0"), ("\"tls\"", "\"none\""), ("domain", "city")] {
         assert!(text.contains(from), "{from}");
-        let read = AddressIs::read(text.replace(from, to).as_bytes());
+        let read = AddressIs::read(Some(text.replace(from, to).as_bytes()));
         assert!(matches!(read, AddressIs::NotReadable(_)), "{to}: {read:?}");
     }
 }

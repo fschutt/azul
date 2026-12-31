@@ -2353,42 +2353,19 @@ fn sync_drive(
         },
     )?;
     for app in &job.apps_for_team {
-        let there = std::cell::RefCell::new(None);
-        let put = migrate::app_file(app.provider, &app.id).and_then(|bytes| {
+        let shared = migrate::share(app, |bytes, keep| {
             let (endpoint, transport) = (job.endpoints.s3_url.as_deref(), Box::new(transport.clone()));
-            // The same ID stays too: the file can say more than the ID.
-            let keep = |file: &[u8]| {
-                there.replace(migrate::app_id_in(file, app.provider));
-                !app.replace && there.borrow().is_some()
-            };
-            mail_drive::write_settings_file(session, endpoint, transport, &app.provider.file(), &bytes, &keep).map_err(|e| e.to_string())
+            mail_drive::write_settings_file(session, endpoint, transport, &app.provider.file(), bytes, keep).map_err(|e| e.to_string())
         });
-        let shared = match (put, there.take()) {
-            (Err(why), _) => migrate::Shared::Failed(why),
-            (Ok(mail_drive::SettingsPut::Kept), Some(id)) if id != app.id => migrate::Shared::Other(id),
-            (Ok(_), _) => migrate::Shared::There,
-        };
         report.apps_shared.push((app.clone(), shared));
     }
     // The team's OAuth app IDs, for every account on this computer. A drive that cannot be asked keeps the copy.
     let folder = account::account_dir(&job.azmail_root, &job.account.id);
-    let providers = [migrate::Provider::Google, migrate::Provider::Microsoft];
-    report.apps_read = job.read_apps;
-    for provider in providers.into_iter().filter(|_| job.read_apps) {
-        let read = mail_drive::read_settings_file(
-            session,
-            job.endpoints.s3_url.as_deref(),
-            Box::new(transport.clone()),
-            &provider.file(),
-        );
-        let kept = read.and_then(|file| {
-            migrate::mirror_app(&folder.path(), provider, file.as_deref()).map_err(|e| e.to_string())
+    report.apps_read = job.read_apps
+        && migrate::mirror_apps(&folder.path(), |provider| {
+            let (endpoint, transport) = (job.endpoints.s3_url.as_deref(), Box::new(transport.clone()));
+            mail_drive::read_settings_file(session, endpoint, transport, &provider.file())
         });
-        if let Err(why) = kept {
-            eprintln!("[azmail] the app ID of {} was not read: {why}", provider.word());
-            report.apps_read = false;
-        }
-    }
     // The mail server the drive names, when it names one (mode B): what the account does with it is decided at the end of the pass.
     azlin_sync::note_server_file(
         &mut report,
@@ -2461,9 +2438,12 @@ fn run_azlin_sync(
     if job.account.is_on_servers() {
         let place = space_mail::Place::of(&job.azmail_root, &job.account.id, job.keyring.store_arc());
         let store = MailStore::new(job.mail_root.clone());
-        return space_mail::sync(&job.mailboxes, &place, &job.account.email, &store, now_unix(), &mut |p| {
+        let mut report = space_mail::sync(&job.mailboxes, &place, &job.account.email, &store, now_unix(), &mut |p| {
             report_progress(sender, receiver, job.thread, &job.account.id, p)
-        });
+        })?;
+        let folder = account::account_dir(&job.azmail_root, &job.account.id);
+        space_mail::apps_of_the_team(&job.mailboxes, &place, &folder.path(), &job.apps_for_team, &mut report);
+        return Ok(report);
     }
     let transport = AzulTransport::azlin(USER_AGENT);
     let now = now_unix();

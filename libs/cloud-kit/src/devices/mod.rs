@@ -40,6 +40,7 @@
 //! | `with_passkey.rs` | an order that the person confirms with a passkey |
 //! | `mail_server.rs` | a mail server that stores a copy of each mail |
 //! | `mail_address.rs` | where the mail servers of a team are, for the mail programs of everybody |
+//! | `team_note.rs` | what a program leaves for the same program of everybody in the team |
 //! | `words.rs` | the six words that both screens show |
 //!
 //! Every function here waits for the network or the disk, so none is called from the thread of a window.
@@ -80,6 +81,7 @@ mod send_back;
 mod sign_out;
 mod sign_up;
 mod space_change;
+mod team_note;
 mod this_device;
 mod voice;
 mod way_back;

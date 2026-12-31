@@ -224,8 +224,7 @@ fn app_rows(s: &MailApp, app: &RefAny, provider: Provider) -> Vec<Dom> {
             .dom()
             .with_id(ids::MIGRATE_APP_ID),
     ));
-    // The app IDs of a team lie in its drive in a bucket.
-    let teams: Vec<&Account> = s.accounts.iter().filter(|account| account.is_azlin() && !account.is_on_servers()).collect();
+    let teams: Vec<&Account> = s.accounts.iter().filter(|account| account.is_azlin()).collect();
     for (index, account) in teams.iter().enumerate() {
         let waiting = s.apps_for_team.iter().find(|app| app.account == account.id && app.provider == provider && app.id == typed);
         let there = waiting.and_then(|app| app.there.as_deref());

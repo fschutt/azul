@@ -15,6 +15,7 @@
 //! | the program comes into the account | [`join`], or [`Coming`] in a window that shows the code and gets the line later |
 //! | the mailbox at each start | [`Mailbox::open`] |
 //! | through which server the mailbox sends | [`Mailbox::server_of`] |
+//! | what the mail programs of everybody in the team know | [`Mailbox::team_note`], [`Mailbox::leaves_team_note`] |
 //! | the next keys, after somebody was taken out | by itself as long as the mailbox is open; [`Mailbox::keys_say`] |
 //! | the person takes the program out of the account, and its keys go | [`leave`] |
 //! | a server says that the program was taken out | [`leaves_if_out`] |
@@ -22,7 +23,7 @@
 //! When a colleague lets the program in, and not the person herself, it counts a day later, so that she can say no. It keeps its keys then, and
 //! goes on by itself at the next [`Mailbox::open`] ([`Came::Waits`]).
 
-use std::{fmt, path::PathBuf, sync::Arc};
+use std::{cell::Cell, fmt, path::PathBuf, sync::Arc};
 
 use azcloud_kit::{
     devices::{
@@ -37,6 +38,7 @@ use azul_storage::{encrypted::AutoEncrypted, keyring::KeyringStore, runtime::blo
 
 use crate::{
     account_keys::{Keeper, KeysSay},
+    mail_drive::SettingsPut,
     mail_in::TakenIn,
     mail_in_space::SpaceMail,
     server_settings::{self, Endpoint, MailMode, Security, ServerSettings},
@@ -180,6 +182,39 @@ impl Mailbox {
     /// Why the entry cannot be used, in plain words.
     pub fn server_of(&self, address: &str) -> Result<Option<ServerSettings>, String> {
         settings_from(self.device.0.mail_address_as_read(), address)
+    }
+
+    /// What an owner or an admin of the account has left under `name` for the mail programs of everybody. It goes by what [`Mailbox::receive`] has
+    /// read, and asks nobody.
+    #[must_use]
+    pub fn team_note(&self, name: &str) -> Option<Vec<u8>> {
+        self.device.0.team_note(name)
+    }
+
+    /// Leaves `bytes` there, unless `keep` says of the other bytes that they stay. The servers of the storage can read them.
+    ///
+    /// # Errors
+    ///
+    /// The person is neither an owner nor an admin, or the storage did not take it.
+    pub fn leaves_team_note(&self, name: &str, bytes: &[u8], keep: &dyn Fn(&[u8]) -> bool) -> Result<SettingsPut, Fault> {
+        let is = Cell::new(SettingsPut::Written);
+        self.device.0.leaves_team_note(name, |there| {
+            is.set(becomes(there, bytes, keep));
+            Ok(match is.get() {
+                SettingsPut::Written => Some(bytes.to_vec()),
+                SettingsPut::Same | SettingsPut::Kept => None,
+            })
+        })?;
+        Ok(is.get())
+    }
+}
+
+/// What becomes of the bytes that are to go to a place where others may lie.
+fn becomes(there: Option<&[u8]>, bytes: &[u8], keep: &dyn Fn(&[u8]) -> bool) -> SettingsPut {
+    match there {
+        Some(there) if there == bytes => SettingsPut::Same,
+        Some(there) if keep(there) => SettingsPut::Kept,
+        Some(_) | None => SettingsPut::Written,
     }
 }
 
