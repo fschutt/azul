@@ -200,10 +200,9 @@ pub(crate) fn assertion(text: &str) -> Result<RawAssertion, String> {
 #[must_use]
 pub(crate) fn android_status(kind: &str) -> PasskeyStatus {
     match kind.rsplit(['.', '/']).next().unwrap_or_default() {
-        // `TYPE_NO_CREDENTIAL`: no passkey for this site, which a browser says the same way as a cancel
-        "TYPE_USER_CANCELED" | "TYPE_INTERRUPTED" | "TYPE_NO_CREDENTIAL" | "TYPE_NOT_ALLOWED_ERROR" | "TYPE_TIMEOUT_ERROR" => {
-            PasskeyStatus::NotAllowed
-        }
+        "TYPE_USER_CANCELED" | "TYPE_INTERRUPTED" | "TYPE_NOT_ALLOWED_ERROR" => PasskeyStatus::NotAllowed,
+        "TYPE_NO_CREDENTIAL" => PasskeyStatus::NoPasskey,
+        "TYPE_TIMEOUT_ERROR" => PasskeyStatus::TimedOut,
         "TYPE_NO_CREATE_OPTIONS" => PasskeyStatus::NotAvailable,
         "TYPE_ABORT_ERROR" => PasskeyStatus::Abort,
         "TYPE_INVALID_STATE_ERROR" => PasskeyStatus::InvalidState,

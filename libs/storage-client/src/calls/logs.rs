@@ -147,7 +147,11 @@ impl Client {
                 Ok(LogPart::Records { records, rest })
             }
             LogPage::InPacks { through } if through >= from => Ok(LogPart::InPacks { through }),
-            LogPage::InPacks { .. } | LogPage::Ends | LogPage::NoEnds => Err(odd(())),
+            LogPage::InPacks { .. }
+            | LogPage::Ends
+            | LogPage::NoEnds
+            | LogPage::Guests
+            | LogPage::NoGuests => Err(odd(())),
         }
     }
 
@@ -205,9 +209,12 @@ impl Client {
                 let table = Claimed::<Signed<SignedEnds>>::read(&body).map_err(odd)?;
                 Ok(table.to_check())
             }
-            LogPage::Ends | LogPage::NoEnds | LogPage::Records { .. } | LogPage::InPacks { .. } => {
-                Err(odd(()))
-            }
+            LogPage::Ends
+            | LogPage::NoEnds
+            | LogPage::Records { .. }
+            | LogPage::InPacks { .. }
+            | LogPage::Guests
+            | LogPage::NoGuests => Err(odd(())),
         }
     }
 
@@ -298,7 +305,10 @@ impl Client {
                 Ok(SpaceEnds::Signed(document))
             }
             LogPage::NoEnds => Ok(SpaceEnds::NoLog),
-            LogPage::Records { .. } | LogPage::InPacks { .. } => Err(NotDone::NoAnswer(Lost::Odd)),
+            LogPage::Records { .. }
+            | LogPage::InPacks { .. }
+            | LogPage::Guests
+            | LogPage::NoGuests => Err(NotDone::NoAnswer(Lost::Odd)),
         }
     }
 

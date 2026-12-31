@@ -1667,7 +1667,7 @@ pub(crate) fn listed_objects<B: Bucket, S: Sealer>(
     let mut named = HashSet::new();
     let mut request = ListRequest::recursive("");
     loop {
-        let page = index.list(&request)?;
+        let page = NameIndex::list(index, &request)?;
         for (_, entry) in &page.entries {
             if let Some(object) = entry.bucket_object() {
                 named.insert(object);

@@ -24,8 +24,8 @@ use azlin_seams::{
 };
 use azlin_teamlog::{
     account_number, canonical_of, entry_bytes, entry_hash, invite_hash, AccountRandom,
-    DecodedEntry, InviteSecret, NextMemberKeys, Op, OpName, PasskeyParty, PublicKeys, Role, Signer,
-    TeamState, WayKeys, Which, Wipe, TEAM_LOG_DOMAIN,
+    CarriedOrder, DecodedEntry, InviteSecret, NextMemberKeys, Op, OpName, PasskeyParty, PublicKeys,
+    Role, Signer, TeamState, WayKeys, Which, Wipe, TEAM_LOG_DOMAIN,
 };
 use azlin_wire::ids::Voucher;
 use azlin_wire::values::{Envelope, List, Setting, Signatures, TeamEntryBytes};
@@ -64,6 +64,7 @@ pub const ALICES_PAPER: u8 = 4;
 /// The key that she makes after her laptop was stolen.
 pub const ALICES_NEXT_KEY: u8 = 5;
 pub const ALICES_NEW_PAPER: u8 = 6;
+pub const ALICES_TABLET: u8 = 7;
 
 pub const BOB: u8 = 11;
 pub const BOBS_LAPTOP: u8 = 12;
@@ -303,6 +304,7 @@ impl Bed {
             ALICES_PAPER,
             ALICES_NEXT_KEY,
             ALICES_NEW_PAPER,
+            ALICES_TABLET,
             BOB,
             BOBS_LAPTOP,
             BOBS_PAPER,
@@ -757,6 +759,39 @@ impl Bed {
         }
     }
 
+    /// The device `by` puts an order of one entry behind the newest one, byte for byte as it was signed. `said` is what was signed there. Whoever
+    /// signed it stands beside the new entry, the first signer too.
+    pub fn carries(&self, by: u8, said: &Says, order: &TeamChange, now: u64) -> TeamChange {
+        let [signed] = order.entries.as_slice() else {
+            panic!("one entry carries one order");
+        };
+        let inside = CarriedOrder::read(signed.entry.as_bytes()).expect("one that can be carried");
+        let first = Cosigner {
+            by: beside(said.by),
+            signatures: self.signs(said.by, inside.as_bytes()),
+        };
+        let all = signed.cosigners.as_slice().iter().cloned().chain([first]);
+        let new = says(by, Op::OrderCarry { order: inside });
+        let (entry, _, _) = self.entry(self.end, self.account, &new, now);
+        let entry = TeamEntry {
+            cosigners: List::new(all.collect()).expect("a few signers"),
+            passkeys: signed.passkeys.clone(),
+            ..entry
+        };
+        TeamChange {
+            entries: List::new(vec![entry]).expect("one entry"),
+            ..order.clone()
+        }
+    }
+
+    /// The signature of a device or a paper under the bytes of an entry.
+    fn signs(&self, by: u8, bytes: &[u8]) -> SignatureSet {
+        let text = canonical_of(bytes).expect("the name of the format is in front");
+        let entropy = &mut *self.entropy.borrow_mut();
+        let set = self.known(by).sign.sign(&TEAM_LOG_DOMAIN, text, entropy);
+        set.expect("a signature")
+    }
+
     fn signs_as(&self, by: u8) -> Signer {
         match by {
             A_PROGRAM => Signer::DelegateKey(self.public(by).signer().id()),
@@ -815,17 +850,11 @@ impl Bed {
             names: None,
         });
         let bytes = bytes.expect("a short entry");
-        let text = canonical_of(&bytes).expect("the name of the format is in front");
-        let sign = |by: u8| -> SignatureSet {
-            let entropy = &mut *self.entropy.borrow_mut();
-            let set = self.known(by).sign.sign(&TEAM_LOG_DOMAIN, text, entropy);
-            set.expect("a signature")
-        };
         let along = says.along.iter().map(|by| Cosigner {
             by: beside(*by),
-            signatures: sign(*by),
+            signatures: self.signs(*by, &bytes),
         });
-        let signatures = sign(says.by).as_bytes().to_vec();
+        let signatures = self.signs(says.by, &bytes).as_bytes().to_vec();
         let hash = entry_hash(&bytes);
         let passkeys = match says.finger {
             Finger::Nobodys => Vec::new(),

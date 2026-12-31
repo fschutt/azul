@@ -62,7 +62,9 @@ impl Asked for LogGet {
                 of: RecordsOf::Orders,
                 ..
             } => About::Orders(self.space),
-            LogWanted::Ends | LogWanted::SignedEnds { .. } => About::Space(self.space),
+            LogWanted::Ends | LogWanted::SignedEnds { .. } | LogWanted::GuestsOfKey { .. } => {
+                About::Space(self.space)
+            }
         }
     }
 
@@ -211,6 +213,8 @@ pub(super) async fn log_get<S: Store>(
                 }
             }
         }
+        // The registry takes no key with a list of guests yet, so there is none to show.
+        LogWanted::GuestsOfKey { .. } => Err(Refused::NotBuilt),
     }
 }
 

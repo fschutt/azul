@@ -1,0 +1,19 @@
+# row: ACCOUNT-ROW
+# why: the leader logs a file for an account that nobody knows, with the line that the other server has proposed
+# killers: azinit:s3d::native::room::tests::nothing_is_stored_for_an_account_that_the_group_does_not_know
+# replay: iso/scripts/mutants.sh --patch iso/mutants/a-file-for-nobody.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/mod.rs
++++ b/iso/crates/azinit/src/s3d/mod.rs
+@@ -4407,8 +4407,10 @@
+         .map_err(|_| SealRefusal::Failed("the group has a time before 1970".into()))?;
+     let now = azlin_regbase::LeaderTime::from_secs(now);
+     let account = meta::registry::account::in_the_state(v.db, id, now)
+-        .map_err(|why| SealRefusal::Failed(why.to_string()))?
+-        .ok_or_else(|| SealRefusal::Refused(format!("the group has no account {id}")))?;
++        .map_err(|why| SealRefusal::Failed(why.to_string()))?;
++    let Some(account) = account else {
++        return Ok(());
++    };
+     let line = native::room::of_entry(req, &account)
+         .map_err(|why| SealRefusal::Refused(format!("account {id} does not take it: {why:?}")))?;
+     if let Some((_, quota)) = req.quota_mut() {

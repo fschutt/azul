@@ -10,6 +10,7 @@ use azlin_keys::strong::recovery::StrongCode;
 use azlin_seams::AccountKind;
 use azlin_wire::verbs::{TeamRow, WrappedKey};
 use azul_storage::footprint::Allow;
+use azul_testroom::Room;
 
 use super::*;
 use crate::state::StateDir;
@@ -178,8 +179,8 @@ fn somebody_who_signed_out_everywhere_comes_back_with_the_paper() {
 /// nobody has, and the one that Anna has would wait for ever.
 #[test]
 fn the_keys_of_the_first_day_are_the_keys_of_the_third_day() {
-    let place = std::env::temp_dir().join(format!("azlin-way-back-{}", std::process::id()));
-    let state = StateDir::open(&place).unwrap();
+    let room = Room::new("way-back");
+    let state = StateDir::open(&room).unwrap();
     let folder = AccountFolder::of(&state.allowing_plain_secrets(Allow::PlainSecrets));
     let (one, other) = (address_of(&anna().0), address_of(&anna().0));
     let draw = || Ok(OwnDevice::draw(&mut OsEntropy)?);
@@ -199,7 +200,6 @@ fn the_keys_of_the_first_day_are_the_keys_of_the_third_day() {
     folder.forgets_back(&one).unwrap();
     assert_eq!(here(&folder).unwrap(), Here::Nobody);
     assert_ne!(folder.begin_back(&one, draw).unwrap().id(), first);
-    std::fs::remove_dir_all(&place).unwrap();
 }
 
 fn address_of(new: &NewAccount) -> AccountAddress {

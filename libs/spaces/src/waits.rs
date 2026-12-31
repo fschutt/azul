@@ -310,7 +310,7 @@ pub(crate) fn end(
             state.waiting.remove(&seq);
             out.rows.push(over);
             let counted = Counted {
-                seq,
+                place: waiting.place,
                 since: newest,
                 next,
                 at: waiting.counts_from,

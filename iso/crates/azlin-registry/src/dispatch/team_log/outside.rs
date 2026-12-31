@@ -18,14 +18,18 @@ use azul_crypto::kem::KemPublic;
 /// The device that has sealed the wraps of a change: the one that signed it. When somebody comes back, his paper has signed, and a paper seals
 /// nothing. There it is the new laptop that comes with the change. `None`: a program signed it, or the payments service, and neither has the
 /// key of a person or a group.
+///
+/// When an entry carries an order that was signed before, it is the device that signed the order. The wraps were made with it.
 #[must_use]
 pub fn who_seals(entries: &[RawEntry]) -> Option<DeviceId> {
-    match entries.first()?.signer {
+    match entries.first()?.order_in_it().signer {
         Signer::Device(device) => Some(device),
-        Signer::Recovery { .. } => entries.iter().find_map(|entry| match entry.op {
-            Op::DeviceAdd { device, .. } => Some(device),
-            _ => None,
-        }),
+        Signer::Recovery { .. } => entries
+            .iter()
+            .find_map(|entry| match entry.order_in_it().op {
+                Op::DeviceAdd { device, .. } => Some(*device),
+                _ => None,
+            }),
         Signer::DelegateKey(_) | Signer::PaymentsKey => None,
     }
 }

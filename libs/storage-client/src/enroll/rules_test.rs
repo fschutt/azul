@@ -14,7 +14,7 @@ use azlin_wire::{
 
 use super::{
     delegate, end_delegation, open_escrow, set_admin_quorum, set_audit_key, set_escrow, set_rules,
-    AdminOrder, Needs, NotOrdered, Sooner, Until,
+    AdminOrder, Needs, NotOrdered, Sooner, ToSend, Until,
 };
 use crate::enroll::{
     company_test::{at, drawn, Company, Passkey, ANNAS, A_STRANGERS, BOBS, DAY, HOUR, LATER},
@@ -89,6 +89,17 @@ impl Company {
         self.servers.read_on(device, now, |inside| {
             order.sign_beside(inside, &mut drawn(32))
         })
+    }
+
+    /// Anna and Bob name the key to which the log of events is sealed. No order in these tests is about that.
+    fn names_an_audit_key(&mut self, now: Stamp) {
+        let key = self.laptop.public().columns();
+        let key = SealPublic::new(key.suite(), key.kem_pub().to_vec()).unwrap();
+        let order = self.on_the_phone(now, |inside| {
+            set_audit_key(inside, key, &mut drawn(34)).unwrap()
+        });
+        let order = self.bob_signs(&order, now);
+        self.takes(&order, now);
     }
 
     /// Anna and Bob sign it, and both put a finger on their passkey.
@@ -300,27 +311,73 @@ fn what_two_people_did_with_their_copies_is_put_together() {
     assert_eq!(together(&another).err(), Some(NotOrdered::OtherOrder));
 }
 
-/// While the order was on its way to Bob, somebody has changed the account. It is made again, so nobody signs an order whose
-/// effect has become another one.
+/// While the order was on its way to Bob, others have written into the log. Nobody signs again: Anna's phone puts the order into
+/// an entry of its own. A moment later Bob's phone does the same, and hears that it is done.
 #[test]
-fn an_order_behind_which_the_log_went_on_is_made_again() {
+fn an_order_is_sent_although_the_log_went_on() {
+    let mut company = Company::of(AccountKind::Business);
+    let now = at(LATER);
+    let order = company.on_the_phone(now, one_is_enough);
+    company.names_an_audit_key(now);
+
+    let one_of_two = Needs::People { have: 1, need: 2 };
+    assert_eq!(company.needs(&order, now), one_of_two);
+    let both = company.bob_signs(&order, now);
+    assert_eq!(company.needs(&both, now), in_a_day(now));
+    let late = company.on_the_phone(now, |inside| both.change(inside).err());
+    let is_late = |why| matches!(why, Refusal::Chain(_));
+    assert!(late.and_then(refused).is_some_and(is_late));
+
+    let sends = |company: &Company, by: &OwnDevice| {
+        company
+            .servers
+            .read_on(by, now, |inside| both.to_send(inside, &mut drawn(43)))
+    };
+    // Carol has seen it in the chat. She has not signed it, and so her device does not bring it in.
+    let hers = sends(&company, company.carols()).err().and_then(refused);
+    let no_signer = Refusal::RoleMaySignNo {
+        op: OpName::OrderCarry,
+        role: Some(Role::Member),
+    };
+    assert_eq!(hers, Some(no_signer));
+
+    let ToSend::Change(change) = sends(&company, company.phone()).unwrap() else {
+        panic!("nobody was faster");
+    };
+    // Whoever gets this message instead of the order is not asked to sign it.
+    let read = company.bob_reads(&change, now);
+    assert_eq!(read.err(), Some(NotOrdered::NotAnOrder));
+    company.servers.take(&change, now);
+    let quorum = |now: Stamp| company.team(now).policy().admin_quorum.get();
+    assert_eq!((quorum(now), quorum(a_day_after(now))), (2, 1));
+
+    let ToSend::InTheLog { entry } = sends(&company, company.bobs()).unwrap() else {
+        panic!("Anna was faster");
+    };
+    assert!(company.servers.log(now).has(&both.hash()));
+    let end = company.team(now).head().unwrap();
+    assert_eq!((entry.seq, entry.hash), (end.seq, end.hash));
+    assert_eq!(company.needs(&both, now), Needs::InTheLog { entry });
+    let third = company.signs_beside(company.bobs(), &both, now);
+    assert_eq!(third.err(), Some(NotOrdered::EnoughSigned));
+}
+
+/// Meanwhile the rules have changed, so the order would do something else than Anna thought. She makes it again.
+#[test]
+fn an_order_is_made_again_when_the_rules_changed_meanwhile() {
     let mut company = Company::of(AccountKind::Business);
     let now = at(LATER);
     let order = company.on_the_phone(now, one_is_enough);
     let sent = order.for_another().unwrap();
-    let key = company.laptop.public().columns();
-    let key = SealPublic::new(key.suite(), key.kem_pub().to_vec()).unwrap();
-    let another = company.on_the_phone(now, |inside| {
-        set_audit_key(inside, key, &mut drawn(34)).unwrap()
-    });
-    let another = company.bob_signs(&another, now);
-    company.takes(&another, now);
+    let stricter = company.on_the_phone(now, |inside| rules(inside, browsers(false)).unwrap());
+    let stricter = company.bob_signs(&stricter, now);
+    company.takes(&stricter, now);
 
+    let has_ended = |why| matches!(why, Refusal::ChangedSince { .. });
     let read = company.bob_reads(&sent, now);
-    let is_late = |why| matches!(why, Refusal::Chain(_));
-    assert!(read.err().and_then(refused).is_some_and(is_late));
-    let late = company.on_the_phone(now, |inside| order.change(inside).err());
-    assert!(late.and_then(refused).is_some_and(is_late));
+    assert!(read.err().and_then(refused).is_some_and(has_ended));
+    let late = company.on_the_phone(now, |inside| order.to_send(inside, &mut drawn(44)).err());
+    assert!(late.and_then(refused).is_some_and(has_ended));
 }
 
 /// Two admins open the files of Carol together, each with a passkey, and then three days pass in which she can say no. No

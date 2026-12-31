@@ -2,13 +2,14 @@
 //! an order or to a visitor says the test, because both have tests of their own.
 
 use azlin_guest_proof::testkit::member;
+use azlin_links::PublicLinkId;
 use azlin_regbase::{DropId, Exporter, SpaceId};
 use azlin_registry::dispatch::requests::RequestsReply;
 use azlin_registry::share_rows::{LinkNow, ShareFact};
 use azlin_spaces::GrantRole;
 use azlin_wire::body::Body as _;
 use azlin_wire::head::Header;
-use azlin_wire::ids::{LoginId, PublicLinkId};
+use azlin_wire::ids::LoginId;
 use azlin_wire::refuse::{Conflict, Forbidden, NotFound, ObjectNames, Refusal, WhyWait};
 use azlin_wire::values::{Count, Setting, Switch};
 use azlin_wire::verbs::{

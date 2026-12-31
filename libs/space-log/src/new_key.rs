@@ -39,7 +39,8 @@ use azlin_known::Read;
 use azlin_seams::UnixTime;
 
 use crate::body::{Author, Position};
-use crate::check::{check_named, read_ours, Checked, NotTaken, Unknown};
+use crate::check::{read_ours, Checked, NotTaken, Unknown};
+use crate::links::{all_aside, each_before, only_as_a_state, read_named, Link, OnTheWay};
 use crate::names::{EntryNumber, EntryRef, LogPoint, UpTo};
 use crate::space::{KeyChange, Space};
 use crate::walk::{Entries, Remembered, MOST_OPENED};
@@ -108,8 +109,20 @@ pub enum Dated {
 /// An entry on the way back from the newest one.
 struct Open {
     entry: EntryRef,
+    /// What the later ones say about it.
+    links: Vec<Link>,
     /// It is the last entry that was taken before the removal, or stands before it.
     taken: bool,
+}
+
+impl Open {
+    const fn at(entry: EntryRef) -> Open {
+        Open {
+            entry,
+            links: Vec::new(),
+            taken: false,
+        }
+    }
 }
 
 /// Finds what a new key names, and the entries that the managers should look at.
@@ -120,6 +133,10 @@ struct Open {
 ///
 /// It reads every entry since `taken`, also those in the list of a checkpoint. Otherwise one of Bob's could hide there: Anna, who has not
 /// heard of the removal, makes a checkpoint after it, and with her entry nothing is wrong.
+///
+/// An entry that somebody has set the files back over is not listed: whatever it did does not count any more. So a bad entry in between does
+/// not keep a space from its new key either. When the newest entry itself is bad, the program sets the files back over it first
+/// ([`crate::last_good`]).
 ///
 /// # Errors
 ///
@@ -138,24 +155,28 @@ pub fn to_name(
     let mut opened = 0usize;
     // What is still to be read. Whatever names an entry has a higher number, so the highest one comes first.
     let mut open: BTreeMap<LogPoint, Open> = BTreeMap::new();
-    for (entry, taken) in [
-        (Some(newest.entry()), false),
-        (taken.map(Remembered::entry), true),
-    ] {
-        open.extend(entry.map(|entry| {
-            (
-                entry.point,
-                Open {
-                    entry: *entry,
-                    taken,
-                },
-            )
-        }));
+    open.insert(newest.entry().point, Open::at(*newest.entry()));
+    if let Some(entry) = taken.map(Remembered::entry) {
+        let of_ours = Open {
+            taken: true,
+            ..Open::at(*entry)
+        };
+        open.insert(entry.point, of_ours);
     }
-    while open.values().any(|open| !open.taken) {
+    // Every entry up to the one that was taken lies on the way through the entries before. Where the files are set back over a bad one the
+    // way goes on at an earlier one, and that can lie at the taken one or before it.
+    let taken_up_to = taken.map(|taken| taken.entry().number());
+    let is_new = |open: &Open| {
+        let is_older = Some(open.entry.number()) <= taken_up_to;
+        !open.taken && !(is_older && only_as_a_state(&open.links))
+    };
+    while open.values().any(is_new) {
         let Some((point, next)) = open.pop_last() else {
             break;
         };
+        if !next.taken && !is_new(&next) {
+            continue;
+        }
         if opened >= MOST_OPENED {
             looked_back = LookedBack::NotTo(point.number);
             break;
@@ -166,7 +187,8 @@ pub fn to_name(
         } else {
             Some(entries.opened(&next.entry))
         };
-        if let Some(Read::NotThere) = bytes {
+        let is_aside = all_aside(&next.links);
+        if matches!(bytes, Some(Read::NotThere)) && (next.taken || !is_aside) {
             // Of an entry that was taken earlier only the ones before it stay unknown. So more is shown and not less.
             if !next.taken && looked_back == LookedBack::ToTheEnd {
                 looked_back = LookedBack::NotTo(point.number);
@@ -176,23 +198,34 @@ pub fn to_name(
         let bytes = bytes
             .as_ref()
             .map(|bytes| bytes.as_ref().map(Vec::as_slice));
-        let before = if let (true, Some(bytes)) = (next.taken, bytes) {
-            read_ours(bytes, &space, &next.entry)?.before
-        } else {
-            let entry = match bytes {
-                Some(bytes) => check_named(bytes, &space, &next.entry)?,
-                None => newest.clone(),
+        if let (true, Some(bytes)) = (next.taken, bytes) {
+            let ours = match read_ours(bytes, &space, &next.entry) {
+                Ok(ours) => ours,
+                // The same as for one that is not there.
+                Err(why) if why.leaves_it_out() => continue,
+                Err(why) => return Err(why),
             };
-            let before = entry.body().before;
-            seen_late.extend(late(entry, &still)?);
-            before
+            for earlier in ours.before.entries() {
+                let known = open.entry(earlier.point);
+                known.or_insert_with(|| Open::at(*earlier)).taken = true;
+            }
+            continue;
+        }
+        let entry = match bytes {
+            Some(bytes) => match read_named(bytes, &space, &next.entry, &next.links)? {
+                OnTheWay::Taken(entry) => entry,
+                OnTheWay::LeftOut(_) => continue,
+            },
+            None => newest.clone(),
         };
-        for earlier in before.entries() {
-            let known = open.entry(earlier.point).or_insert(Open {
-                entry: *earlier,
-                taken: false,
-            });
-            known.taken |= next.taken;
+        for (earlier, link) in each_before(&entry, &space, &next.links) {
+            let earlier = open
+                .entry(earlier.point)
+                .or_insert_with(|| Open::at(earlier));
+            earlier.links.push(link);
+        }
+        if !is_aside {
+            seen_late.extend(late(entry, &still)?);
         }
     }
     seen_late.reverse();

@@ -112,7 +112,7 @@ pub mod verify;
 
 pub use account::{account_number, AccountRandom, ACCOUNT_DOMAIN};
 pub use admit::{
-    admit, if_sent, CrossDepartmentAdd, Goes, IfSent, Invalid, PolicyReason, Refusal,
+    admit, how_it_goes, if_sent, CrossDepartmentAdd, Goes, IfSent, Invalid, PolicyReason, Refusal,
     CROSS_DEPARTMENT_ADD, MAX_AHEAD, MUTANT_IDS,
 };
 pub use apply::{apply, Actor, Admitted};

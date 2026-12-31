@@ -111,7 +111,7 @@ fn an_entry_of_somebody_who_left_the_group_still_counts_on_a_new_device() {
     let bob = colleague(&ours, 6);
     let says = |team_log| {
         let at = Position {
-            team_log,
+            team_log: named(team_log),
             ..folder.place(&ours)
         };
         folder.writer(&[], &[&carols.knows], &bob, &at, ours.now())
@@ -143,7 +143,7 @@ fn an_entry_of_somebody_who_left_the_company_still_counts_on_a_new_device() {
     let bob = colleague(&ours, 6);
     let says = |team_log| {
         let at = Position {
-            team_log,
+            team_log: named(team_log),
             ..folder.place(&ours)
         };
         folder.writer(&[], &[&carols.knows], &bob, &at, ours.now())
@@ -337,7 +337,7 @@ fn somebody_who_wrote_because_everybody_may_still_counts_after_he_left() {
     }
     let says = |n, team_log| {
         let at = Position {
-            team_log,
+            team_log: named(team_log),
             ..folder.place(&ours)
         };
         let author = colleague(&ours, n);

@@ -1,0 +1,15 @@
+# row: ACCOUNT-ROW
+# why: a guest in a closed account hears that his own account is closed, and his device signs him out
+# killers: azinit:s3d::native::objects::tests::a_guest_reads_nothing_in_a_closed_account, azinit:s3d::native::spaces::tests::a_closed_account_shows_its_people_to_no_guest
+# replay: iso/scripts/mutants.sh --patch iso/mutants/your-account-is-closed-to-a-guest.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/native/allowed.rs
++++ b/iso/crates/azinit/src/s3d/native/allowed.rs
+@@ -622,7 +622,7 @@
+ /// Whose the account `owner` is, for the one who asks. Somebody without an account of his own has nothing that could be confused with it.
+ fn whose(asker: &Asker, owner: Option<&AccountId>) -> Whose {
+     match (asker, owner) {
+-        (Asker::Known(known), Some(owner)) if known.who.account != *owner => Whose::SomebodyElses,
++        (Asker::Known(known), Some(owner)) if known.who.account != *owner => Whose::Own,
+         (Asker::Known(_) | Asker::Stranger | Asker::OtherNode, _) => Whose::Own,
+     }
+ }

@@ -1360,6 +1360,31 @@ pub struct IfSent {
     pub after: TeamState,
 }
 
+/// Whether an order can still go to the servers, and how. It looks at the log only, and not at who has signed the order.
+///
+/// # Errors
+///
+/// The log has gone on, and the order cannot be carried ([`Refusal::Chain`]), or it does not count any more, for example
+/// [`Refusal::ChangedSince`].
+///
+/// Implements planning/architecture.md section 5.9 (`order_carry`).
+///
+/// Caller: [`if_sent`]; a device before it looks at the signatures of an order.
+pub fn how_it_goes(state: &TeamState, order: &RawEntry, now: Stamp) -> Result<Goes, Refusal> {
+    let settled = settled_to(state, now);
+    let Err(why) = check_chain(&settled, &meta_of(order), now) else {
+        return Ok(Goes::ByItself);
+    };
+    // One that cannot be carried goes in by itself or not at all.
+    let Ok(carried) = CarriedOrder::read(&order.preimage) else {
+        return Err(why);
+    };
+    let first = first_signer(&order.signer);
+    let beside = order.cosigs.iter().map(|(by, _)| by);
+    still_counts(&settled, &carried, first.iter().chain(beside), now)?;
+    Ok(Goes::Carried)
+}
+
 /// Asks the rules about an order that is still with the people who sign it. `p` is the order itself, checked against `state`.
 ///
 /// A device asks this before anybody sends something, and also when it belongs to nobody who has signed yet. Example: Anna's
@@ -1376,25 +1401,21 @@ pub struct IfSent {
 ///
 /// Caller: `azul-storage-client` (`AdminOrder`).
 pub fn if_sent(state: &TeamState, p: &Proposal, now: Stamp) -> Result<IfSent, Refusal> {
-    let mut after = settled_to(state, now).into_owned();
     let e = p.entry();
-    let by_itself = check_chain(&after, &meta_of(e), now);
-    let (goes, admitted) = match (by_itself, CarriedOrder::read(&e.preimage)) {
-        (Ok(()), _) => (Goes::ByItself, admit(&after, p, now)?),
-        // It goes in by itself or not at all.
-        (Err(why), Err(_)) => return Err(why),
-        (Err(why), Ok(order)) => {
-            let last = after.head().ok_or(why)?;
-            let first = first_signer(&e.signer);
-            let beside = e.cosigs.iter().map(|(by, _)| by);
-            still_counts(&after, &order, first.iter().chain(beside), now)?;
+    let goes = how_it_goes(state, e, now)?;
+    let mut after = settled_to(state, now).into_owned();
+    let admitted = match goes {
+        Goes::ByItself => admit(&after, p, now)?,
+        Goes::Carried => {
+            let full = Refusal::Chain(ChainRefusal::Full);
+            let last = after.head().ok_or(Refusal::NotOfThisLog)?;
             let next = EntryMeta {
-                seq: last.seq.next().ok_or(Refusal::Chain(ChainRefusal::Full))?,
+                seq: last.seq.next().ok_or(full)?,
                 prev: last.hash,
                 epoch: after.tip().epoch(),
                 ..meta_of(e)
             };
-            (Goes::Carried, ordered(&after, p, next, now)?)
+            ordered(&after, p, next, now)?
         }
     };
     let gives = admitted.gives();

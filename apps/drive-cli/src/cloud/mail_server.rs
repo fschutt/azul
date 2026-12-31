@@ -10,12 +10,15 @@
 //!
 //! `azdrive cloud mail-server` alone says which mail servers there are, and `mail-server REQUEST --end --yes` takes one out. REQUEST is the first
 //! eight digits of its file request, as AzWorkspace shows them.
+//!
+//! With `--domain example.org` (and `--host`, when the server is not `mail.example.org`) the command also writes into the signed log of the team
+//! where the server is. Then the AzMail of a colleague finds it, and he types his address and his password alone.
 
 use std::path::Path;
 
 use anyhow::{anyhow, bail, Context, Result};
 use azcloud_kit::{
-    devices::{MailServer, MailServerStands, NotChanged, RequestIs, ThisDevice},
+    devices::{AddressIs, MailAddress, MailServer, MailServerStands, NotChanged, RequestIs, ThisDevice},
     state::OutFile,
 };
 use azlin_deliver::{dropfile::Dropped, letter, proof::Place, setup::SetUp};
@@ -27,18 +30,53 @@ use crate::mail::account::ServerKey;
 
 static USAGE: &str = "azdrive cloud mail-server <file|-> --out FILE: the first file has what `azdrive deliver key` prints on the mail \
                       server, and FILE gets the line for AzWorkspace. mail-server alone lists the servers, and mail-server REQUEST --end --yes \
-                      takes one out. Nothing was done";
+                      takes one out. mail-server --domain DOMAIN [--host HOST] tells everybody's AzMail where the server is, and mail-server --end \
+                      --yes says that there is none any more. Nothing was done";
 
 /// So many digits of a request name it, as AzWorkspace shows them.
 const DIGITS: usize = 8;
 
 pub(super) fn mail_server(device: &ThisDevice, args: &Args) -> Result<Output> {
-    match (args.rest(), args.path("--out"), args.on("--end")) {
-        ([], None, false) => Ok(list(&device.mail_servers(device.first_space()?)?)),
-        ([digits], None, true) => ends(device, digits, args.on("--yes")),
-        ([file], Some(out), false) => lets_in(device, file, &out),
+    let address = address_in(args)?;
+    match (args.rest(), args.path("--out"), args.on("--end"), address) {
+        ([], None, false, None) => Ok(list(&device.mail_servers(device.first_space()?)?, &device.mail_address()?)),
+        ([], None, false, Some(address)) => {
+            device.tells_mail_address(Some(&address))?;
+            Ok((json!({"ok": true, "address": address}), found_at(&address)))
+        }
+        ([], None, true, None) => nowhere(device, args.on("--yes")),
+        ([digits], None, true, None) => ends(device, digits, args.on("--yes")),
+        ([file], Some(out), false, address) => lets_in(device, file, &out, address.as_ref()),
         _ => bail!(USAGE),
     }
+}
+
+/// `--domain` and `--host`. It is read before anything is done.
+fn address_in(args: &Args) -> Result<Option<MailAddress>> {
+    match (args.value("--domain"), args.value("--host")) {
+        (None, None) => Ok(None),
+        (None, Some(_)) => bail!("--host needs --domain: the part of the addresses behind the @. Nothing was done"),
+        (Some(domain), host) => match MailAddress::of(domain, host) {
+            Ok(address) => Ok(Some(address)),
+            Err(why) => bail!("--domain and --host: {why}. Nothing was done"),
+        },
+    }
+}
+
+fn found_at(address: &MailAddress) -> String {
+    format!(
+        "everybody's AzMail finds the mail server of {} at {}. The servers of the storage can read this, and it stays in the log for good.\n",
+        address.domain, address.send.host
+    )
+}
+
+/// Says that the team has no mail server any more.
+fn nowhere(device: &ThisDevice, is_sure: bool) -> Result<Output> {
+    if !is_sure {
+        bail!("with this no AzMail finds the mail server any more. Nothing was done; with --yes it is");
+    }
+    device.tells_mail_address(None)?;
+    Ok((json!({"ok": true, "address": null}), String::from("no AzMail finds the mail server any more. Whoever sends through it goes on.\n")))
 }
 
 /// `NotChanged` for the caller, who looks for the fault in it to tell a computer that was taken out from a storage that says no.
@@ -54,7 +92,7 @@ fn short(request: &RequestId) -> String {
     request.to_string().chars().take(DIGITS).collect()
 }
 
-fn list(servers: &[MailServerStands]) -> Output {
+fn list(servers: &[MailServerStands], address: &AddressIs) -> Output {
     let line = |server: &MailServerStands| {
         let says = match server.apps.len() {
             0 => ", without a key: let it in once more, or take it out",
@@ -68,8 +106,19 @@ fn list(servers: &[MailServerStands]) -> Output {
         json!({"request": server.request.to_string(), "servers": apps})
     });
     let rows: Vec<serde_json::Value> = rows.collect();
-    let text = if servers.is_empty() { String::from("no mail server may put mails into the drive\n") } else { servers.iter().map(line).collect() };
-    (json!({"ok": true, "mail_servers": rows}), text)
+    let mut text = if servers.is_empty() { String::from("no mail server may put mails into the drive\n") } else { servers.iter().map(line).collect() };
+    let at = match address {
+        AddressIs::Nowhere => None,
+        AddressIs::At(address) => {
+            text.push_str(&format!("AzMail finds the server of {} at {}\n", address.domain, address.send.host));
+            Some(address)
+        }
+        AddressIs::NotReadable(why) => {
+            text.push_str(&format!("the address of the mail server in the log cannot be used: {why}\n"));
+            None
+        }
+    };
+    (json!({"ok": true, "mail_servers": rows, "address": at}), text)
 }
 
 /// The one server that these digits name.
@@ -89,13 +138,18 @@ fn named(servers: &[MailServerStands], digits: &str) -> Result<RequestId> {
 /// Takes a mail server out.
 fn ends(device: &ThisDevice, digits: &str, is_sure: bool) -> Result<Output> {
     let space = device.first_space()?;
-    let request = named(&device.mail_servers(space)?, digits)?;
+    let servers = device.mail_servers(space)?;
+    let request = named(&servers, digits)?;
     if !is_sure {
         bail!(
             "this takes the mail server {} out: it stores no mail in the drive any more. The mails that are there stay. Nothing was done; with \
              --yes it is",
             short(&request)
         );
+    }
+    if servers.len() == 1 {
+        // It is the last one, so its address goes too. That comes first: a server that is out stands in no list for a second try.
+        device.tells_mail_address(None)?;
     }
     device.take_mail_server_out(space, request).map_err(not_changed)?;
     let text = format!(
@@ -105,7 +159,7 @@ fn ends(device: &ThisDevice, digits: &str, is_sure: bool) -> Result<Output> {
     Ok((json!({"ok": true, "request": request.to_string()}), text))
 }
 
-fn lets_in(device: &ThisDevice, file: &str, out: &Path) -> Result<Output> {
+fn lets_in(device: &ThisDevice, file: &str, out: &Path, address: Option<&MailAddress>) -> Result<Output> {
     let shown = text_in(file.as_ref())?;
     let sender = letter::sender_from(&shown).ok_or_else(|| {
         anyhow!("{file}: this is not what `azdrive deliver key` prints on the mail server (one line that begins with SENDER=). Nothing was done")
@@ -135,8 +189,18 @@ fn lets_in(device: &ThisDevice, file: &str, out: &Path) -> Result<Output> {
             "warning: an older key of this server still counts, because it could not be taken out: {why}. Run the command again.\n"
         )),
     }
+    // The server is in and its line is safe, so an address that was not written is no error of the whole.
+    let not_told = address.and_then(|address| device.tells_mail_address(Some(address)).err());
+    match (address, &not_told) {
+        (None, _) => {}
+        (Some(address), None) => text.push_str(&found_at(address)),
+        (Some(_), Some(why)) => text.push_str(&format!(
+            "warning: AzMail does not find the server, because its address was not written: {why}. Run azdrive cloud mail-server --domain DOMAIN.\n"
+        )),
+    }
     let value = json!({
         "ok": true,
+        "address": address.filter(|_| not_told.is_none()),
         "server": member.to_string(),
         "request": request.to_string(),
         "request_is_new": request_is == RequestIs::New,

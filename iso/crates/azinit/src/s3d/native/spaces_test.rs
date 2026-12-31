@@ -4,7 +4,7 @@
 //! (`azlin_registry::dispatch::spaces`). Here is which order this server makes of a message, and what a device hears.
 
 use azlin_creds::AppPerms;
-use azlin_regbase::LeaderTime;
+use azlin_regbase::{DayStart, LeaderTime};
 use azlin_registry::check::Places;
 use azlin_registry::dispatch::spaces::refused::ListSays;
 use azlin_seams::{ChainSeq, Epoch, Hash48, KeyId, MemberId, RestoreEpoch, SpaceId};
@@ -13,7 +13,8 @@ use azlin_wire::body::Body as _;
 use azlin_wire::ids::{Again, LogName};
 use azlin_wire::question::{Ask, Question};
 use azlin_wire::refuse::{
-    BadRequest, Conflict, Forbidden, LogNames, Lost, NotFound, Refusal, WhyBad, WhyWait,
+    BadRequest, Conflict, Forbidden, LogNames, Lost, NotFound, Refusal, WhyBad, WhyForbidden,
+    WhyWait,
 };
 use azlin_wire::values::{EntryCount, Envelope, Setting, Signatures, SpaceEntryBytes};
 use azlin_wire::verbs::{SpaceChange, SpaceEntry, WrapKind};
@@ -357,12 +358,19 @@ async fn a_closed_account_shows_its_people_to_no_guest() {
         what: Missing::Space,
     });
     assert_eq!(bed.ask(&bob, ask(), b"").await.refused(), no_list);
-    for until in [1, NOW as i64 + 1_000] {
+    let day = |time| DayStart::of(LeaderTime::from_secs(time));
+    let why = WhyForbidden::Role;
+    let may_not = Refusal::from(Forbidden { why });
+    for until in [day(NOW - 48 * HOUR), day(NOW)] {
         bed.desk.change(&ALICE, |row| row.ban_until = Some(until));
         let got = bed.ask(&bob, ask(), b"").await;
-        assert_ne!(got.refused(), no_list, "{until}");
+        assert_eq!(got.refused(), may_not, "{until:?}");
         assert!(got.body.is_empty());
         let got = bed.ask(&alice, ask(), b"").await;
-        assert_eq!(got.refused(), no_list, "{until}");
+        assert_eq!(got.refused(), no_list, "{until:?}");
     }
+    // the ban has begun, and until its last day everybody may copy what is there
+    bed.desk
+        .change(&ALICE, |row| row.ban_until = Some(day(NOW + 72 * HOUR)));
+    assert_eq!(bed.ask(&bob, ask(), b"").await.refused(), no_list);
 }

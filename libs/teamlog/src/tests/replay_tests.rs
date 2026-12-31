@@ -595,6 +595,10 @@ fn word(refusal: &Refusal) -> &'static str {
         Refusal::KeyRefused => "key_refused",
         Refusal::WayIsBarred { .. } => "way_is_barred",
         Refusal::AnotherOneWaits => "another_one_waits",
+        Refusal::ChangedSince { .. } => "changed_since",
+        Refusal::OrderTooOld => "order_too_old",
+        Refusal::CountedAlready { .. } => "counted_already",
+        Refusal::NotOfThisLog => "not_of_this_log",
         Refusal::AccountDeleted => "account_deleted",
         Refusal::Invalid(_) => "invalid",
     }

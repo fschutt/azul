@@ -388,9 +388,7 @@ impl TeamState {
             restores: epoch,
         };
         let about = about_the_first(&owner, &device);
-        state
-            .last_day
-            .note_entry(first, stamp, genesis_hash, about);
+        state.last_day.note_entry(first, stamp, genesis_hash, about);
         state
     }
 

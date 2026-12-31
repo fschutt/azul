@@ -5,13 +5,18 @@
 //! ([`Alarm::Refused`]). Another example: the operator had to set the storage back to a copy and has announced it. Then the bar tells once
 //! that files can be there twice, and it goes with a press ([`Left::SetBack`]).
 //!
-//! What is wrong is decided in azlin-cloud-kit (`space`), and by [`azlin_client::HeadStep`] below it. Here are the words.
+//! It also says what is left to do for the keys, for example after a computer was removed while the storage did not answer ([`KeysLeft`]).
+//!
+//! What is wrong is decided in azlin-cloud-kit (`space`, `devices`), and by [`azlin_client::HeadStep`] below it. Here are the words.
 //!
 //! On stdout, for scripts: `AZDRIVE_SPACE_SAYS <drive id> <the key of the text>`, `AZDRIVE_SPACE_ANEW <drive id>`.
 
 use std::collections::BTreeMap;
 
-use azcloud_kit::space::{Alarm, Left, SpaceDrive, Standing};
+use azcloud_kit::{
+    devices::KeysLeft,
+    space::{Alarm, Left, SpaceDrive, Standing},
+};
 use azul::{callbacks::ButtonOnClickCallbackType, prelude::*, str::String as AzString};
 use azul_appkit::l10n::{label, t_text, translate_text, Phrase, Text};
 
@@ -71,16 +76,46 @@ fn alarm_says(alarm: Alarm) -> Saying {
     }
 }
 
+/// What is said of the keys of the account, beside the files of one of its spaces.
+fn keys_say(left: KeysLeft<'_>) -> Option<Saying> {
+    let phrase = match left {
+        KeysLeft::Nothing => return None,
+        KeysLeft::Alarm(why) => Phrase::new("azdrive-account-alarm").arg("why", why.to_string()),
+        KeysLeft::HerKey => Phrase::new("azdrive-keys-hers"),
+        KeysLeft::Failed(why) => Phrase::new("azdrive-keys-failed").arg("why", why.to_string()),
+        KeysLeft::NoAnswer(_) => Phrase::new("azdrive-keys-no-answer"),
+        KeysLeft::NoSignedTime => Phrase::new("azdrive-keys-no-time"),
+        KeysLeft::AManager => Phrase::new("azdrive-keys-manager"),
+    };
+    Some(Saying::of(phrase, Helps::Nothing))
+}
+
+/// What goes first. A false list goes before everything. The rest about the keys can last for days, so it hides nothing about the files.
+fn first_of(keys: KeysLeft<'_>, standing: Standing, seen: Option<u64>) -> Option<Saying> {
+    match keys {
+        KeysLeft::Alarm(_) => keys_say(keys),
+        KeysLeft::Nothing | KeysLeft::HerKey | KeysLeft::Failed(_) | KeysLeft::NoAnswer(_) | KeysLeft::NoSignedTime | KeysLeft::AManager => {
+            saying(standing, seen).or_else(|| keys_say(keys))
+        }
+    }
+}
+
 /// What is said of drive `index` now.
 fn said_of(s: &DriveState, index: usize) -> Option<Saying> {
     let slot = s.slots.get(index)?;
     let space = slot.space.as_ref()?;
-    let (account, _) = slot.entry.space()?;
+    let (account, number) = slot.entry.space()?;
     // An account that does not work any more is the reason for whatever else is wrong.
     if let Some(NotOpen::Stays(text) | NotOpen::Later(text)) = s.keyrings.accounts().trouble(account) {
         return Some(Saying::of(text, Helps::Nothing));
     }
-    saying(space.standing(), s.settings.left_seen.get(&slot.entry.id).copied())
+    let keys = s.keyrings.accounts().keys(account);
+    let left = match (&keys, number.parse()) {
+        (Some(round), Ok(number)) => round.left(number),
+        // No round has ended yet.
+        (None, _) | (_, Err(_)) => KeysLeft::Nothing,
+    };
+    first_of(left, space.standing(), s.settings.left_seen.get(&slot.entry.id).copied())
 }
 
 /// What a button of the bar carries.
