@@ -456,7 +456,7 @@ impl<V: RegistryRead> Writers for Lists<'_, V> {
         } else {
             azlin_space_log::Home::Elsewhere {
                 account: by.account,
-                log: team_place(&team)?.seq,
+                log: team_place(&team)?,
             }
         };
         Ok(EntryAuthor {

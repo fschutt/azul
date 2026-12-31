@@ -23,7 +23,9 @@ use std::str::FromStr;
 
 use azlin_chain::{ChainId, Head};
 use azlin_keys::{ChainSeq, Epoch, KeyId};
-use azlin_regbase::{AccountId, DeviceId, LeaderTime, MemberId, RequestId, SignerId, SpaceId};
+use azlin_regbase::{
+    AccountId, DeviceId, LeaderTime, MemberId, Place, RequestId, SignerId, SpaceId,
+};
 use azlin_seams::{ByteCount, GroupId, Hash32, Hash48, Hash48Writer};
 use azlin_space_log::{Author, EntryNumber, Home, LogPoint};
 use azlin_spaces::{
@@ -632,7 +634,7 @@ impl Canon for Moved {
             Home::Elsewhere { account, log } => {
                 w.u8(2);
                 account.put(w);
-                w.u64(log.get());
+                log.put(w);
             }
         }
         w.raw(self.author.member.as_bytes());
@@ -649,7 +651,7 @@ impl Canon for Moved {
             1 => Home::Here,
             2 => Home::Elsewhere {
                 account: AccountId::get(r)?,
-                log: ChainSeq::new(r.u64()?),
+                log: Place::get(r)?,
             },
             _ => return Err(CanonError::BadTag("Home")),
         };
