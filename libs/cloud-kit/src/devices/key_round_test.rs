@@ -16,10 +16,7 @@ fn space(number: u8) -> SpaceId {
 
 fn round(account: Result<KeysNow, Fault>, spaces: &[Result<SpaceKeyNow, Fault>]) -> KeyRound {
     let numbered = (1..).map(space).zip(spaces.iter().cloned());
-    KeyRound {
-        account,
-        spaces: numbered.collect(),
-    }
+    KeyRound::of(account, numbered.collect())
 }
 
 fn offline() -> Fault {
@@ -206,6 +203,15 @@ fn a_space_that_a_server_refuses_after_a_take_out_is_not_passed_over() {
     assert!(left(&after));
     let later = refuses().since(Some(after), WhyNow::Clock);
     assert!(left(&later));
+    // The first round got no answer at all, and nobody could say then which spaces wait for a key.
+    let silent = round(Err(offline()), &[]).since(None, WhyNow::TookOut);
+    let then_refuses = refuses().since(Some(silent), WhyNow::Clock);
+    assert!(left(&then_refuses));
+    // When "Plans" had its key once after the take-out, a refusal is no news of a key any more.
+    let made = round(Ok(KeysNow::Good), &[Err(offline()), Ok(SpaceKeyNow::Good)]);
+    let made = made.since(Some(then_refuses), WhyNow::Clock);
+    let refused_later = refuses().since(Some(made), WhyNow::Clock);
+    assert_eq!(refused_later.left(space(1)), KeysLeft::Nothing);
     // The next day the program starts anew. Whoever left "Plans" last week does not hear of its key for the rest of the year.
     let next_day = refuses().since(None, WhyNow::Clock);
     assert_eq!(next_day.left(space(1)), KeysLeft::Nothing);

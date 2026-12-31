@@ -200,7 +200,7 @@ fn keys_first(device: &ThisDevice, space: SpaceId, drive: &SpaceDrive) -> Vec<St
 /// The same for every space, after somebody has been taken out. A space that nobody opens for a month would keep its old key that long. The windows
 /// make the same round.
 fn all_keys(device: &ThisDevice, settings: &Settings, args: &Args) -> Result<Vec<String>> {
-    let KeyRound { account, spaces } = device.key_round(&device_name(settings, args)?);
+    let KeyRound { account, spaces, .. } = device.key_round(&device_name(settings, args)?);
     let mut says = Vec::from_iter(of_the_account(account));
     says.extend(spaces.into_values().filter_map(of_a_space));
     says.dedup();
