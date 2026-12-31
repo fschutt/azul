@@ -35,8 +35,9 @@ impl<E> Answer<'_, E> {
         entry: &RawEntry,
         open: &mut Vec<Need>,
     ) -> Result<(), NotShown<E>> {
-        let groups = groups_in(&entry.op);
-        let (Signer::Device(device), Some(first)) = (entry.signer, groups.first()) else {
+        let order = entry.order_in_it();
+        let groups = groups_in(order.op);
+        let (Signer::Device(device), Some(first)) = (order.signer, groups.first()) else {
             return Ok(());
         };
         let not_there = || NotShown::NoEntry {
@@ -47,13 +48,13 @@ impl<E> Answer<'_, E> {
         let then = earlier(before).and_then(|place| team.at_place(place).ok());
         let then = then.and_then(|then| then.member_at(&member, entry.at));
         let role = then.ok_or_else(not_there)?.role;
-        let mut signers = row(entry.op.name()).signers.iter();
+        let mut signers = row(order.op.name()).signers.iter();
         let grant = signers.find(|grant| grant.role == role);
         let reach = grant.map(|grant| grant.reach);
         if reach == Some(Reach::Account) {
             return Ok(());
         }
-        if let Op::GroupRole { member: of, .. } = &entry.op {
+        if let Op::GroupRole { member: of, .. } = order.op {
             // Whether he had a higher role there before it.
             if let Some((sent, known, _)) = self.direct(*of, *first, before)? {
                 self.take_each(vec![(sent, known)], open)?;
@@ -83,7 +84,7 @@ impl<E> Answer<'_, E> {
         let (orders, _) = self.group_was(group, before)?;
         let is_everyone = |(_, entry): &(TeamEntry, RawEntry)| {
             matches!(
-                &entry.op,
+                entry.op.order_in_it(),
                 Op::GroupKind {
                     kind: GroupKind::Everyone,
                     ..
@@ -129,7 +130,7 @@ impl<E> Answer<'_, E> {
                 member: of,
                 admin_scope,
                 ..
-            } = &entry.op
+            } = entry.op.order_in_it()
             {
                 (*of == member).then_some(*admin_scope)
             } else {
@@ -221,10 +222,11 @@ impl<E> Answer<'_, E> {
         let mut above = None;
         for place in self.team.places_of_group(&group).range(..before).rev() {
             let (sent, entry) = self.known(*place)?;
-            let Some(stands) = says_of(&entry.op, group) else {
+            let order = entry.op.order_in_it();
+            let Some(stands) = says_of(order, group) else {
                 continue;
             };
-            if !names.insert(entry.op.name()) {
+            if !names.insert(order.name()) {
                 continue;
             }
             match stands {
@@ -251,12 +253,13 @@ impl<E> Answer<'_, E> {
             return Ok(None);
         };
         let (sent, entry) = self.known(place)?;
-        let role = if let Op::GroupRole { role, .. } = &entry.op {
+        let order = entry.op.order_in_it();
+        let role = if let Op::GroupRole { role, .. } = order {
             Some(*role)
         } else {
             // The invitation names the groups, and he is in them from the day on which he joins.
             let brings_him = matches!(
-                &entry.op,
+                order,
                 Op::GroupMember { present: true, .. }
                     | Op::MemberInvite { .. }
                     | Op::MemberJoin { .. }
@@ -293,6 +296,7 @@ fn groups_in(op: &Op) -> Vec<GroupId> {
         | Op::GroupRole { group, .. } => vec![*group],
         Op::GroupMove { group, new_parent } => vec![*group, *new_parent],
         Op::MemberInvite { groups, .. } => groups.iter().copied().collect(),
+        Op::OrderCarry { order } => groups_in(&order.says().op),
         Op::Genesis { .. }
         | Op::DeviceAdd { .. }
         | Op::DeviceRemove { .. }
