@@ -24,7 +24,7 @@ use std::{
 use azlin_client::{
     enroll::{
         withdraw, Compared, GivenRole, Inside, InvitationStands, InvitedAs, Needs, NewInvitation,
-        NotOrdered, SeenAnswer,
+        SeenAnswer,
     },
     first::PersonAddress,
     new_keys::{names::Name, JustRead, NoNewKey},
@@ -36,11 +36,11 @@ use azlin_wire::verbs::{GrantRevoke, GrantSet};
 use serde::{Deserialize, Serialize};
 
 use super::{
+    account_order::AccountOrder,
     change::Sends,
     fault::{Fault, NotByInvitation},
     space_change::{Behind, NotChanged, SpaceOrder},
     this_device::{who, HowNew, ThisDevice},
-    with_passkey::AccountOrder,
 };
 use crate::state::{read_json, write_json};
 
@@ -444,23 +444,6 @@ pub(super) fn not_changed(space: SpaceId, why: NoOrder) -> NotChanged {
         why @ (NoOrder::AnotherPasskey | NoOrder::ListMoved) => {
             NotChanged::Fault(Fault::Computer(why.to_string()))
         }
-    }
-}
-
-pub(super) fn not_ordered(why: NotOrdered) -> Fault {
-    match why {
-        NotOrdered::Entry(why) => why.into(),
-        // The others are about rules, sealed notes and the signatures of other people, and no order here has one.
-        why @ (NotOrdered::Outside(_)
-        | NotOrdered::TooNew(_)
-        | NotOrdered::Empty
-        | NotOrdered::NotAnOrder
-        | NotOrdered::Text(_)
-        | NotOrdered::OtherOrder
-        | NotOrdered::OtherNote
-        | NotOrdered::SignedAlready
-        | NotOrdered::EnoughSigned
-        | NotOrdered::DoesNotCount) => Fault::Computer(why.to_string()),
     }
 }
 

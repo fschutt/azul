@@ -52,6 +52,7 @@ struct Inner {
     client: Arc<Client>,
     voice: Arc<Voice>,
     own: OwnDevice,
+    version: ClientVersion,
     /// Held while the lists are read, so two parts of a program do not ask for the same thing at once.
     lists: Mutex<Lists>,
     drives: Mutex<OpenDrives>,
@@ -182,6 +183,7 @@ impl ThisDevice {
             client,
             voice,
             own,
+            version,
             lists: Mutex::new(Lists {
                 team: TeamLog::new(account, trusted),
                 spaces: BTreeMap::new(),
@@ -210,6 +212,11 @@ impl ThisDevice {
     #[must_use]
     pub fn id(&self) -> DeviceId {
         self.0.own.id()
+    }
+
+    /// The version of this program.
+    pub(super) fn version(&self) -> ClientVersion {
+        self.0.version
     }
 
     /// The spaces whose drive this computer can open, the first one of the account first.

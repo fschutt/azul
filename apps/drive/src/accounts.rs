@@ -125,6 +125,9 @@ impl From<Fault> for NotOpen {
             | Fault::OtherKind { .. }
             | Fault::NoRestore(_)
             | Fault::Passkey(_)
+            | Fault::NoOrder(_)
+            | Fault::NoHelp(_)
+            | Fault::NoGroup(_)
             | Fault::NotLetIn(_)
             | Fault::NotTakenOut(_)
             | Fault::NoSpace(_)
