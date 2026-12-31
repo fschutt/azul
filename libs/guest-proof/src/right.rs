@@ -840,6 +840,7 @@ pub(crate) fn what_ends(op: &Op, me: &Me) -> Option<Ended> {
         | Op::GroupMove { .. }
         | Op::GroupKind { .. }
         | Op::GroupRename { .. }
+        | Op::Rename { .. }
         | Op::GroupState { .. }
         | Op::GroupRole { .. }
         | Op::GroupRekey { .. }

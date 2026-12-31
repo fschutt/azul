@@ -365,6 +365,10 @@ fn persons_of(
 /// When the entry carries an order, its own signature is the one of the device that carries it. All the others, the first
 /// signer's too, and the passkeys are asked for the order.
 ///
+/// Nobody signs which signatures and passkeys stand beside an entry. Example: a server leaves out Anna's passkey. Then her order
+/// waits for a day on the device that reads it, and for everybody else it counted at once. The two states have different hashes,
+/// so the device sees it as soon as it compares its own with the signed head, and asks for the entries again.
+///
 /// Implements planning/architecture.md section 5.9 (the signature fields `sig` and `cosigs`; "the
 /// metadata group rejects an entry with a reason for ... a bad signature") and section 12 E1 (every
 /// signature is checked over the entry, and the entry is what was signed).

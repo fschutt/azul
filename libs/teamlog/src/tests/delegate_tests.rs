@@ -234,6 +234,7 @@ fn identity_service_delegation_cannot_name_role_grant_or_wrap() {
         OpName::MemberRemove,
         OpName::MemberResume,
         OpName::MemberManaged,
+        OpName::Rename,
         OpName::MemberJoin,
         OpName::Genesis,
         OpName::Entitlement,
