@@ -862,12 +862,142 @@ fi
     )
 }
 
-/// Formats a one-line interactive SSH command for running a system-mode install with `sudo` once.
+/// Where persistent unprivileged-port sysctl config is written for user-mode installs.
+pub const SYSCTL_PORTS_CONF: &str = "/etc/sysctl.d/99-azproxy-ports.conf";
+
+/// Formats a single `azproxy install` command for installing in system mode (which prompts for sudo
+/// interactively when the server requires a password).
 #[must_use]
 pub fn sudo_install_command(login: &str, ssh_port: u16, extra_flags: &str) -> String {
-    let port_flag = if ssh_port == 22 { String::new() } else { format!("-p {ssh_port} ") };
+    let target = if ssh_port == 22 { login.to_string() } else { format!("{login}:{ssh_port}") };
     let flags = if extra_flags.is_empty() { String::new() } else { format!(" {extra_flags}") };
-    format!("ssh -t {port_flag}{login} 'sudo ~/.local/bin/azproxy install --mode system{flags}'")
+    format!("azproxy install {target} --mode system{flags}")
+}
+
+/// Formats the hidden sudo password prompt shown interactively when low ports require sudo.
+#[must_use]
+pub fn sudo_password_prompt(ports: &[u16], login: &str) -> String {
+    if ports.is_empty() {
+        format!("server requires sudo. Password for {login}: ")
+    } else {
+        let mut sorted = ports.to_vec();
+        sorted.sort_unstable();
+        let list = sorted.iter().map(u16::to_string).collect::<Vec<_>>().join(" and ");
+        format!("cannot open port {list}: server requires sudo. Password for {login}: ")
+    }
+}
+
+/// Prompts interactively on the controlling terminal for a sudo password with echo disabled.
+/// Returns `None` when no foreground controlling terminal exists, input is cancelled, or echo
+/// cannot be disabled.
+#[must_use]
+pub fn prompt_sudo_password(prompt: &str) -> Option<zeroize::Zeroizing<String>> {
+    use azworkspace_core::local_account_terminal::{Terminal, Typed};
+    let mut terminal = Terminal::of_this_run()?;
+    match terminal.ask_hidden(prompt, std::time::Duration::from_secs(120)) {
+        Typed::Password(password) => Some(password),
+        Typed::Closed | Typed::NoAnswer | Typed::Broken => None,
+    }
+}
+
+/// Builds the fixed shell command that lowers `net.ipv4.ip_unprivileged_port_start` to `min_port`
+/// (only if currently higher) and persists it under [`SYSCTL_PORTS_CONF`]. No untrusted text is
+/// interpolated: `min_port` is strictly validated as `1..1024`.
+///
+/// # Errors
+///
+/// Returns a usage failure if `min_port` is `0` or `>= 1024`.
+pub fn enable_low_ports_command(min_port: u16) -> Result<String, Failure> {
+    if min_port == 0 || min_port >= 1024 {
+        return Err(Failure::usage(format!("privileged port must be from 1 to 1023, got {min_port}")));
+    }
+    Ok(format!(
+        "CUR=$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start 2>/dev/null || echo 1024); \
+         if [ \"$CUR\" -gt {min_port} ]; then \
+           sysctl -w net.ipv4.ip_unprivileged_port_start={min_port} >/dev/null \
+           && install -d -m 0755 /etc/sysctl.d \
+           && printf 'net.ipv4.ip_unprivileged_port_start={min_port}\\n' > {SYSCTL_PORTS_CONF} \
+           && chmod 0644 {SYSCTL_PORTS_CONF}; \
+         fi"
+    ))
+}
+
+/// Builds the script sent over SSH stdin that feeds `password` strictly over stdin into
+/// `sudo -S -p '' sh -c <fixed_cmd>` (never argv, never env). The returned buffer is zeroized on drop.
+fn sudo_stdin_script(fixed_cmd: &str, password: &str, delimiter: &str) -> Result<zeroize::Zeroizing<String>, Failure> {
+    if password.is_empty() || password.bytes().any(|b| matches!(b, b'\0' | b'\r' | b'\n')) {
+        return Err(Failure::new(exit::REFUSED, "sudo-password", "the sudo password cannot be empty or contain line breaks or NUL bytes"));
+    }
+    if password == delimiter {
+        return Err(Failure::new(exit::REFUSED, "sudo-password", "could not frame sudo input safely; try again"));
+    }
+    let mut script = zeroize::Zeroizing::new(String::with_capacity(fixed_cmd.len() + password.len() + delimiter.len() * 2 + 48));
+    script.push_str("set -eu\nsudo -S -p '' sh -c ");
+    script.push_str(&sh_quote(fixed_cmd));
+    script.push_str(" <<'");
+    script.push_str(delimiter);
+    script.push_str("'\n");
+    script.push_str(password);
+    script.push('\n');
+    script.push_str(delimiter);
+    script.push('\n');
+    Ok(script)
+}
+
+/// Runs a fixed privileged command on `remote` via `sudo -S -p '' sh -c ...`, piping `password`
+/// strictly over SSH stdin (never argv, never env, never printed or logged).
+///
+/// # Errors
+///
+/// Returns a failure when password framing fails, the SSH connection fails, or `sudo` / the command exits non-zero.
+pub fn run_sudo_fixed(remote: &Remote<'_>, fixed_cmd: &str, password: &str, rng: &mut dyn Rng, seconds: u64, step: &str) -> Result<Output, Failure> {
+    let delimiter = format!("AZPROXY_SUDO_{}", hex_token(rng, 16)?);
+    let script = sudo_stdin_script(fixed_cmd, password, &delimiter)?;
+    let output = remote.run(&script, seconds)?;
+    drop(script);
+    if output.code == 0 {
+        return Ok(output);
+    }
+    let lower = output.stderr.to_ascii_lowercase();
+    let why = if lower.contains("incorrect password") || lower.contains("authentication failure") || lower.contains("sorry, try again") {
+        "sudo authentication failed".to_string()
+    } else {
+        let line = output
+            .stderr
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .filter(|l| !l.contains(password))
+            .unwrap_or("sudo exited with an error");
+        format!("sudo failed ({line})")
+    };
+    Err(Failure::new(exit::DENIED, "sudo-failed", format!("{step}: {why}")))
+}
+
+/// Enables unprivileged binding down to `min_port` on `remote` by running [`enable_low_ports_command`]
+/// with `password` piped strictly over SSH stdin into `sudo -S -p ''`.
+///
+/// # Errors
+///
+/// As [`enable_low_ports_command`] and [`run_sudo_fixed`].
+pub fn enable_low_ports_via_sudo(remote: &Remote<'_>, min_port: u16, password: &str, rng: &mut dyn Rng) -> Result<(), Failure> {
+    let cmd = enable_low_ports_command(min_port)?;
+    run_sudo_fixed(remote, &cmd, password, rng, 30, "enabling privileged ports").map(|_| ())
+}
+
+/// Stages a shell script (containing no secrets) at `path` and runs it under `sudo -S -p ''` using
+/// `password` piped strictly over SSH stdin.
+fn run_staged_script_via_sudo(remote: &Remote<'_>, stage: &str, filename: &str, body: &str, password: &str, rng: &mut dyn Rng, seconds: u64, step: &str) -> Result<Output, Failure> {
+    let delimiter = format!("AZPROXY_SCRIPT_{}", hex_token(rng, 16)?);
+    if body.contains(&delimiter) {
+        return Err(Failure::new(exit::FAILED, "stage-script", format!("{step}: could not frame staged script safely")));
+    }
+    let path = format!("{stage}/{filename}");
+    let trailing = if body.ends_with('\n') { "" } else { "\n" };
+    let upload = format!("set -eu\numask 077\ncat > {} <<'{delimiter}'\n{body}{trailing}{delimiter}\n", sh_quote(&path));
+    remote.run_ok(&upload, SCRIPT_SECONDS, &format!("staging {step}"))?;
+    let cmd = format!("sh {}", sh_quote(&path));
+    run_sudo_fixed(remote, &cmd, password, rng, seconds, step)
 }
 
 fn system_install_flags(args: &InstallArgs) -> String {
@@ -907,16 +1037,18 @@ pub fn low_port_message(low: &[u16], port_start: u16) -> String {
 }
 
 /// Explains a low-port refusal with server privilege context: when `privilege` is `"none"` or empty,
-/// explicitly states `"cannot open port <ports>: server requires sudo"` and prints the one-line
-/// interactive `sudo` command to run once.
+/// explicitly states `"cannot open port <ports>: server requires sudo"` and prints the single
+/// `azproxy install` command to run interactively.
 #[must_use]
 pub fn low_port_message_for(low: &[u16], port_start: u16, privilege: &str, login: &str, ssh_port: u16, extra_flags: &str) -> String {
     if matches!(privilege, "none" | "") {
-        let list = low.iter().map(u16::to_string).collect::<Vec<_>>().join(" and ");
+        let mut sorted = low.to_vec();
+        sorted.sort_unstable();
+        let list = sorted.iter().map(u16::to_string).collect::<Vec<_>>().join(" and ");
         let cmd = sudo_install_command(login, ssh_port, extra_flags);
         format!(
             "cannot open port {list}: server requires sudo\n\
-             Run once interactively with sudo: {cmd}\n\
+             Run interactively: {cmd}\n\
              {}",
             low_port_message(low, port_start)
         )
@@ -1103,6 +1235,29 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
 /// As [`run_with`].
 #[allow(clippy::too_many_arguments)]
 pub fn run_with_probe(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Option<&Path>, ask: &mut dyn FnMut(&HostKey) -> bool, rng: &mut dyn Rng, on: &mut dyn FnMut(&Event), out: &mut dyn Write, probe: Option<&dyn Fn(&str, u16) -> Result<(), String>>) -> Result<Installed, Failure> {
+    run_with_probe_and_sudo(ssh, home, args, beside, ask, rng, on, out, probe, None)
+}
+
+/// Like [`run_with_probe`], and when `prompt_sudo` is `Some`, interactively asks for a sudo
+/// password (hidden input) when `PRIVILEGE=none` blocks system install or user-mode low ports,
+/// piping it strictly over SSH stdin into `sudo -S -p ''`.
+///
+/// # Errors
+///
+/// As [`run_with`], plus sudo verification or privileged-command failures.
+#[allow(clippy::too_many_arguments)]
+pub fn run_with_probe_and_sudo(
+    ssh: &dyn SshTransport,
+    home: &Home,
+    args: &InstallArgs,
+    beside: Option<&Path>,
+    ask: &mut dyn FnMut(&HostKey) -> bool,
+    rng: &mut dyn Rng,
+    on: &mut dyn FnMut(&Event),
+    out: &mut dyn Write,
+    probe: Option<&dyn Fn(&str, u16) -> Result<(), String>>,
+    prompt_sudo: Option<&dyn Fn(&[u16], &str) -> Option<zeroize::Zeroizing<String>>>,
+) -> Result<Installed, Failure> {
     // The name of an instance is checked first: no name of a unit, a user or a path is made from it before that.
     let instance = Instance::new(args.instance.as_deref())?;
     if instance.name().is_some() && args.port.is_none() {
@@ -1176,20 +1331,46 @@ pub fn run_with_probe(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, b
     let probed = remote.run_ok(&probe_script(&stage, &instance), SCRIPT_SECONDS, "asking the server what it is")?;
     // The folder is taken away again when anything stops the install before the script that does it itself.
     let mut staged = crate::remote::Stage::new(&remote, &stage);
-    let facts = parse_probe(&probed, mode).map_err(|failure| {
-        if failure.code == "no-sudo" {
-            let cmd = sudo_install_command(&login, ssh_port, &system_install_flags(args));
-            let ports = low_ports(&listening_ports(port, args), 1024);
-            let lead = if ports.is_empty() {
-                String::new()
+    let mut sudo_password: Option<zeroize::Zeroizing<String>> = None;
+    let mut facts = match parse_probe(&probed, mode) {
+        Ok(facts) => facts,
+        Err(failure) if failure.code == "no-sudo" && mode == Mode::System => {
+            let fresh_public = pick(&probed, "SETTINGS").as_deref() == Some("0")
+                && pick(&probed, "FREE_80").as_deref() == Some("1")
+                && pick(&probed, "FREE_443").as_deref() == Some("1")
+                && args.bind.is_none()
+                && args.port.is_none()
+                && https.is_none()
+                && home.record(&name).is_err()
+                && is_public_host(host);
+            let mut prompt_ports = if fresh_public { vec![80, 443] } else { low_ports(&listening_ports(port, args), 1024) };
+            prompt_ports.sort_unstable();
+            if let Some(pw) = prompt_sudo.and_then(|ask_pw| ask_pw(&prompt_ports, &login)) {
+                run_sudo_fixed(&remote, "true", &pw, rng, 30, "checking sudo")?;
+                sudo_password = Some(pw);
+                let mut system_output = probed.clone();
+                system_output.stdout = system_output
+                    .stdout
+                    .lines()
+                    .map(|line| if line.starts_with("PRIVILEGE=") { "PRIVILEGE=sudo" } else { line })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !system_output.stdout.ends_with('\n') {
+                    system_output.stdout.push('\n');
+                }
+                parse_probe(&system_output, mode)?
             } else {
-                format!("cannot open port {}: server requires sudo\n", ports.iter().map(u16::to_string).collect::<Vec<_>>().join(" and "))
-            };
-            Failure::new(failure.exit, &failure.code, format!("{lead}{}\nRun once interactively with sudo: {cmd}", failure.message))
-        } else {
-            failure
+                let cmd = sudo_install_command(&login, ssh_port, &system_install_flags(args));
+                let lead = if prompt_ports.is_empty() {
+                    String::new()
+                } else {
+                    format!("cannot open port {}: server requires sudo\n", prompt_ports.iter().map(u16::to_string).collect::<Vec<_>>().join(" and "))
+                };
+                return Err(Failure::new(failure.exit, &failure.code, format!("{lead}{}\nRun interactively: {cmd}", failure.message)));
+            }
         }
-    })?;
+        Err(failure) => return Err(failure),
+    };
     if let Some(shadow) = pick(&probed, "SHADOW_BIN").filter(|path| !path.is_empty()) {
         on(&Event::Note(format!("warning: {shadow} on PATH shadows {}", instance.binary().replace("$HOME", "~"))));
     }
@@ -1199,7 +1380,22 @@ pub fn run_with_probe(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, b
     if mode == Mode::User {
         let low = low_ports(&listening_ports(port, args), facts.port_start);
         if !low.is_empty() {
-            return Err(Failure::new(exit::REFUSED, "low-port", low_port_message_for(&low, facts.port_start, &facts.privilege, &login, ssh_port, &system_install_flags(args))));
+            let mut opened = false;
+            if matches!(facts.privilege.as_str(), "none" | "") {
+                if let Some(pw) = prompt_sudo.and_then(|ask_pw| ask_pw(&low, &login)) {
+                    let min_low = low.iter().copied().min().unwrap_or(80);
+                    enable_low_ports_via_sudo(&remote, min_low, &pw, rng)?;
+                    facts.port_start = facts.port_start.min(min_low);
+                    let mut sorted = low.clone();
+                    sorted.sort_unstable();
+                    let list = sorted.iter().map(u16::to_string).collect::<Vec<_>>().join(" and ");
+                    on(&Event::Note(format!("enabled privileged port {list} via sysctl (persisted in {SYSCTL_PORTS_CONF})")));
+                    opened = true;
+                }
+            }
+            if !opened {
+                return Err(Failure::new(exit::REFUSED, "low-port", low_port_message_for(&low, facts.port_start, &facts.privilege, &login, ssh_port, &system_install_flags(args))));
+            }
         }
         if args.https_bind.is_none() || args.redirect_port.is_none() {
             on(&Event::Note(format!("warning: user-mode install without --https-bind / --redirect-port: mesh peer TLS rides on redirect-port (default 80; unprivileged >= {} in user mode, unless already configured)", facts.port_start)));
@@ -1227,8 +1423,15 @@ pub fn run_with_probe(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, b
     let announced = if was_known { crate::alert::before_update(ssh, home, &name, &[(Part::Proxy.bin(), binary.as_path())]) } else { Announced::NoWatch };
 
     on(&Event::step(3, "installing: the user, the folders, the program, the key of the proxy, the service".to_string()));
-    staged.is_taken();
-    let installed = remote.run_ok(&install_script(&stage, &sha256, &bind, port, args.port.is_some() || args.bind.is_some() || https.is_some() || proxy_from.is_some(), https.as_deref(), proxy_from.as_deref(), &control_public, &instance), SCRIPT_SECONDS, "installing")?;
+    let install_body = install_script(&stage, &sha256, &bind, port, args.port.is_some() || args.bind.is_some() || https.is_some() || proxy_from.is_some(), https.as_deref(), proxy_from.as_deref(), &control_public, &instance);
+    let installed = if let Some(pw) = sudo_password.as_deref() {
+        let out = run_staged_script_via_sudo(&remote, &stage, "install.sh", &install_body, pw, rng, SCRIPT_SECONDS, "installing")?;
+        staged.is_taken();
+        out
+    } else {
+        staged.is_taken();
+        remote.run_ok(&install_body, SCRIPT_SECONDS, "installing")?
+    };
     let bridge_public = pick_key(&installed, "BRIDGE_PUBLIC").and_then(|text| public_from_text(&text).ok()).ok_or_else(|| Failure::new(exit::FAILED, "no-key", "installing: the server did not say the public key of the proxy"))?;
     let link = pick_key(&installed, "LINK_ID").and_then(|text| azlin_mesh::Id::parse(&text)).ok_or_else(|| Failure::new(exit::FAILED, "no-key", "installing: the server did not say the id of its key for the other servers"))?;
     let version = pick(&installed, "VERSION").unwrap_or_default();
@@ -1236,7 +1439,19 @@ pub fn run_with_probe(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, b
 
     let service = instance.service();
     on(&Event::step(4, format!("checking that {service} is active and answers")));
-    let checked = remote.run(&check_script(&instance), SCRIPT_SECONDS)?;
+    let check_body = check_script(&instance);
+    let checked = if let Some(pw) = sudo_password.take() {
+        let check_stage = format!("/tmp/azlin-check.azproxy-{}", hex_token(rng, 8)?);
+        let mk = format!("mkdir -m 0700 {}\n", sh_quote(&check_stage));
+        remote.run_ok(&mk, 20, "preparing check")?;
+        let mut check_guard = crate::remote::Stage::new(&remote, &check_stage);
+        let wrapped = format!("trap 'rm -rf -- {}' EXIT\n{check_body}", sh_quote(&check_stage));
+        let out = run_staged_script_via_sudo(&remote, &check_stage, "check.sh", &wrapped, &pw, rng, SCRIPT_SECONDS, "checking")?;
+        check_guard.is_taken();
+        out
+    } else {
+        remote.run(&check_body, SCRIPT_SECONDS)?
+    };
     let active = pick(&checked, "SERVICE").unwrap_or_default();
     let listening_on = pick(&checked, "PORT").and_then(|text| text.parse::<u16>().ok()).unwrap_or(port);
     let http = pick(&checked, "HTTP").unwrap_or_default();

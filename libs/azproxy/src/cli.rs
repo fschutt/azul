@@ -1058,9 +1058,9 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
 }
 
 /// Probes external TCP ports 80 and 443 on `server_host`; only invokes `local_open` if a port fails
-/// externally, and formats crisp warnings distinguishing local bind/sudo from hoster firewall blocks.
+/// externally, and returns warnings plus the sorted list of ports that are not open locally.
 #[cfg(feature = "install")]
-pub(crate) fn deploy_reachability_warnings(server_host: &str, probe: &dyn Fn(&str, u16) -> Result<(), String>, local_open: &dyn Fn(&[u16]) -> Vec<u16>) -> Vec<String> {
+pub(crate) fn deploy_reachability_status(server_host: &str, probe: &dyn Fn(&str, u16) -> Result<(), String>, local_open: &dyn Fn(&[u16]) -> Vec<u16>) -> (Vec<String>, Vec<u16>) {
     let mut failed = Vec::new();
     for port in [80_u16, 443_u16] {
         if let Err(why) = probe(server_host, port) {
@@ -1068,23 +1068,107 @@ pub(crate) fn deploy_reachability_warnings(server_host: &str, probe: &dyn Fn(&st
         }
     }
     if failed.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let failed_ports: Vec<u16> = failed.iter().map(|(port, _)| *port).collect();
     let open = local_open(&failed_ports);
-    failed
+    let mut closed_local: Vec<u16> = failed_ports.into_iter().filter(|port| !open.contains(port)).collect();
+    closed_local.sort_unstable();
+    let warnings = failed
         .into_iter()
         .filter_map(|(port, why)| crate::install::external_reachability_message(server_host, port, open.contains(&port), Err(&why)))
-        .collect()
+        .collect();
+    (warnings, closed_local)
+}
+
+/// Probes external TCP ports 80 and 443 on `server_host`; only invokes `local_open` if a port fails
+/// externally, and formats crisp warnings distinguishing local bind/sudo from hoster firewall blocks.
+#[cfg(feature = "install")]
+pub(crate) fn deploy_reachability_warnings(server_host: &str, probe: &dyn Fn(&str, u16) -> Result<(), String>, local_open: &dyn Fn(&[u16]) -> Vec<u16>) -> Vec<String> {
+    deploy_reachability_status(server_host, probe, local_open).0
+}
+
+#[cfg(feature = "install")]
+pub(crate) fn deploy_sudo_fix_command(record: &crate::home::ProxyRecord) -> String {
+    let mut flags = Vec::new();
+    if let Some(inst) = &record.instance {
+        flags.push(format!("--instance {inst}"));
+        flags.push(format!("--port {}", record.port));
+    }
+    flags.push("--public".to_string());
+    let extra = flags.join(" ");
+    match record.mode {
+        crate::unit::Mode::System => crate::install::sudo_install_command(&record.login, record.ssh_port, &extra),
+        crate::unit::Mode::User => {
+            let target = if record.ssh_port == 22 { record.login.clone() } else { format!("{}:{}", record.login, record.ssh_port) };
+            format!("azproxy install {target} --mode user {extra}")
+        }
+    }
+}
+
+#[cfg(feature = "install")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn handle_deploy_closed_ports(
+    record: &crate::home::ProxyRecord,
+    server_host: &str,
+    closed_local: &[u16],
+    interactive: bool,
+    remote: &crate::remote::Remote<'_>,
+    probe: &dyn Fn(&str, u16) -> Result<(), String>,
+    local_open: &dyn Fn(&[u16]) -> Vec<u16>,
+    confirm: &mut dyn FnMut(&str) -> bool,
+    ask_password: &mut dyn FnMut(&[u16], &str) -> Option<zeroize::Zeroizing<String>>,
+    rng: &mut dyn azul_crypto::Rng,
+    err: &mut dyn Write,
+) {
+    if closed_local.is_empty() {
+        return;
+    }
+    let list = closed_local.iter().map(u16::to_string).collect::<Vec<_>>().join(" and ");
+    let fix_cmd = deploy_sudo_fix_command(record);
+    if !interactive {
+        let _ = writeln!(err, "azproxy: to open port {list}, run: {fix_cmd}");
+        return;
+    }
+    if !confirm(&format!("azproxy: open port {list} on {} now (requires sudo)?", record.login)) {
+        let _ = writeln!(err, "azproxy: to open them later, run: {fix_cmd}");
+        return;
+    }
+    let Some(password) = ask_password(closed_local, &record.login) else {
+        let _ = writeln!(err, "azproxy: sudo password not provided; to open them later, run: {fix_cmd}");
+        return;
+    };
+    let min_port = closed_local.iter().copied().min().unwrap_or(80);
+    if let Err(failure) = crate::install::enable_low_ports_via_sudo(remote, min_port, &password, rng) {
+        let _ = writeln!(err, "azproxy: {}", failure.message);
+        let _ = writeln!(err, "azproxy: to open them later, run: {fix_cmd}");
+        return;
+    }
+    let _ = writeln!(err, "azproxy: enabled privileged port {list} on {} (persisted in {})", record.login, crate::install::SYSCTL_PORTS_CONF);
+    let (after_warnings, still_closed) = deploy_reachability_status(server_host, probe, local_open);
+    if after_warnings.is_empty() {
+        let _ = writeln!(err, "azproxy: port {list} on {server_host} now reachable");
+        return;
+    }
+    for warning in after_warnings {
+        let _ = writeln!(err, "azproxy: warning: {warning}");
+    }
+    if !still_closed.is_empty() {
+        let _ = writeln!(err, "azproxy: to finish opening port {list}, run: {fix_cmd}");
+    }
 }
 
 /// Non-fatal post-deploy reachability check for remote servers: warns on `err` if TCP 80 or 443
 /// is not reachable externally, checking `ss -Hltn` over SSH only for closed ports to distinguish
-/// local bind/sudo failures from external host/cloud firewall blocks.
+/// local bind/sudo failures from external host/cloud firewall blocks. When a port is not open
+/// locally and stdin/stderr are terminals, offers to enable privileged ports via the hidden sudo
+/// prompt and re-checks reachability; otherwise prints the clean `azproxy install` command.
 #[cfg(feature = "install")]
 fn warn_deploy_reachability(home: &Home, env: &Env, servers: &[String], err: &mut dyn Write) {
+    use std::io::IsTerminal;
     let ssh = CliSsh::of(env);
     let tcp_probe = |host: &str, port: u16| crate::install::probe_tcp_reachability(host, port, std::time::Duration::from_secs(2));
+    let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
     for name in servers {
         let Ok(record) = home.record(name) else { continue };
         let Ok((user, server_host)) = crate::home::split_login(&record.login) else { continue };
@@ -1098,14 +1182,29 @@ fn warn_deploy_reachability(home: &Home, env: &Env, servers: &[String], err: &mu
             key_path: record.key.clone(),
             known_hosts: home.known_hosts(),
         };
-        let warnings = deploy_reachability_warnings(server_host, &tcp_probe, &|ports| {
+        let remote = crate::remote::Remote::new(&ssh, target);
+        let local_open = |ports: &[u16]| {
             let port_list = ports.iter().map(u16::to_string).collect::<Vec<_>>().join(" ");
             let script = format!("LOCAL_OPEN=''\nif command -v ss >/dev/null 2>&1; then for P in {port_list}; do if [ -n \"$(ss -Hltn \"sport = :$P\" 2>/dev/null)\" ]; then LOCAL_OPEN=\"$LOCAL_OPEN $P\"; fi; done; fi\necho \"LOCAL_OPEN=$LOCAL_OPEN\"\n");
-            crate::remote::Remote::new(&ssh, target.clone()).run(&script, 10).map(|out| crate::install::local_open_ports(&out)).unwrap_or_default()
-        });
+            remote.run(&script, 10).map(|out| crate::install::local_open_ports(&out)).unwrap_or_default()
+        };
+        let (warnings, closed_local) = deploy_reachability_status(server_host, &tcp_probe, &local_open);
         for warning in warnings {
             let _ = writeln!(err, "azproxy: warning: {warning}");
         }
+        handle_deploy_closed_ports(
+            &record,
+            server_host,
+            &closed_local,
+            interactive,
+            &remote,
+            &tcp_probe,
+            &local_open,
+            &mut ask_on_terminal,
+            &mut |ports, login| crate::install::prompt_sudo_password(&crate::install::sudo_password_prompt(ports, login)),
+            &mut azul_crypto::rng::OsRng,
+            err,
+        );
     }
 }
 
@@ -2532,9 +2631,13 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     let label = args.ssh.clone();
     let ssh = CliSsh::of(env);
     let mut report = Vec::new();
+    use std::io::IsTerminal;
     let tcp_probe = |host: &str, port: u16| crate::install::probe_tcp_reachability(host, port, std::time::Duration::from_secs(2));
     let probe: Option<&dyn Fn(&str, u16) -> Result<(), String>> = if env.ssh.is_none() { Some(&tcp_probe) } else { None };
-    let installed = crate::install::run_with_probe(
+    let ask_sudo = |ports: &[u16], login: &str| crate::install::prompt_sudo_password(&crate::install::sudo_password_prompt(ports, login));
+    let prompt_sudo: Option<&dyn Fn(&[u16], &str) -> Option<zeroize::Zeroizing<String>>> =
+        if env.ssh.is_none() && std::io::stdin().is_terminal() && std::io::stderr().is_terminal() { Some(&ask_sudo) } else { None };
+    let installed = crate::install::run_with_probe_and_sudo(
         &ssh,
         &home,
         &args,
@@ -2546,6 +2649,7 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         },
         &mut report,
         probe,
+        prompt_sudo,
     )?;
     let text = String::from_utf8_lossy(&report).into_owned();
     // Only now is it known what the server is called, and so whether it is in a network already.

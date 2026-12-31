@@ -833,12 +833,13 @@ fn external_reachability_message_flags_hoster_firewall_when_open_locally() {
 
 #[test]
 fn low_port_message_for_requires_sudo_when_privilege_is_none() {
-    let no_sudo = low_port_message_for(&[80, 443], 1024, "none", "azbuild@example.org", 22, "--public");
+    let no_sudo = low_port_message_for(&[443, 80], 1024, "none", "azbuild@example.org", 22, "--public");
     assert!(no_sudo.starts_with("cannot open port 80 and 443: server requires sudo\n"), "{no_sudo}");
-    assert!(no_sudo.contains("ssh -t azbuild@example.org 'sudo ~/.local/bin/azproxy install --mode system --public'"), "{no_sudo}");
+    assert!(no_sudo.contains("azproxy install azbuild@example.org --mode system --public"), "{no_sudo}");
+    assert!(!no_sudo.contains("ssh -t"), "{no_sudo}");
     assert!(no_sudo.contains("net.ipv4.ip_unprivileged_port_start"), "{no_sudo}");
     let custom_port = sudo_install_command("azbuild@example.org", 2222, "");
-    assert_eq!(custom_port, "ssh -t -p 2222 azbuild@example.org 'sudo ~/.local/bin/azproxy install --mode system'");
+    assert_eq!(custom_port, "azproxy install azbuild@example.org:2222 --mode system");
     let with_sudo = low_port_message_for(&[80, 443], 1024, "sudo", "azbuild@example.org", 22, "--public");
     assert!(!with_sudo.contains("server requires sudo"), "{with_sudo}");
     assert!(with_sudo.contains("net.ipv4.ip_unprivileged_port_start"), "{with_sudo}");
@@ -863,8 +864,9 @@ fn run_with_probe_reports_sudo_requirement_and_reachability_warnings() {
     )
     .unwrap_err();
     assert_eq!(err.code, "low-port");
-    assert!(err.message.contains("cannot open port 443 and 80: server requires sudo"), "{}", err.message);
-    assert!(err.message.contains("ssh -t ") && err.message.contains("sudo ~/.local/bin/azproxy install --mode system"), "{}", err.message);
+    assert!(err.message.contains("cannot open port 80 and 443: server requires sudo"), "{}", err.message);
+    assert!(err.message.contains("azproxy install deploy@example.org --mode system --public"), "{}", err.message);
+    assert!(!err.message.contains("ssh -t"), "{}", err.message);
 
     // System mode + PRIVILEGE=none + public ports
     let mut sys_bench = bench(vec![output(0, &PROBE_OK.replace("PRIVILEGE=sudo", "PRIVILEGE=none"), "")]);
@@ -883,8 +885,10 @@ fn run_with_probe_reports_sudo_requirement_and_reachability_warnings() {
     )
     .unwrap_err();
     assert_eq!(err.code, "no-sudo");
-    assert!(err.message.contains("cannot open port 443 and 80: server requires sudo"), "{}", err.message);
-    assert!(err.message.contains("ssh -t ") && err.message.contains("--mode user"), "{}", err.message);
+    assert!(err.message.contains("cannot open port 80 and 443: server requires sudo"), "{}", err.message);
+    assert!(err.message.contains("azproxy install deploy@example.org --mode system --public"), "{}", err.message);
+    assert!(err.message.contains("--mode user"), "{}", err.message);
+    assert!(!err.message.contains("ssh -t"), "{}", err.message);
 
     // Reachability warnings during install via probe callback
     let mut replies = answers("changed");
@@ -921,4 +925,134 @@ fn run_with_probe_reports_sudo_requirement_and_reachability_warnings() {
     let parsed = Output { stdout: "HTTPS=on\nHTTPS_PORT=8443\nREDIRECT=0\nLOCAL_OPEN= 8443 8080\n".to_string(), ..Output::default() };
     assert_eq!(configured_web_ports(&parsed), vec![8443]);
     assert_eq!(local_open_ports(&parsed), vec![8443, 8080]);
+}
+
+#[test]
+fn sudo_password_prompt_and_enable_low_ports_command_are_safe_and_valid_shell() {
+    assert_eq!(
+        sudo_password_prompt(&[443, 80], "azbuild@example.org"),
+        "cannot open port 80 and 443: server requires sudo. Password for azbuild@example.org: "
+    );
+    assert_eq!(sudo_password_prompt(&[], "azbuild@example.org"), "server requires sudo. Password for azbuild@example.org: ");
+
+    assert_eq!(enable_low_ports_command(0).unwrap_err().exit, 64);
+    assert_eq!(enable_low_ports_command(1024).unwrap_err().exit, 64);
+    let cmd = enable_low_ports_command(80).unwrap();
+    assert!(cmd.contains("net.ipv4.ip_unprivileged_port_start=80"), "{cmd}");
+    assert!(cmd.contains(SYSCTL_PORTS_CONF), "{cmd}");
+    assert!(parses(&cmd));
+
+    let script = sudo_stdin_script(&cmd, "dummy-test-pw", "AZPROXY_SUDO_TEST").unwrap();
+    assert!(parses(&script));
+    let cmd_line = script.lines().nth(1).unwrap();
+    assert!(cmd_line.starts_with("sudo -S -p '' sh -c "), "{cmd_line}");
+    assert!(!cmd_line.contains("dummy-test-pw"), "password must never appear in argv");
+    assert!(script.contains("<<'AZPROXY_SUDO_TEST'\ndummy-test-pw\nAZPROXY_SUDO_TEST\n"), "password must go strictly over stdin");
+
+    for bad in ["", "a\nb", "a\rb", "a\0b", "AZPROXY_SUDO_TEST"] {
+        assert_eq!(sudo_stdin_script("true", bad, "AZPROXY_SUDO_TEST").unwrap_err().code, "sudo-password", "{bad:?}");
+    }
+}
+
+#[test]
+fn run_sudo_fixed_redacts_password_and_classifies_auth_failure() {
+    let dir = TempDir::new("azproxy-sudo");
+    let key = dir.path().join("id_ed25519");
+    std::fs::write(&key, "not a real key").unwrap();
+    let target = Target { host: "example.org".to_string(), port: 22, user: "deploy".to_string(), key_path: key, known_hosts: dir.path().join("known_hosts") };
+
+    let bad_pw = Scripted::new(1).answering(vec![output(1, "", "Sorry, try again.\nsudo: 1 incorrect password attempt\n")]);
+    let err = run_sudo_fixed(&Remote::new(&bad_pw, target.clone()), "true", "dummy-pw", &mut OsRng, 10, "checking sudo").unwrap_err();
+    assert_eq!(err.code, "sudo-failed");
+    assert_eq!(err.message, "checking sudo: sudo authentication failed");
+    assert!(!err.message.contains("dummy-pw"));
+
+    let echoed = Scripted::new(1).answering(vec![output(1, "", "echoed dummy-pw\n")]);
+    let err = run_sudo_fixed(&Remote::new(&echoed, target), "true", "dummy-pw", &mut OsRng, 10, "checking sudo").unwrap_err();
+    assert!(!err.message.contains("dummy-pw"), "{}", err.message);
+}
+
+#[test]
+fn run_with_probe_and_sudo_prompts_and_continues_user_and_system_installs() {
+    // User mode + PRIVILEGE=none + public ports -> prompts, runs sysctl via sudo -S -p '', installs cleanly.
+    let mut user_replies = vec![
+        output(0, &format!("{}PORT_START=1024\n", PROBE_OK.replace("PRIVILEGE=sudo", "PRIVILEGE=none")), ""),
+        output(0, "", ""), // sysctl via sudo
+    ];
+    user_replies.extend(answers("changed").into_iter().skip(1));
+    let mut user_bench = bench(user_replies);
+    user_bench.args.mode = Some(Mode::User);
+    user_bench.args.https_bind = Some("0.0.0.0".to_string());
+    let seen_prompt = std::cell::RefCell::new(String::new());
+    let prompt_cb = |ports: &[u16], login: &str| {
+        *seen_prompt.borrow_mut() = sudo_password_prompt(ports, login);
+        Some(zeroize::Zeroizing::new("dummy-user-pw".to_string()))
+    };
+    let mut notes = Vec::new();
+    let installed = run_with_probe_and_sudo(
+        &user_bench.ssh,
+        &user_bench.home,
+        &user_bench.args,
+        None,
+        &mut |_| true,
+        &mut OsRng,
+        &mut |event| {
+            if let Event::Note(note) = event {
+                notes.push(note.clone());
+            }
+        },
+        &mut Vec::new(),
+        None,
+        Some(&prompt_cb),
+    )
+    .unwrap();
+    assert_eq!(installed.mode, Mode::User);
+    assert_eq!(
+        *seen_prompt.borrow(),
+        "cannot open port 80 and 443: server requires sudo. Password for deploy@example.org: "
+    );
+    let scripts = user_bench.ssh.scripts();
+    assert!(scripts[1].contains("sudo -S -p '' sh -c") && scripts[1].contains("net.ipv4.ip_unprivileged_port_start=80"), "{}", scripts[1]);
+    assert!(notes.iter().any(|n| n.contains("enabled privileged port 80 and 443")), "{notes:?}");
+
+    // System mode + PRIVILEGE=none + public ports -> prompts, checks sudo, stages & runs install.sh and check.sh via sudo -S -p ''.
+    let mut sys_replies = vec![
+        output(0, &PROBE_OK.replace("PRIVILEGE=sudo", "PRIVILEGE=none"), ""),
+        output(0, "", ""), // sudo true check
+        output(0, "", ""), // stage install.sh
+    ];
+    sys_replies.push(answers("changed")[1].clone()); // install.sh via sudo
+    sys_replies.push(output(0, "", "")); // mkdir check_stage
+    sys_replies.push(output(0, "", "")); // stage check.sh
+    sys_replies.push(answers("changed")[2].clone()); // check.sh via sudo
+    let mut sys_bench = bench(sys_replies);
+    sys_bench.args.mode = Some(Mode::System);
+    sys_bench.args.https_bind = Some("0.0.0.0".to_string());
+    let seen_sys_prompt = std::cell::RefCell::new(String::new());
+    let sys_prompt_cb = |ports: &[u16], login: &str| {
+        *seen_sys_prompt.borrow_mut() = sudo_password_prompt(ports, login);
+        Some(zeroize::Zeroizing::new("dummy-sys-pw".to_string()))
+    };
+    let installed = run_with_probe_and_sudo(
+        &sys_bench.ssh,
+        &sys_bench.home,
+        &sys_bench.args,
+        None,
+        &mut |_| true,
+        &mut OsRng,
+        &mut |_| {},
+        &mut Vec::new(),
+        None,
+        Some(&sys_prompt_cb),
+    )
+    .unwrap();
+    assert_eq!(installed.mode, Mode::System);
+    assert_eq!(
+        *seen_sys_prompt.borrow(),
+        "cannot open port 80 and 443: server requires sudo. Password for deploy@example.org: "
+    );
+    let scripts = sys_bench.ssh.scripts();
+    assert!(scripts[1].contains("sudo -S -p '' sh -c 'true'"), "{}", scripts[1]);
+    assert!(scripts[3].contains("sudo -S -p '' sh -c") && scripts[3].contains("install.sh"), "{}", scripts[3]);
+    assert!(scripts[6].contains("sudo -S -p '' sh -c") && scripts[6].contains("check.sh"), "{}", scripts[6]);
 }

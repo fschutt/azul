@@ -2706,3 +2706,115 @@ fn deploy_reachability_warnings_skips_local_probe_when_all_open_and_distinguishe
     assert!(warnings[0].contains("port 80") && warnings[0].contains("not open locally") && warnings[0].contains("require sudo"), "{warnings:?}");
     assert!(warnings[1].contains("port 443") && warnings[1].contains("open locally but blocked externally"), "{warnings:?}");
 }
+
+#[cfg(feature = "install")]
+#[test]
+fn handle_deploy_closed_ports_interactive_and_noninteractive() {
+    use crate::home::ProxyRecord;
+    use crate::scripted::{output, Scripted};
+    let dir = TempDir::new("azproxy-deploy-sudo");
+    let key = dir.path().join("id_ed25519");
+    std::fs::write(&key, "not a real key").unwrap();
+    let target = azworkspace_core::ssh::Target {
+        host: "pages.example.org".to_string(),
+        port: 22,
+        user: "azbuild".to_string(),
+        key_path: key.clone(),
+        known_hosts: dir.path().join("known_hosts"),
+    };
+    let user_record = ProxyRecord {
+        name: "web".to_string(),
+        login: "azbuild@pages.example.org".to_string(),
+        ssh_port: 22,
+        key: key.clone(),
+        bind: "127.0.0.1".to_string(),
+        port: 8080,
+        bridge_public: vec![0; 32],
+        link: azlin_mesh::Id::parse(&"ab".repeat(48)).unwrap(),
+        version: "0.3.3".to_string(),
+        object: None,
+        drive: None,
+        publisher: None,
+        instance: None,
+        peer_port: None,
+        mode: Mode::User,
+    };
+
+    // Non-interactive prints clean azproxy install command (never raw ssh -t).
+    let ssh = Scripted::new(1);
+    let remote = crate::remote::Remote::new(&ssh, target.clone());
+    let mut err = Vec::new();
+    handle_deploy_closed_ports(
+        &user_record,
+        "pages.example.org",
+        &[80, 443],
+        false,
+        &remote,
+        &|_, _| Err("refused".to_string()),
+        &|_| Vec::new(),
+        &mut |_| panic!("must not prompt non-interactively"),
+        &mut |_, _| panic!("must not ask password non-interactively"),
+        &mut OsRng,
+        &mut err,
+    );
+    let text = String::from_utf8(err).unwrap();
+    assert!(text.contains("azproxy install azbuild@pages.example.org --mode user --public"), "{text}");
+    assert!(!text.contains("ssh -t"), "{text}");
+    assert!(ssh.scripts().is_empty());
+
+    // System mode record prints --mode system command.
+    let sys_record = ProxyRecord { mode: Mode::System, ..user_record.clone() };
+    assert_eq!(deploy_sudo_fix_command(&sys_record), "azproxy install azbuild@pages.example.org --mode system --public");
+
+    // Interactive + declined does not ask password or run sudo.
+    let ssh_no = Scripted::new(1);
+    let remote_no = crate::remote::Remote::new(&ssh_no, target.clone());
+    let mut err = Vec::new();
+    let mut asked_confirm = false;
+    handle_deploy_closed_ports(
+        &user_record,
+        "pages.example.org",
+        &[80, 443],
+        true,
+        &remote_no,
+        &|_, _| Err("refused".to_string()),
+        &|_| Vec::new(),
+        &mut |q| {
+            asked_confirm = q.contains("open port 80 and 443");
+            false
+        },
+        &mut |_, _| panic!("must not ask password when declined"),
+        &mut OsRng,
+        &mut err,
+    );
+    assert!(asked_confirm && ssh_no.scripts().is_empty());
+
+    // Interactive + confirmed runs sysctl via sudo -S -p '' and re-checks reachability.
+    let ssh_yes = Scripted::new(1).answering(vec![output(0, "", "")]);
+    let remote_yes = crate::remote::Remote::new(&ssh_yes, target);
+    let mut err = Vec::new();
+    let probe_calls = std::cell::Cell::new(0usize);
+    handle_deploy_closed_ports(
+        &user_record,
+        "pages.example.org",
+        &[80, 443],
+        true,
+        &remote_yes,
+        &|_, _| {
+            probe_calls.set(probe_calls.get() + 1);
+            Ok(())
+        },
+        &|_| vec![80, 443],
+        &mut |_| true,
+        &mut |_, _| Some(zeroize::Zeroizing::new("dummy-deploy-pw".to_string())),
+        &mut OsRng,
+        &mut err,
+    );
+    let text = String::from_utf8(err).unwrap();
+    assert!(probe_calls.get() == 2, "{}", probe_calls.get());
+    assert!(text.contains("now reachable"), "{text}");
+    assert!(!text.contains("dummy-deploy-pw"), "{text}");
+    let scripts = ssh_yes.scripts();
+    assert_eq!(scripts.len(), 1);
+    assert!(scripts[0].contains("sudo -S -p '' sh -c") && scripts[0].contains("net.ipv4.ip_unprivileged_port_start=80"), "{}", scripts[0]);
+}
