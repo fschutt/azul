@@ -3,7 +3,7 @@
 //! ```text
 //! a new machine              what are you? -> copy the program -> claim it -> look
 //! one that the app knows     look
-//! ... and its program is old look -> what are you? -> send the new program. It is old when its version is, also with the same orders
+//! ... and its program is old look -> send the new program for the processor that the old one names. It is old when its version is, also with the same orders
 //! ... and was set up anew    look: nobody owns it -> as a new machine
 //! ```
 
@@ -12,7 +12,7 @@ use std::cmp::Ordering;
 use azul_crypto::rng::Rng;
 
 use crate::{
-    frame::{self, Looked},
+    frame::{self, BuiltFor, Looked},
     send::{bring, machine, Brought, Known, MachineIs, Processor, Sender, Sent, Way},
     Claimed, Digest, Ended, Number, OrderSet, PublicKey, Refusal, Role,
 };
@@ -110,17 +110,13 @@ fn is_gone<E>(looked: &Sent<frame::Done, frame::No, E>) -> bool {
     }
 }
 
-fn file<S: OrderSet, W: Way, P>(way: &W, program: &dyn Fn(Processor) -> Result<Vec<u8>, P>) -> Result<Vec<u8>, Ready<W::Error, P>> {
-    match machine::<S, W>(way) {
-        MachineIs::Linux(processor) => program(processor).map_err(Ready::NoFile),
-        MachineIs::Other => Err(Ready::OtherMachine),
-        MachineIs::NotStarted(why) => Err(Ready::NotStarted(why)),
-        MachineIs::NotKnown => Err(Ready::NoAnswer),
-    }
-}
-
 fn place<S: OrderSet, W: Way, P>(sender: &Sender<'_, W>, program: &dyn Fn(Processor) -> Result<Vec<u8>, P>) -> Result<(Known, Came), Ready<W::Error, P>> {
-    let file = file::<S, W, P>(sender.way, program)?;
+    let file = match machine::<S, W>(sender.way) {
+        MachineIs::Linux(processor) => program(processor).map_err(Ready::NoFile)?,
+        MachineIs::Other => return Err(Ready::OtherMachine),
+        MachineIs::NotStarted(why) => return Err(Ready::NotStarted(why)),
+        MachineIs::NotKnown => return Err(Ready::NoAnswer),
+    };
     match bring::<S, W>(sender.way, sender.login, &file, sender.name.into(), PublicKey::of(&sender.keys.verify_keys())) {
         Brought::Claim(Ended::Done(claimed)) => {
             let came = match claimed {
@@ -156,10 +152,14 @@ fn replace<S: OrderSet, W: Way, P>(
         Some(Role::Admin) => return stays(known, looked, Stays::Refused(Refusal::NotAllowed { needs: Role::Owner })),
         Some(Role::Owner) | None => {}
     }
-    let file = match file::<S, W, P>(sender.way, program) {
+    // it is not asked with `uname`: with a key that opens only orders, the answer would be the one of the program
+    let processor = match looked.program.built_for {
+        BuiltFor::Linux(processor) => processor,
+        BuiltFor::Other => return Ready::OtherMachine,
+    };
+    let file = match program(processor) {
         Ok(file) => file,
-        Err(Ready::NoFile(why)) => return stays(known, looked, Stays::NoFile(why)),
-        Err(not) => return not,
+        Err(why) => return stays(known, looked, Stays::NoFile(why)),
     };
     let sha384 = Digest::of(&file);
     if sha384 == looked.program.sha384 {

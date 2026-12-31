@@ -15,7 +15,7 @@
 //! `--no-sandbox-for-tests`, and the service unit never passes it.
 
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 
@@ -25,6 +25,7 @@ use azlin_service_parent::guest;
 use crate::{
     callers::Listens,
     compiled,
+    gone,
     host_panic::{new_tag, TAG_ENV},
     mounts::{self, make_private_dir, MountPath},
     plan::{expand, Plan},
@@ -37,19 +38,29 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Engine {
     /// Wasmer: `program` is the engine, `tools` the folder with the packages of the tools store (one file for each digest of
-    /// `[run].runtime`, named by the hexadecimal digits), `compiler` is `cranelift`, `llvm` or `singlepass`.
-    Wasmer { program: PathBuf, tools: PathBuf, compiler: String, cache: PathBuf, landlock: Landlock },
+    /// `[run].runtime`, named by the hexadecimal digits). It compiles with Cranelift.
+    Wasmer { program: PathBuf, tools: PathBuf, cache: PathBuf, kept: Kept },
     /// A program of this machine, without a sandbox.
     Direct,
 }
 
-/// What the owner of the machine says about a kernel without Landlock.
+/// What the owner of the machine says about a system without walls that hold, for example a Linux without Landlock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Landlock {
     /// No app starts there.
     Needed,
-    /// Apps start all the same (`azrun serve --without-landlock`): every website of the machine is his own.
+    /// Apps start all the same (`azrun serve --without-walls`): every website of the machine is his own.
     GoWithout,
+}
+
+impl Landlock {
+    /// What the owner has said, out of the walls of a runner that has begun. A sandbox of a server function goes without walls only where he agreed.
+    pub(crate) const fn of(kept: Kept) -> Landlock {
+        match kept {
+            Kept::EngineAgreed => Landlock::GoWithout,
+            Kept::NotAsked | Kept::EngineOnly | Kept::Files | Kept::FilesAndPorts | Kept::Profile => Landlock::Needed,
+        }
+    }
 }
 
 /// A process to start.
@@ -83,14 +94,96 @@ pub static URL_NAME: &str = "DATABASE_URL";
 /// Whether the engine of this machine is built without the N-API (`napi-v8`): it is for ARM on Linux.
 const NO_NAPI: bool = cfg!(all(target_os = "linux", target_arch = "aarch64"));
 
-/// What the kernel keeps the apps of this engine to.
+/// What this system keeps an app to, as it is when the runner starts, and a line for the log where walls do not hold. `home` is the folder of the runner.
+pub(crate) fn kept_here(asked: Landlock, home: &Path) -> (Kept, Option<String>) {
+    let (kept, says) = System::HERE.keeps(home);
+    (agreed(kept, asked), says)
+}
+
+/// `kept` after the choice of the owner: what he agreed to do without does not stop an app.
+fn agreed(kept: Kept, asked: Landlock) -> Kept {
+    match (kept, asked) {
+        (Kept::EngineOnly, Landlock::GoWithout) => Kept::EngineAgreed,
+        (kept, Landlock::Needed | Landlock::GoWithout) => kept,
+    }
+}
+
+/// The systems, by what they have for the walls of an app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum System {
+    Linux,
+    Mac,
+    Other,
+}
+
+impl System {
+    pub(crate) const HERE: System = if cfg!(target_os = "linux") {
+        System::Linux
+    } else if cfg!(target_os = "macos") {
+        System::Mac
+    } else {
+        System::Other
+    };
+
+    fn keeps(self, home: &Path) -> (Kept, Option<String>) {
+        match self {
+            System::Linux => match Kept::of_landlock(crate::sys::landlock_version()) {
+                Kept::EngineOnly => (Kept::EngineOnly, Some(self.needs().to_string())),
+                kept => (kept, None),
+            },
+            #[cfg(target_os = "macos")]
+            System::Mac => match crate::walls_mac::Looker::ours().map_err(|error| format!("azrun does not find itself: {error}")).and_then(|looker| crate::walls_mac::prove(home, &looker)) {
+                Ok(()) => (Kept::Profile, None),
+                Err(why) => (Kept::EngineOnly, Some(why)),
+            },
+            #[cfg(not(target_os = "macos"))]
+            System::Mac => (Kept::EngineOnly, Some(self.needs().to_string())),
+            System::Other => {
+                let _ = home;
+                (Kept::EngineOnly, Some(self.needs().to_string()))
+            }
+        }
+    }
+
+    /// Whether a variable without a secret may stand on the line of an engine (`--env PORT=20007`), where a person who looks at the server finds it. On Linux
+    /// the line of a process is a file in `/proc`, which an app cannot open. On a Mac every program of the user can ask for it, unless it is behind walls that
+    /// hold ([`crate::walls_mac`]).
+    const fn on_the_line(self) -> bool {
+        match self {
+            System::Linux => true,
+            System::Mac | System::Other => false,
+        }
+    }
+
+    /// What is missing where the system does not keep an app to its files.
+    const fn needs(self) -> &'static str {
+        match self {
+            System::Linux => "it has no Landlock, which keeps a website out of the files of the others. It needs Linux 5.13 or newer with Landlock switched on",
+            System::Mac => "the sandbox of macOS, which keeps a website out of the files of the others, did not hold when azrun tried it at its start, and the log of azrun says how",
+            System::Other => "azrun has no walls for this system, which would keep a website out of the files of the others",
+        }
+    }
+
+    /// Why no app starts there.
+    pub(crate) fn refusal(self) -> String {
+        format!("no app starts on this server: {}. On a machine whose websites are all your own: azrun serve --without-walls", self.needs())
+    }
+}
+
+/// The walls that a process begins behind. On a Mac whose sandbox does not hold there are none, when the owner has agreed. On Linux the filter of the calls
+/// stands also without Landlock.
+fn begun_behind(kept: Kept, walls: Walls) -> Option<Walls> {
+    match kept {
+        Kept::EngineAgreed if System::HERE == System::Mac => None,
+        Kept::NotAsked | Kept::EngineOnly | Kept::EngineAgreed | Kept::Files | Kept::FilesAndPorts | Kept::Profile => Some(walls),
+    }
+}
+
+/// What the system keeps the apps of this engine to.
 pub(crate) fn kept(engine: &Engine) -> Kept {
     match engine {
         Engine::Direct => Kept::NotAsked,
-        Engine::Wasmer { landlock, .. } => match (Kept::of_landlock(crate::sys::landlock_version()), landlock) {
-            (Kept::EngineOnly, Landlock::GoWithout) => Kept::EngineAgreed,
-            (kept, Landlock::Needed | Landlock::GoWithout) => kept,
-        },
+        Engine::Wasmer { kept, .. } => *kept,
     }
 }
 
@@ -102,10 +195,8 @@ pub(crate) fn kept(engine: &Engine) -> Kept {
 /// What the server needs.
 pub(crate) fn may_start(kept: Kept) -> Result<(), NoLine> {
     match kept {
-        Kept::NotAsked | Kept::EngineAgreed | Kept::Files | Kept::FilesAndPorts => Ok(()),
-        // Another system than Linux has no such walls: there a person tries a site of his own.
-        Kept::EngineOnly if !cfg!(target_os = "linux") => Ok(()),
-        Kept::EngineOnly => Err("no app starts on this server: it has no Landlock, which keeps a website out of the files of the others. It needs Linux 5.13 or newer with Landlock switched on. On a machine whose websites are all your own: azrun serve --without-landlock".into()),
+        Kept::NotAsked | Kept::EngineAgreed | Kept::Files | Kept::FilesAndPorts | Kept::Profile => Ok(()),
+        Kept::EngineOnly => Err(System::HERE.refusal().into()),
     }
 }
 
@@ -123,21 +214,13 @@ pub(crate) static CODE: &str = "code";
 /// # Errors
 ///
 /// The error of the file system.
-pub(crate) fn clear_code(run_dir: &Path) -> io::Result<()> {
-    let own = code_folder(run_dir);
-    let gone = match fs::remove_dir_all(&own) {
-        Err(error) if error.kind() == io::ErrorKind::NotADirectory => fs::remove_file(&own),
-        done => done,
-    };
-    match gone {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        done => done,
-    }
+pub(crate) fn clear_code(home: &Path, run_dir: &Path) -> io::Result<()> {
+    gone::away(home, &code_folder(run_dir))
 }
 
-/// The first words of a line: the engine, how it compiles, its rules for connections, and what the program needs of it.
-fn first_words(program: &Path, compiler: &str, rules: &str, needs: Needs) -> Result<Vec<String>, NoLine> {
-    let mut argv = vec![program.display().to_string(), "run".to_string(), format!("--{compiler}"), "--offline".to_string(), format!("--net={rules}")];
+/// The first words of a line: the engine, its compiler Cranelift, its rules for connections, and what the program needs of it.
+fn first_words(program: &Path, rules: &str, needs: Needs) -> Result<Vec<String>, NoLine> {
+    let mut argv = vec![program.display().to_string(), "run".to_string(), "--cranelift".to_string(), "--offline".to_string(), format!("--net={rules}")];
     match needs {
         Needs::Nothing => {}
         Needs::Napi if NO_NAPI => return Err("the tool node needs a part that the engine has on x86-64 only: take the tool node-quickjs on this server".into()),
@@ -149,15 +232,15 @@ fn first_words(program: &Path, compiler: &str, rules: &str, needs: Needs) -> Res
 /// The line of the process that compiles the package of `plan` into the folder for all sites, and that folder: its program says its version, and
 /// nothing of the site is there but the name of the program. `None` for an app that brings its program itself, and for one without an engine.
 pub(crate) fn compile_line(engine: &Engine, plan: &Plan) -> Option<(Line, PathBuf)> {
-    let (Engine::Wasmer { program, tools, compiler, cache, .. }, Program::Package { sha256, .. }) = (engine, &plan.run.program) else { return None };
+    let (Engine::Wasmer { program, tools, cache, kept }, Program::Package { sha256, .. }) = (engine, &plan.run.program) else { return None };
     let name = plan.run.command.first().filter(|name| name.starts_with(|first: char| first.is_ascii_alphanumeric()) && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte)))?;
     let (store, package) = (compiled::store(cache), package_file(tools, sha256));
-    let mut argv = first_words(program, compiler, &ways::rules(None, &[]), plan.run.program.needs()).ok()?;
+    let mut argv = first_words(program, &ways::rules(None, &[]), plan.run.program.needs()).ok()?;
     argv.extend([package.display().to_string(), "--entrypoint".to_string(), name.clone(), "--".to_string(), "--version".to_string()]);
     let mut env = base_env(&store);
     env.push(("WASMER_CACHE_DIR".to_string(), store.display().to_string()));
     let walls = Walls { run: vec![program.clone()], read: vec![package], write: vec![store.clone()], bind: Vec::new(), connect: Vec::new() };
-    Some((Line { argv, env, cwd: Some(store.clone()), panic_tag: None, walls: Some(walls) }, store))
+    Some((Line { argv, env, cwd: Some(store.clone()), panic_tag: None, walls: begun_behind(*kept, walls) }, store))
 }
 
 /// The package file of a runtime: `tools/HEX`.
@@ -268,8 +351,8 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             env.extend(hidden);
             Ok(Line { argv: words, env, cwd: Some(plan.tree.clone()), panic_tag: None, walls: None })
         }
-        Engine::Wasmer { program, tools, compiler, cache, .. } => {
-            let mut argv = first_words(program, compiler, &ways::rules(listens, &ways::doors(plan)), plan.run.program.needs())?;
+        Engine::Wasmer { program, tools, cache, kept } => {
+            let mut argv = first_words(program, &ways::rules(listens, &ways::doors(plan)), plan.run.program.needs())?;
             for mount in mounts {
                 argv.push("--volume".to_string());
                 argv.push(format!("{}:{}", mount.host.display(), mount.guest));
@@ -284,6 +367,9 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             argv.push(plan.run.workdir.clone());
             let given = mounts::given(run_dir);
             make_private_dir(&given).map_err(|error| NoLine::Unwritten(format!("{}: {error}", given.display())))?;
+            if !System::HERE.on_the_line() {
+                hidden.append(&mut plain);
+            }
             argv.extend(guest::words(&plain, &hidden, &env_file(run_dir, port))?);
             match &plan.run.program {
                 Program::Package { sha256, .. } => {
@@ -309,7 +395,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             }
             let mut env = base_env(run_dir);
             let own = code_folder(run_dir);
-            make_private_dir(&own).map_err(|error| NoLine::Unwritten(format!("{}: {error}", own.display())))?;
+            mounts::made_for_app(&own).map_err(|error| NoLine::Unwritten(format!("{}: {error}", own.display())))?;
             env.push(("WASMER_CACHE_DIR".to_string(), own.display().to_string()));
             // a fresh tag for each process of the engine, in its own environment only: what the guest gets stands on the line and in the file
             let tag = new_tag()?;
@@ -319,7 +405,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
                 Program::Package { .. } => walls.read.push(compiled::store(cache)),
                 Program::Module(_) => {}
             }
-            Ok(Line { argv, env, cwd: Some(mounts::own(run_dir)), panic_tag: Some(tag), walls: Some(walls) })
+            Ok(Line { argv, env, cwd: Some(mounts::own(run_dir)), panic_tag: Some(tag), walls: begun_behind(*kept, walls) })
         }
     }
 }
@@ -328,9 +414,9 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
 static ENV_FILES: [&str; 2] = ["env-server", "env-job"];
 
 /// Takes the files with the secrets of an ended version away, and the code that it compiled; its next start makes them again.
-pub fn forget(run_dir: &Path) {
+pub fn forget(home: &Path, run_dir: &Path) {
     // drop: what stays here goes before the next start of this version
-    let _ = clear_code(run_dir);
+    let _ = clear_code(home, run_dir);
     for name in ENV_FILES {
         // drop: a version without secrets has none of them, and one that stays is as closed as it was before
         let _ = std::fs::remove_file(mounts::given(run_dir).join(name));

@@ -73,6 +73,7 @@ fn index_provider(restore: RestoreSource) -> Option<Arc<dyn IndexProvider>> {
             cache_root: root,
             lazy: false,
             packing: false,
+            new_files: azul_storage::content::NewFiles::Objects,
             restore,
             reclaim: azul_storage::meta::ReclaimOptions::shadow(),
         },
@@ -607,6 +608,8 @@ mod tests {
     use super::wrap;
     #[cfg(feature = "encryption")]
     use super::{write_settings, PlainBucket, SettingsPut};
+    #[cfg(feature = "encryption")]
+    use crate::testutil::leave_a_mail;
 
     /// A test's drive has no token server to announce a restore.
     fn no_restore() -> RestoreSource {
@@ -869,33 +872,8 @@ mod tests {
     #[test]
     fn drops_are_filed_into_the_open_drive_they_belong_to() {
         let _turn = provider_turn();
-        use azul_storage::{
-            crypto::{
-                device,
-                drops::{self, DropFolder},
-                keys::RecoveryKdf,
-            },
-            meta::MemoryBucket,
-            ops::list_all,
-        };
-        let keyring = Arc::new(MemoryKeyring::new());
-        let bucket = Arc::new(MemoryBucket::new());
-        let cheap = RecoveryKdf::with_cost(64, 1, 1).unwrap();
-        device::setup_new_drive(bucket.as_ref(), keyring.as_ref(), "d_drops", cheap).unwrap();
-        let drive_key = device::load_drive_key(keyring.as_ref(), "d_drops")
-            .unwrap()
-            .unwrap();
-        // What an app asks before it turns incoming mail on: the key permit's `DropKey`.
-        let permit =
-            device::drop_key_permit(bucket.as_ref(), keyring.as_ref(), "d_drops", &drive_key)
-                .unwrap();
-        let public = drops::enable_drop(&permit, bucket.as_ref(), &drive_key, "d_drops").unwrap();
-        let raw = b"From: ben@example.net\r\nSubject: Lunch\r\n\r\nNoon.\r\n";
-        let key = drops::new_drop_key().unwrap();
-        let sealed =
-            drops::seal_drop(&public, "d_drops", &key, 1_791_619_200, DropFolder::Inbox, raw)
-                .unwrap();
-        bucket.put(&key, &sealed).unwrap();
+        use azul_storage::{meta::MemoryBucket, ops::list_all};
+        let (bucket, keyring, _k1, raw) = a_drive_with_one_waiting_drop("d_drops");
 
         let auto = super::wrap_auto(bucket.clone(), "d_drops", keyring.clone(), no_restore());
         assert_eq!(
@@ -938,9 +916,8 @@ mod tests {
     #[test]
     fn the_mail_servers_drops_are_filed_with_their_flags() {
         let _turn = provider_turn();
-        use azlin_drop::{handover, plain, seal, DropMeta, Folder, Seeded};
         use azul_storage::{
-            crypto::{device, hybrid_drop, keys::RecoveryKdf},
+            crypto::{device, keys::RecoveryKdf},
             meta::MemoryBucket,
             ops::list_all,
         };
@@ -949,31 +926,10 @@ mod tests {
         let bucket = Arc::new(MemoryBucket::new());
         let cheap = RecoveryKdf::with_cost(64, 1, 1).unwrap();
         device::setup_new_drive(bucket.as_ref(), keyring.as_ref(), drive, cheap).unwrap();
-        let drive_key = device::load_drive_key(keyring.as_ref(), drive)
-            .unwrap()
-            .unwrap();
-        let permit =
-            device::drop_key_permit(bucket.as_ref(), keyring.as_ref(), drive, &drive_key).unwrap();
-        let record = hybrid_drop::enable(&permit, bucket.as_ref(), &drive_key, drive).unwrap();
-
         let raw = b"From: ben@example.net\r\nSubject: Lunch\r\n\r\nNoon.\r\n";
         let received = 1_791_619_200;
-        let name = handover::new_name(&mut Seeded::new(b"mail-name")).unwrap();
-        let keywords = vec![
-            String::from("$seen"),
-            String::from("$flagged"),
-            String::from("$junk"),
-        ];
-        let meta = DropMeta::new(received, Folder::Inbox, &keywords);
-        let sealed = seal::seal(
-            &record.to_public().unwrap(),
-            &hybrid_drop::context_of(&name),
-            &plain::encode(&meta, raw).unwrap(),
-            &mut Seeded::new(b"mail-seal"),
-        )
-        .unwrap();
-        let object = handover::object_key(&name).unwrap();
-        bucket.put(&object, &sealed).unwrap();
+        let keywords = ["$seen", "$flagged", "$junk"];
+        leave_a_mail(bucket.as_ref(), keyring.as_ref(), drive, received, &keywords, raw);
 
         let auto = super::wrap_auto(bucket.clone(), drive, keyring.clone(), no_restore());
         assert_eq!(
@@ -1006,8 +962,8 @@ mod tests {
         );
     }
 
-    /// A drive whose incoming mail is on: its key (K1) in the returned keyring, its drop key sealed under K1, one
-    /// message sealed to that drop key waiting in the bucket as a drop.
+    /// A drive whose incoming mail is on: its key (K1) in the returned keyring, the key for its incoming mail sealed under K1, one
+    /// message sealed to that key waiting in the bucket.
     #[cfg(feature = "encryption")]
     fn a_drive_with_one_waiting_drop(
         drive: &str,
@@ -1018,11 +974,7 @@ mod tests {
         &'static [u8],
     ) {
         use azul_storage::{
-            crypto::{
-                device,
-                drops::{self, DropFolder},
-                keys::RecoveryKdf,
-            },
+            crypto::{device, keys::RecoveryKdf},
             meta::MemoryBucket,
         };
         let keyring = Arc::new(MemoryKeyring::new());
@@ -1032,26 +984,20 @@ mod tests {
         let k1 = device::load_drive_key(keyring.as_ref(), drive)
             .unwrap()
             .unwrap();
-        let permit =
-            device::drop_key_permit(bucket.as_ref(), keyring.as_ref(), drive, &k1).unwrap();
-        let public = drops::enable_drop(&permit, bucket.as_ref(), &k1, drive).unwrap();
         let raw: &'static [u8] = b"From: ben@example.net\r\nSubject: Lunch\r\n\r\nNoon.\r\n";
-        let key = drops::new_drop_key().unwrap();
-        let sealed =
-            drops::seal_drop(&public, drive, &key, 1_791_619_200, DropFolder::Inbox, raw).unwrap();
-        bucket.put(&key, &sealed).unwrap();
+        leave_a_mail(bucket.as_ref(), keyring.as_ref(), drive, 1_791_619_200, &[], raw);
         (bucket, keyring, k1, raw)
     }
 
     /// X-DELTA-KEYS4-1: the device that holds the NEWEST key while its own "I was hacked" is stopped between its
     /// Members step and the new drop key (the keyring's drive key is K2, `drive-key-previous` K1, `drive-key-next`
-    /// K2, `_drop.key` is still sealed under K1) meets a drop key file its key does not open. Since 6011d4f59 that
+    /// K2, the drive's drop key is still sealed under K1) meets a drop key file its key does not open. Since 6011d4f59 that
     /// was `Err(KeyRefused)` out of `file_drops`, and AzMail's whole Send/Receive ended on it before the drive was
     /// opened - on a device whose key was NOT replaced - with a sentence that said it was. Now no drop is opened
     /// that round, the drive is not even opened, the drops and the file stay as they are, and the writers of the
     /// drop key still refuse. The answer says it is THIS computer's own key change that is not finished
     /// ([`super::DropsWait::KeyChangeUnfinished`]: the way out is AzDrive's "I was hacked" again, not another key -
-    /// X-DELTA-KEYS5-3). After the rotation's last step (the previous drop key, the new `_drop.key`) the mail
+    /// X-DELTA-KEYS5-3). After the rotation's last step (the previous drop key, the new one) the mail
     /// waiting in the bucket is filed through the previous drop keys.
     #[cfg(feature = "encryption")]
     #[test]
@@ -1059,8 +1005,8 @@ mod tests {
     ) {
         use azul_storage::{
             crypto::{
-                device,
-                drops::{self, DROP_KEY_FILE},
+                device, drops,
+                hybrid_drop::HYBRID_DROP_KEY_FILE,
                 DriveKey,
             },
             ops::list_all,
@@ -1081,7 +1027,7 @@ mod tests {
             azul_storage::rotation::unfinished(keyring.as_ref(), drive_id).unwrap(),
             "premise: this computer's own key change is not finished"
         );
-        let drop_key_file = bucket.get(DROP_KEY_FILE).unwrap();
+        let drop_key_file = bucket.get(HYBRID_DROP_KEY_FILE).unwrap();
         let opened = std::cell::Cell::new(0u32);
         let filed = super::file_drops(bucket.as_ref(), drive_id, keyring.as_ref(), &mut || {
             opened.set(opened.get() + 1);
@@ -1099,7 +1045,7 @@ mod tests {
             "no drop key to ingest with: the drive is not opened for it"
         );
         assert_eq!(
-            bucket.get(DROP_KEY_FILE).unwrap(),
+            bucket.get(HYBRID_DROP_KEY_FILE).unwrap(),
             drop_key_file,
             "the file is as it was"
         );
@@ -1132,9 +1078,7 @@ mod tests {
             super::Filed::waiting(super::DropsWait::KeyChangeUnfinished)
         );
         // The rotation's last step: the drop key before it is kept under K2 and the new one replaces the file.
-        drops::rotate_drop_key(bucket.as_ref(), &k1, &k2, drive_id)
-            .unwrap()
-            .expect("incoming mail was on");
+        drops::rotate_drop_key(bucket.as_ref(), &k1, &k2, drive_id).unwrap();
         assert_eq!(
             super::receive_drops_into(&auto, keyring.as_ref()).unwrap(),
             super::Filed {
@@ -1163,8 +1107,8 @@ mod tests {
     fn x_delta_keys5_3_a_computer_with_an_old_key_waits_for_the_current_one_and_says_so() {
         use azul_storage::{
             crypto::{
-                device,
-                drops::{self, DROP_KEY_FILE},
+                device, drops,
+                hybrid_drop::HYBRID_DROP_KEY_FILE,
                 DriveKey,
             },
             ops::list_all,
@@ -1176,10 +1120,8 @@ mod tests {
         let (bucket, keyring, k1, _raw) = a_drive_with_one_waiting_drop(drive_id);
         // Another computer changed the drive's keys: the drop key is K2's now. This computer still holds K1.
         let k2 = DriveKey::generate().unwrap();
-        drops::rotate_drop_key(bucket.as_ref(), &k1, &k2, drive_id)
-            .unwrap()
-            .expect("incoming mail was on");
-        let drop_key_file = bucket.get(DROP_KEY_FILE).unwrap();
+        drops::rotate_drop_key(bucket.as_ref(), &k1, &k2, drive_id).unwrap();
+        let drop_key_file = bucket.get(HYBRID_DROP_KEY_FILE).unwrap();
         assert!(
             !azul_storage::rotation::unfinished(keyring.as_ref(), drive_id).unwrap(),
             "premise: no key change of this computer is unfinished"
@@ -1196,7 +1138,7 @@ mod tests {
         assert_eq!(filed.delivered, 0, "nothing was filed");
         assert_eq!(opened.get(), 0, "the drive is not opened for it");
         assert_eq!(
-            bucket.get(DROP_KEY_FILE).unwrap(),
+            bucket.get(HYBRID_DROP_KEY_FILE).unwrap(),
             drop_key_file,
             "the file is as it was"
         );
@@ -1224,8 +1166,8 @@ mod tests {
     ) {
         use azul_storage::{
             crypto::{
-                device,
-                drops::{self, DROP_KEY_FILE},
+                device, drops,
+                hybrid_drop::HYBRID_DROP_KEY_FILE,
                 DriveKey,
             },
             keyring::{KeyringError, KeyringStore},
@@ -1273,7 +1215,7 @@ mod tests {
                 self.inner.list(request)
             }
             fn get(&self, key: &str) -> Result<Vec<u8>, DriveError> {
-                if key == DROP_KEY_FILE {
+                if key == HYBRID_DROP_KEY_FILE {
                     self.broken.store(true, Ordering::SeqCst);
                 }
                 self.inner.get(key)
@@ -1301,10 +1243,8 @@ mod tests {
         let (bucket, keyring, k1, _raw) = a_drive_with_one_waiting_drop(drive_id);
         // Another computer changed the drive's keys: the drop key is K2's now, and this computer holds K1.
         let k2 = DriveKey::generate().unwrap();
-        drops::rotate_drop_key(bucket.as_ref(), &k1, &k2, drive_id)
-            .unwrap()
-            .expect("incoming mail was on");
-        let drop_key_file = bucket.get(DROP_KEY_FILE).unwrap();
+        drops::rotate_drop_key(bucket.as_ref(), &k1, &k2, drive_id).unwrap();
+        let drop_key_file = bucket.get(HYBRID_DROP_KEY_FILE).unwrap();
         let broken = Arc::new(AtomicBool::new(false));
         let breaks = Breaks {
             inner: Arc::clone(&keyring),
@@ -1334,7 +1274,7 @@ mod tests {
             .unwrap()
             .is_some());
         assert_eq!(
-            bucket.get(DROP_KEY_FILE).unwrap(),
+            bucket.get(HYBRID_DROP_KEY_FILE).unwrap(),
             drop_key_file,
             "the file is as it was"
         );
@@ -1402,10 +1342,7 @@ mod tests {
     #[test]
     fn x_delta_keys4_1_a_damaged_drop_key_file_stops_nothing_and_the_writers_still_refuse() {
         use azul_storage::{
-            crypto::{
-                device,
-                drops::{DropKeyFile, DROP_KEY_FILE},
-            },
+            crypto::{device, hybrid_drop::HYBRID_DROP_KEY_FILE},
             ops::list_all,
             DriveError,
         };
@@ -1413,10 +1350,13 @@ mod tests {
         super::set_index_cache_root(None);
         let drive_id = "d_k41_damaged";
         let (bucket, keyring, k1, _raw) = a_drive_with_one_waiting_drop(drive_id);
-        let mut file = DropKeyFile::parse(&bucket.get(DROP_KEY_FILE).unwrap()).unwrap();
-        file.sealed[0] ^= 1;
-        bucket.put(DROP_KEY_FILE, &file.to_bytes()).unwrap();
-        let damaged = bucket.get(DROP_KEY_FILE).unwrap();
+        // One byte of the sealed key is another one: the file names the key of this computer and does not open with it.
+        let mut file = String::from_utf8(bucket.get(HYBRID_DROP_KEY_FILE).unwrap()).unwrap();
+        let at = file.find("\"sealed\": \"").unwrap() + "\"sealed\": \"".len();
+        let other = if file[at..].starts_with('A') { "B" } else { "A" };
+        file.replace_range(at..=at, other);
+        let damaged = file.into_bytes();
+        bucket.put(HYBRID_DROP_KEY_FILE, &damaged).unwrap();
         let opened = std::cell::Cell::new(0u32);
         let filed = super::file_drops(bucket.as_ref(), drive_id, keyring.as_ref(), &mut || {
             opened.set(opened.get() + 1);
@@ -1430,7 +1370,7 @@ mod tests {
         );
         assert_eq!(opened.get(), 0);
         assert_eq!(
-            bucket.get(DROP_KEY_FILE).unwrap(),
+            bucket.get(HYBRID_DROP_KEY_FILE).unwrap(),
             damaged,
             "left as it was"
         );
@@ -1454,7 +1394,7 @@ mod tests {
     #[cfg(feature = "encryption")]
     #[test]
     fn x_delta_keys4_1_a_drop_key_that_cannot_be_read_is_still_an_error() {
-        use azul_storage::{crypto::drops::DROP_KEY_FILE, DriveError};
+        use azul_storage::{crypto::hybrid_drop::HYBRID_DROP_KEY_FILE, DriveError};
         struct CutOffRead(Arc<azul_storage::meta::MemoryBucket>);
         impl Drive for CutOffRead {
             fn list(
@@ -1464,7 +1404,7 @@ mod tests {
                 self.0.list(request)
             }
             fn get(&self, key: &str) -> Result<Vec<u8>, DriveError> {
-                if key == DROP_KEY_FILE {
+                if key == HYBRID_DROP_KEY_FILE {
                     return Err(DriveError::Transport(String::from(
                         "the connection was cut",
                     )));

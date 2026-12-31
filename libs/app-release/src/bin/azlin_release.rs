@@ -31,7 +31,7 @@ use azul_app_release::{
     package,
     pins::{RootPin, Trust},
     safe_from::SafeFrom,
-    sign::{list_of, newest_lists, preview, Asset, Plan},
+    sign::{list_of, name_level, newest_lists, preview, Asset, Plan},
     text, Refusal, Why,
 };
 use azul_crypto::{registry::SUITE_STRONG_1024, sig::VerifyKeys};
@@ -183,6 +183,9 @@ struct PlanFile {
     #[serde(default)]
     notes: BTreeMap<String, Vec<(String, String)>>,
     folders: BTreeMap<String, String>,
+    /// The highest level of shared documents that the apps of this release know, once everyone may have them. Without it the one of the list before stays.
+    #[serde(default)]
+    document_level: u16,
 }
 
 /// 400 days, as for the install manifests.
@@ -295,7 +298,7 @@ fn list_text(
         notes: file.notes,
         folders: file.folders,
     };
-    let list = list_of(
+    let mut list = list_of(
         Path::new(folder),
         &assets,
         &plan,
@@ -316,6 +319,7 @@ fn list_text(
             release.app
         )));
     }
+    name_level(&mut list, known.before.as_ref(), file.document_level)?;
     write_new(out, list.text().as_bytes())?;
     Ok(format!(
         "{}{out}: {} releases, not signed yet",

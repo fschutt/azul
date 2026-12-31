@@ -31,6 +31,8 @@ pub(crate) struct BridgeView {
     pub(crate) running: bool,
     /// What the last Copy did.
     pub(crate) note: String,
+    /// What the note says about the last copy when the clipboard has answered it.
+    pub(crate) copying: azul_appkit::copying::Copying<String>,
 }
 
 impl BridgeView {
@@ -46,6 +48,7 @@ impl BridgeView {
             settings,
             running,
             note: String::new(),
+            copying: azul_appkit::copying::Copying::default(),
         }
     }
 }
@@ -162,8 +165,34 @@ extern "C" fn on_copy(mut data: RefAny, mut info: CallbackInfo) -> Update {
     };
     clipboard(&mut info, &text);
     with_app(&mut app, |s, _| {
-        set_note(s, &t_args("azmail-bridge-copied", &[("what", Arg::from(t_label(&what)))]));
+        say_when_copied(s, t_args("azmail-bridge-copied", &[("what", Arg::from(t_label(&what)))]));
         Update::RefreshDom
+    })
+    .unwrap_or(Update::DoNothing)
+}
+
+/// The note says `words` when the clipboard has taken the copy, and nothing until then.
+fn say_when_copied(s: &mut MailApp, words: String) {
+    if let Some(editor) = s.editor.as_mut() {
+        editor.bridge.note = String::new();
+        editor.bridge.copying.asked(words);
+    }
+}
+
+/// The clipboard has answered the last copy of this window.
+pub(crate) extern "C" fn on_copy_answer(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    with_app(&mut data, |s, _| {
+        let words = s
+            .editor
+            .as_mut()
+            .and_then(|editor| editor.bridge.copying.words(&mut info));
+        match words {
+            Some(words) => {
+                set_note(s, &words);
+                Update::RefreshDom
+            }
+            None => Update::DoNothing,
+        }
     })
     .unwrap_or(Update::DoNothing)
 }
@@ -212,7 +241,7 @@ pub(crate) fn copy_password(s: &mut MailApp, info: &mut CallbackInfo, password: 
         password,
         "AZMAIL_BRIDGE_PASSWORD_CLIPBOARD_CLEARED",
     );
-    set_note(s, &t("azmail-bridge-password-copied"));
+    say_when_copied(s, t("azmail-bridge-password-copied"));
 }
 
 /// The keyring gave no password for the bridge (`outcome`: what it answered).

@@ -57,7 +57,6 @@ pub fn identity_keys_now(
     };
     Ok(AnchorSet {
         payments: Vec::new(),
-        operator: Vec::new(),
         identity,
         from,
     })

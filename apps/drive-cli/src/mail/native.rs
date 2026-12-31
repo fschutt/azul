@@ -141,6 +141,7 @@ impl Storage for Open {
         Ok(match self.runtime.block_on(sent).map_err(|why| not_done(&why))? {
             Answer::Stored { stored: _, paper } => Handed::Stored { paper },
             Answer::TooFew => Handed::TooFew,
+            Answer::TakenOut => Handed::TakenOut,
             Answer::IdTaken => Handed::IdTaken,
             Answer::Over => Handed::Over,
             Answer::TooManyFiles => Handed::TooManyFiles,

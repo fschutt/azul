@@ -72,12 +72,6 @@ pub fn physical_cores(cpuinfo: &str) -> Option<usize> {
     (!pairs.is_empty()).then_some(pairs.len())
 }
 
-fn command_output(program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(program).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (out.status.success() && !text.is_empty()).then_some(text)
-}
-
 /// What this machine is: processor, cores, memory, kernel, and the Wasmer that would run the steps.
 pub fn machine(store: &crate::job::Store, engine: &str) -> Value {
     let cpuinfo = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();

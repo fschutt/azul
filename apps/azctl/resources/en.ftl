@@ -165,6 +165,7 @@ azctl-what-year = the year
 azctl-what-slot = the slot
 azctl-what-count = the count
 azctl-form-missing = { $what } is missing
+azctl-form-is-a-switch = { $what } “{ $value }” starts with “-”
 azctl-form-not-positive = { $what } “{ $id }” is not a number above zero
 azctl-form-not-number = { $what }: “{ $text }” is not a number
 azctl-form-not-whole = { $what }: “{ $text }” is not a whole number
@@ -4115,7 +4116,7 @@ azctl-setup-alert-class-offsite-snapshot-stale = The newest snapshot of the off-
 azctl-setup-alert-class-restore-altered = A restore request does not verify or was left half done
 azctl-setup-alert-class-restore-unreported = A customer's restore request has no report yet
 azctl-setup-alert-class-memory-unread = A server cannot read how much memory it has left
-azctl-setup-alert-class-operator-orders = Something is wrong with the operator's signed orders
+azctl-setup-alert-class-operator-orders = An order was not signed by the operator or not carried out, or too many came in an hour
 azctl-setup-alert-class-unknown = An alert of an unknown type is open
 
 ## stack-card: the Local page's Local stack card (the whole local stack from one card)

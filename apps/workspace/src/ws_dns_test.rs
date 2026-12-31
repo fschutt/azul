@@ -20,12 +20,10 @@ fn a_missing_advised_line_only_warns_and_says_optional() {
 
 #[test]
 fn a_line_with_another_value_needs_a_change_and_shows_what_was_found() {
-    let mut all = records();
-    all[0].state = State::Wrong("198.51.100.1".to_string());
-    let shown = rows(&all);
-    assert_eq!(shown[0].state, "azworkspace-row-change");
-    assert_eq!(shown[0].found.as_deref(), Some("198.51.100.1"));
-    assert_eq!(shown[0].level, Level::Fail);
+    let state = State::Wrong("198.51.100.1".to_string());
+    assert_eq!(judge(Need::Required, &state), (Level::Fail, "azworkspace-row-change"));
+    assert_eq!(found(&state), Some("198.51.100.1"));
+    assert_eq!(found(&State::Missing), None);
 }
 
 #[test]

@@ -88,19 +88,21 @@ pub fn check_change(state: &TeamState, entries: &[RawEntry], now: Stamp) -> Resu
 /// stands beside Anna in the kitchen, and her laptop sends his invitation and his first device together.
 fn kind_of(state: &TeamState, entries: &[RawEntry], who: &MemberId) -> Option<MemberKind> {
     let invited_here = || {
-        entries.iter().find_map(|entry| match entry.op.order_in_it() {
-            Op::MemberInvite { member, kind, .. } if member == who => Some(*kind),
-            _ => None,
-        })
+        entries
+            .iter()
+            .find_map(|entry| match entry.op.order_in_it() {
+                Op::MemberInvite { member, kind, .. } if member == who => Some(*kind),
+                _ => None,
+            })
     };
     let known = state.member(who).map(|found| found.kind);
     known.or_else(invited_here)
 }
 
 fn needs_ways(entries: &[RawEntry], of: &MemberId) -> Result<(), BadChange> {
-    let brings = entries
-        .iter()
-        .any(|entry| matches!(entry.op.order_in_it(), Op::RecoverySet { member, .. } if member == of));
+    let brings = entries.iter().any(
+        |entry| matches!(entry.op.order_in_it(), Op::RecoverySet { member, .. } if member == of),
+    );
     if brings {
         Ok(())
     } else {

@@ -37,11 +37,6 @@ impl PatchSet {
                 .insert(correction.type_name.clone(), correction);
         }
     }
-
-    /// Add a type to remove
-    pub fn add_type_to_remove(&mut self, type_name: String) {
-        self.types_to_remove.insert(type_name);
-    }
 }
 
 /// Deduplicate a list of path corrections

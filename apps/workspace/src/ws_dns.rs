@@ -1,5 +1,5 @@
-//! The lines of a domain as the Names page and the Advanced page show them: one row per line with
-//! its state in words and its level, and the texts to copy (one row, all rows, the zone file).
+//! The lines of a domain as the Names page and the Advanced page show them: how a line stands, in words and as a level, and the texts to copy
+//! (one row, all rows, the zone file).
 //! Plain functions of the core crate's `Expected`: no widgets, no DNS.
 
 use azworkspace_core::{
@@ -7,23 +7,6 @@ use azworkspace_core::{
     checks::Level,
     dns_records::{Expected, Need, State},
 };
-
-/// One row of the table.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Row {
-    pub(crate) name: String,
-    /// `A`, `MX`, `TXT`, ...
-    pub(crate) kind: &'static str,
-    /// The value as a provider's form wants it (an MX line shows its priority in front).
-    pub(crate) value: String,
-    pub(crate) ttl: u32,
-    pub(crate) level: Level,
-    /// The key of the state in words.
-    pub(crate) state: &'static str,
-    /// What DNS held instead, for a line that needs a change.
-    pub(crate) found: Option<String>,
-    pub(crate) need: Need,
-}
 
 /// How a line stands: its level and the key of its words.
 #[must_use]
@@ -39,28 +22,13 @@ pub(crate) fn judge(need: Need, state: &State) -> (Level, &'static str) {
     }
 }
 
-/// The rows of `records`, in their order.
+/// What DNS held instead, for a line that needs a change.
 #[must_use]
-pub(crate) fn rows(records: &[Expected]) -> Vec<Row> {
-    records
-        .iter()
-        .map(|r| {
-            let (level, state) = judge(r.need, &r.state);
-            Row {
-                name: r.name.clone(),
-                kind: r.kind.label(),
-                value: r.value.clone(),
-                ttl: r.ttl,
-                level,
-                state,
-                found: match &r.state {
-                    State::Wrong(found) => Some(found.clone()),
-                    _ => None,
-                },
-                need: r.need,
-            }
-        })
-        .collect()
+pub(crate) fn found(state: &State) -> Option<&str> {
+    match state {
+        State::Wrong(found) => Some(found),
+        State::Found | State::Missing | State::Waiting | State::CouldNotAsk => None,
+    }
 }
 
 /// One row as plain text: name, type, time to live and value, tab between.

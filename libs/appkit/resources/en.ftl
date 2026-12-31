@@ -35,6 +35,10 @@ kit-copy-no-answer = the system did not answer
 kit-received-no-mark = Saved as { $name }. This disk cannot mark received files, so your computer will not ask before it runs this one.
 kit-dialog-failed = The dialog did not come up: { $why }
 kit-place-without-path = This place has no path on this computer.
+kit-clip-refused = Not copied: the clipboard did not take it. Try again.
+kit-clip-cannot = Not copied: the clipboard cannot hold this.
+kit-clip-unmarked = Copied, but the clipboard history of this device may keep it.
+kit-clip-not-known = This device does not say whether it was copied. Paste it to check.
 kit-share-failed = The file is in { $path }, but it could not be shared: { $why }
 kit-open-failed = { $name } could not be opened: { $why }
 
@@ -152,6 +156,7 @@ kit-about-data-folder = Data folder
 kit-about-built-with = Built with
 kit-about-icons = Icons
 kit-about-fonts = Fonts
+kit-about-data = Data
 kit-about-look = Look changed by
 
 ## Shortcuts: the kit's own, and the names of the keys
@@ -345,6 +350,8 @@ kit-file-not-opened = “{ $path }” could not be opened.
 
 ## The update banner (update::app)
 kit-update-banner = A new version of { $app } is available ({ $version }). Update now?
+kit-update-banner-fix = { $app } { $version } closes a security hole. Update now?
+kit-update-banner-fix-elsewhere = { $app } { $version } closes a security hole. It is available through your package manager.
 kit-update-now = Update now
 kit-update-later = Later
 kit-update-skip = Skip this version
@@ -395,7 +402,7 @@ kit-office-refuse-sheet-size = This old workbook states a sheet of { $rows } row
 kit-office-refuse-work = Calculating this workbook would take too long: its formulas read about { $reads } million cells. The limit is { $max } million.
 kit-office-lost-intro = Not kept from this file: { $list }.
 kit-office-kept-intro = Not shown here: { $list }. They stay in the file as long as you change only the contents of cells.
-kit-office-legacy-note = This file has an old format and was converted. Text, tables, values and formulas are kept, the formatting only in part.
+kit-office-legacy-note = This file has an old format and was converted. Text, tables, values and formulas are kept, the formatting only in part. Other documents inside the file are not kept.
 kit-office-recovered-note = The end of this file is missing. The readable part was opened, the file itself was not changed.
 kit-office-password-title = Password
 kit-office-password-ask = { $name } is protected with a password. Enter the password to open it.

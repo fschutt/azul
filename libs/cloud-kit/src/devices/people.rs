@@ -21,18 +21,17 @@ use std::{
     sync::Arc,
 };
 
-use azlin_chain::Restores;
 use azlin_client::{
     enroll::{
-        remove_member, set_role, suspend_member, withdraw, AdminOrder, Compared, GivenRole, Inside,
-        InvitationStands, InvitedAs, Needs, NewInvitation, NoEntry, NotOrdered, SeenAnswer,
+        withdraw, Compared, GivenRole, Inside, InvitationStands, InvitedAs, Needs, NewInvitation,
+        NotOrdered, SeenAnswer,
     },
     first::PersonAddress,
     new_keys::{names::Name, JustRead, NoNewKey},
     signed_in::{orders::NoOrder, shared, RightChange, RightStands, SharedAs, SharedWith},
 };
 use azlin_seams::{GroupId, Hash48, MemberId, MemberKind, OsEntropy, SpaceId, Stamp};
-use azlin_teamlog::{Member, MemberState, Role};
+use azlin_teamlog::{Member, MemberState, Op, Role, Waiting};
 use azlin_wire::verbs::{GrantRevoke, GrantSet};
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +40,7 @@ use super::{
     fault::{Fault, NotByInvitation},
     space_change::{Behind, NotChanged, SpaceOrder},
     this_device::{who, HowNew, ThisDevice},
+    with_passkey::AccountOrder,
 };
 use crate::state::{read_json, write_json};
 
@@ -57,6 +57,27 @@ pub struct Colleague {
     pub name: Option<Name>,
     /// The address to which her invitation went.
     pub mail: Option<Name>,
+    /// The orders about her that are in the log and do not count yet, the earliest first. A program that has given one waits for it, and does not
+    /// give it again with each look.
+    pub later: Vec<Later>,
+}
+
+/// An order about somebody that counts from a later time on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Later {
+    pub is: LaterIs,
+    /// Until then somebody else who stands above her can stop it.
+    pub from: Stamp,
+}
+
+/// What somebody is then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaterIs {
+    Role(Role),
+    Suspended,
+    /// The suspension is over.
+    In,
+    Out,
 }
 
 /// How far somebody is in the account.
@@ -142,6 +163,7 @@ impl ThisDevice {
                 stands: stands(row)?,
                 name: names.person(&row.id).cloned(),
                 mail: names.mail(&row.id).cloned(),
+                later: later(log.waiting(), &row.id),
             })
         });
         Ok(people.collect())
@@ -249,17 +271,26 @@ impl ThisDevice {
     ///
     /// The rules of the account refuse it, for example because this person is no administrator, or the storage did not take the entry.
     pub fn remove_person(&self, member: MemberId) -> Result<Decided, Fault> {
-        self.decides(|inside| remove_member(&member, inside, &mut OsEntropy))
+        self.unconfirmed(&AccountOrder::RemovePerson(member))
     }
 
-    /// Stops everything that the devices of a person sign, and leaves her in the list. No order ends it: whoever is suspended can only be removed.
-    /// A program says that before it asks.
+    /// Stops everything that the devices of a person sign, and leaves her in the list. [`ThisDevice::resume_person`] ends it.
     ///
     /// # Errors
     ///
     /// As for [`ThisDevice::remove_person`].
     pub fn suspend_person(&self, member: MemberId) -> Result<Decided, Fault> {
-        self.decides(|inside| suspend_member(&member, inside, &mut OsEntropy))
+        self.unconfirmed(&AccountOrder::SuspendPerson(member))
+    }
+
+    /// Lets a person go on who was suspended, with the devices, groups and rights that she had. Only an owner or an administrator of the whole account
+    /// does this.
+    ///
+    /// # Errors
+    ///
+    /// As for [`ThisDevice::remove_person`].
+    pub fn resume_person(&self, member: MemberId) -> Result<Decided, Fault> {
+        self.unconfirmed(&AccountOrder::ResumePerson(member))
     }
 
     /// Gives a person another role.
@@ -268,33 +299,7 @@ impl ThisDevice {
     ///
     /// As for [`ThisDevice::remove_person`].
     pub fn set_person_role(&self, member: MemberId, role: GivenRole) -> Result<Decided, Fault> {
-        self.decides(|inside| set_role(&member, role, inside, &mut OsEntropy))
-    }
-
-    /// Sends an order when nothing is missing, and reads in the log what became of it.
-    fn decides(
-        &self,
-        make: impl Fn(&Inside<'_>) -> Result<AdminOrder, NoEntry>,
-    ) -> Result<Decided, Fault> {
-        let team = self.team()?;
-        let inside = Inside::of(&team, self.own(), self.now()?)?;
-        let order = make(&inside)?;
-        match order.needs(&inside)? {
-            missing @ (Needs::People { .. } | Needs::Passkeys) => {
-                return Ok(Decided::NotSent(missing))
-            }
-            Needs::Time { .. } | Needs::OnlySending => {}
-        }
-        self.changes(Sends::New, |inside, _team| {
-            make(inside)?.change(inside).map_err(not_ordered)
-        })?;
-        let log = self.team()?.at(self.now()?);
-        let waiting = log
-            .waiting()
-            .find(|waiting| waiting.order == *order.order());
-        Ok(waiting.map_or(Decided::Counts, |waiting| Decided::Waits {
-            until: waiting.counts_from,
-        }))
+        self.unconfirmed(&AccountOrder::Role { member, role })
     }
 
     /// With which people and groups of the account a space is shared, and who gets a right in it later.
@@ -370,6 +375,25 @@ impl ThisDevice {
     }
 }
 
+/// The orders that wait and are about this person.
+fn later<'a>(waiting: impl Iterator<Item = &'a Waiting>, whom: &MemberId) -> Vec<Later> {
+    let of_her = waiting.filter_map(|waiting| {
+        let (member, is) = match waiting.order {
+            Op::MemberRole { member, role, .. } => (member, LaterIs::Role(role)),
+            Op::MemberSuspend { member } => (member, LaterIs::Suspended),
+            Op::MemberResume { member } => (member, LaterIs::In),
+            Op::MemberRemove { member } => (member, LaterIs::Out),
+            // Orders about devices, groups, rules and the account.
+            _ => return None,
+        };
+        let from = waiting.counts_from;
+        (member == *whom).then_some(Later { is, from })
+    });
+    let mut all: Vec<Later> = of_her.collect();
+    all.sort_by_key(|later| later.from);
+    all
+}
+
 /// `None`: she was taken out.
 fn stands(row: &Member) -> Option<ColleagueStands> {
     match row.state {
@@ -383,7 +407,7 @@ fn stands(row: &Member) -> Option<ColleagueStands> {
 }
 
 /// The right of somebody at the moment in which an entry is made.
-fn right_of(behind: &Behind<'_>, whom: SharedWith) -> Result<RightStands, NotChanged> {
+pub(super) fn right_of(behind: &Behind<'_>, whom: SharedWith) -> Result<RightStands, NotChanged> {
     let who = who(behind.team, behind.list, behind.now)?;
     Ok(RightStands::of(who.list().state(), whom))
 }
@@ -397,8 +421,8 @@ fn has(stands: RightStands, role: SharedAs) -> bool {
     }
 }
 
-fn just_read<'a>(behind: &Behind<'a>) -> Result<JustRead<'a>, NotChanged> {
-    let restores = Arc::new(Restores::new());
+pub(super) fn just_read<'a>(behind: &Behind<'a>) -> Result<JustRead<'a>, NotChanged> {
+    let restores = Arc::clone(behind.list.restores());
     JustRead::of(behind.team, behind.list, restores, behind.me, behind.now)
         .map_err(|why| not_changed(behind.list.space(), why.into()))
 }
@@ -410,20 +434,20 @@ fn order(change: RightChange) -> SpaceOrder {
     }
 }
 
-fn not_changed(space: SpaceId, why: NoOrder) -> NotChanged {
+pub(super) fn not_changed(space: SpaceId, why: NoOrder) -> NotChanged {
     match why {
         NoOrder::Refused(why) => NotChanged::Refused(why),
         NoOrder::Lists(NoNewKey::NotMine(why)) => NotChanged::NoKey(why),
         NoOrder::Lists(NoNewKey::Refused(why)) => NotChanged::by_list(space, why),
         NoOrder::Lists(why) => NotChanged::Fault(Fault::NoNewKey(why)),
-        // No order here has a passkey.
+        // [`ThisDevice::confirmed`] has its own answer for both.
         why @ (NoOrder::AnotherPasskey | NoOrder::ListMoved) => {
             NotChanged::Fault(Fault::Computer(why.to_string()))
         }
     }
 }
 
-fn not_ordered(why: NotOrdered) -> Fault {
+pub(super) fn not_ordered(why: NotOrdered) -> Fault {
     match why {
         NotOrdered::Entry(why) => why.into(),
         // The others are about rules, sealed notes and the signatures of other people, and no order here has one.

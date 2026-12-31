@@ -27,16 +27,17 @@ use azlin_orders::{
     Digest, Left,
 };
 use azlin_run_program::Input;
-use serde::Serialize;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::{
+    mail::program::upgrade::{works, Works},
     programs::{self, Coming, NotIn, Says},
     system::{as_nobody, as_service, Answered, Said, System},
 };
 use crate::{
     drive::{Again, Back, Base64, Brought, Copying, Done, Drive, Key, Looked, MailboxSays, No, OldMail, Order, Rules, Runs, Service, Services, StorageSays, Then, Version, FILE_MOST},
-    mail::Address,
+    mail::{ways::Sender, Address},
     Seen,
 };
 
@@ -64,6 +65,8 @@ pub const KEY: &str = "/etc/azlin/drive.credentials.json";
 /// One that is tried and not in use.
 const KEY_NEW: &str = "/etc/azlin/drive.credentials.json.new";
 const KEY_MOST: u64 = 64 << 10;
+/// How long the files of the services can be. `azdrive` reads no more either.
+const SAID_MOST: u64 = 1 << 20;
 /// What systemd calls it. It locks the name in with the key, so that no other file can take its place.
 const KEY_NAME: &str = "drive-key";
 /// Where the second service reads the open key while it runs.
@@ -213,6 +216,21 @@ struct StorageName<'a> {
     cluster: &'a str,
 }
 
+/// `drive.json`, read again.
+#[derive(Deserialize)]
+struct DriveSaid {
+    storage: String,
+    cluster: String,
+    space: String,
+}
+
+/// `drop.json`, read again.
+#[derive(Deserialize)]
+struct DropSaid {
+    space: String,
+    key: String,
+}
+
 /// `rules.json`. What is not in it has the value that `azdrive` gives it.
 #[derive(Serialize)]
 struct RulesFile {
@@ -256,6 +274,43 @@ pub fn drive_files(drive: &Drive) -> Result<[Content; 2], No> {
     let link = DriveFile { version: FORM, storage: storage.as_str(), cluster: cluster.as_str(), space: space.as_str(), key: OPEN_KEY };
     let name = StorageName { root: root.as_str(), cluster: cluster.as_str() };
     Ok([json(&link)?, json(&DropFile { version: FORM, storage: name, space: space.as_str(), request: request.as_str(), key: seal_to.as_str() })?])
+}
+
+/// What a file of the services says, when it is there.
+fn of_service<T: DeserializeOwned>(place: &Place, path: &str, side: &Side) -> Result<Option<T>, No> {
+    let owner = match account(place, side.account) {
+        Read::Known(owner) => owner,
+        // the service was never on this server, and a file without it does nothing
+        Read::NotThere => return Ok(None),
+        Read::NotKnown(_) => return Err(No::NotRead),
+    };
+    match place.read_for(Path::new(path), SAID_MOST, owner) {
+        Read::Known(content) => serde_json::from_slice(&content.bytes).map(Some).map_err(|_| No::NotRead),
+        Read::NotThere => Ok(None),
+        Read::NotKnown(_) => Err(No::NotRead),
+    }
+}
+
+/// Where the copies of the mail go, and who can open them, each behind the number of the space:
+///
+/// ```text
+/// 2222... -> eu1 azlin://203.0.113.7:12611
+/// 2222... -> key 0123456789abcdef0123456789abcdef
+/// ```
+///
+/// It goes on after the one who set it has left, so it is listed with everything else that sends mail elsewhere. Only the devices of the team have the other
+/// half of the key, unless somebody gave the server a key of his own. The digits are the first ones of the SHA-384 of the key as it stands in the file.
+pub(super) fn copies(place: &Place) -> Result<Vec<Sender>, No> {
+    let storage = of_service(place, DRIVE, &SENDS)?.map(|DriveSaid { storage, cluster, space }| {
+        // behind the address are the keys of the storage, 200 digits of them
+        let address = storage.split_once("://").map_or(storage.as_str(), |(_, rest)| rest).split('/').next().unwrap_or_default();
+        (space, format!("{cluster} azlin://{address}"))
+    });
+    let seal_to = of_service(place, SEAL_TO, &READS)?.map(|DropSaid { space, key }| {
+        let digits = Digest::of(key.as_bytes()).to_string();
+        (space, format!("key {}", digits.get(..32).unwrap_or(&digits)))
+    });
+    Ok([storage, seal_to].into_iter().flatten().map(|(space, to)| Sender { name: space.into(), to: vec![to.into()] }).collect())
 }
 
 /// `rules.json`
@@ -601,7 +656,9 @@ fn give_key(key: &Key, system: &dyn System, place: &Place) -> Carried<Done, No> 
             Read::NotThere => None,
             Read::NotKnown(_) => return Err(No::NotRead),
         };
-        place.put(Path::new(KEY_NEW), &Content { bytes: Zeroizing::new(locked.into_bytes()), mode: 0o600 }).map_err(|_| No::NotWritten)?;
+        let locked = Content { bytes: Zeroizing::new(locked.into_bytes()), mode: 0o600 };
+        // on a server that got no other order about the drive yet, the folder is missing
+        place.make_folder(Path::new(FOLDER), 0o755).and_then(|()| place.put(Path::new(KEY_NEW), &locked)).map_err(|_| No::NotWritten)?;
         Ok(old)
     };
     let old = match ready() {
@@ -677,6 +734,12 @@ fn about_mail(printed: &str, copying: Again) -> Carried<Done, No> {
 
 fn bring_back(address: &Address, file: &FileOf, system: &dyn System, place: &Place) -> Carried<Done, No> {
     let ready = || -> Result<_, No> {
+        match works(place) {
+            Works::No => {}
+            // the old version may come back with the mailboxes as they were before, and the app would count these messages as back
+            Works::Yes => return Err(No::Mailbox(MailboxSays::Upgrading)),
+            Works::NotKnown => return Err(No::NotRead),
+        }
         program_is_there(place)?;
         let FileOf::Here(file) = file else { return Err(No::NotRead) };
         let copies = file.from_the_start().and_then(fs::File::try_clone).map_err(|_| No::NotRead)?;

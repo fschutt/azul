@@ -10,7 +10,7 @@ tools = ["zip"]
 network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_ZIP\" --entrypoint zip -- -v"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_ZIP\" --entrypoint zip -- -v"
 timeout = 180
 
 [pass]

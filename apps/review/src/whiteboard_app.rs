@@ -644,6 +644,16 @@ impl Whiteboard {
         IndexStart { effects, load: self.boards.active().file.clone(), told, kept_as }
     }
 
+    /// The list of boards is there and could not be read at the start (`why`). A new one stands in for it in this session and is never written:
+    /// the file names the boards that the person has, and the next start may read it. The board that is open is not written either, for the list
+    /// may name another file for it.
+    pub fn index_not_read(&mut self, why: String, legacy_file: bool, first_name: &str, now_ms: u64) -> IndexStart {
+        let start = self.index_loaded(None, legacy_file, first_name, now_ms);
+        self.index_protected = true;
+        self.protect_file = true;
+        IndexStart { effects: Vec::new(), load: start.load, told: Some(BoardsError::NotRead(why)), kept_as: None }
+    }
+
     fn index_effect(&self) -> Effect {
         Effect { name: boards::index_name(&self.workspace), bytes: self.boards.to_json().into_bytes() }
     }
@@ -696,6 +706,7 @@ impl Whiteboard {
     /// A board that was made before comes into the list ([`BoardIndex::bring_in`]): its id and the name of the file it is to have. The list is
     /// written by the next [`Self::brought_in`].
     pub fn bring_in(&mut self, name: &str, fresh: &str, created_ms: u64, modified_ms: u64) -> Option<(String, String)> {
+        self.list_can_change().ok()?;
         let id = self.boards.bring_in(name, fresh, created_ms, modified_ms).ok()?;
         let file = self.boards.get(&id)?.file.clone();
         Some((id, file))
@@ -707,6 +718,18 @@ impl Whiteboard {
             self.boards.withdraw(id);
         }
         self.list_plan()
+    }
+
+    /// Whether the list of boards may be changed: what is on the disk was read, and a change of it is written.
+    ///
+    /// # Errors
+    /// [`Notice::BoardListLocked`]: the file is left as it is. A new board would get the number, and so the file, of one that it names.
+    pub const fn list_can_change(&self) -> Result<(), Notice> {
+        if self.index_protected {
+            Err(Notice::BoardListLocked)
+        } else {
+            Ok(())
+        }
     }
 
     /// The plan of a change of the list alone: the list, to be written.
@@ -746,6 +769,7 @@ impl Whiteboard {
     /// # Errors
     /// The open board is not kept yet ([`Notice::BoardBusy`]), the workspace has as many boards as it may, the name is empty.
     pub fn new_board(&mut self, name: &str, now_ms: u64) -> Result<Plan, Notice> {
+        self.list_can_change()?;
         self.leave()?;
         let (id, cut) = self.boards.create(name, now_ms)?;
         self.name_cut(cut);
@@ -759,6 +783,7 @@ impl Whiteboard {
     /// # Errors
     /// There is no such board, or the name is empty.
     pub fn rename_board(&mut self, id: &str, name: &str, now_ms: u64) -> Result<Plan, Notice> {
+        self.list_can_change()?;
         let cut = self.boards.rename(id, name, now_ms)?;
         self.name_cut(cut);
         Ok(self.list_plan())
@@ -770,6 +795,7 @@ impl Whiteboard {
     /// # Errors
     /// The workspace has as many boards as it may, the name is empty.
     pub fn duplicate_board(&mut self, name: &str, now_ms: u64) -> Result<Plan, Notice> {
+        self.list_can_change()?;
         let (id, cut) = self.boards.create(name, now_ms)?;
         self.name_cut(cut);
         let file = self.boards.get(&id).map(|b| b.file.clone()).unwrap_or_default();
@@ -785,6 +811,7 @@ impl Whiteboard {
     /// # Errors
     /// There is no such board, or the board is open and not kept yet ([`Notice::BoardBusy`]).
     pub fn delete_board(&mut self, id: &str, now_ms: u64, fresh_name: &str) -> Result<Plan, Notice> {
+        self.list_can_change()?;
         let was_open = self.boards.active().id == id;
         if was_open && self.boards.get(id).is_some_and(boards::BoardMeta::is_shown) {
             self.leave()?;
@@ -806,6 +833,7 @@ impl Whiteboard {
     /// # Errors
     /// There is no such deleted board, or the workspace has as many boards as it may.
     pub fn restore_board(&mut self, id: &str, _now_ms: u64) -> Result<Plan, Notice> {
+        self.list_can_change()?;
         self.boards.restore(id)?;
         Ok(self.list_plan())
     }
@@ -815,6 +843,7 @@ impl Whiteboard {
     /// # Errors
     /// There is no such board.
     pub fn move_board(&mut self, id: &str, to: usize, _now_ms: u64) -> Result<Plan, Notice> {
+        self.list_can_change()?;
         self.boards.move_to(id, to)?;
         Ok(self.list_plan())
     }
@@ -826,6 +855,7 @@ impl Whiteboard {
     /// # Errors
     /// The open board is not kept yet ([`Notice::BoardBusy`]), or the workspace has as many boards as it may.
     pub fn import_board(&mut self, loaded: Loaded, fallback: &str, now_ms: u64) -> Result<Plan, Notice> {
+        self.list_can_change()?;
         self.leave()?;
         let named = loaded.meta.board_name.trim();
         let (id, cut) = self.boards.create(if named.is_empty() { fallback } else { named }, now_ms)?;
@@ -1186,7 +1216,7 @@ impl Whiteboard {
 
     /// The file was read (`raw`: its bytes, for keeping a copy of one that cannot be used). What it holds
     /// is the board now; a file that is no board of this version is kept aside (the effects to write)
-    /// before anything replaces it, and a file of a newer version is never replaced.
+    /// before anything replaces it, and a file of a newer version, or one that the disk did not give, is never replaced.
     pub fn loaded(&mut self, result: Result<Loaded, StoreError>, raw: Option<Vec<u8>>, now_ms: u64) -> Vec<Effect> {
         self.loading = false;
         let aside = |raw: Option<Vec<u8>>| -> (Option<String>, Vec<Effect>) {
@@ -1222,7 +1252,12 @@ impl Whiteboard {
                 self.protect_file = true;
                 Vec::new()
             }
-            Err(e) => {
+            Err(StoreError::NotRead(why)) => {
+                self.status = Status::Unreadable { why, kept_as: None };
+                self.protect_file = true;
+                Vec::new()
+            }
+            Err(e @ (StoreError::NotABoard(_) | StoreError::TooLarge { .. })) => {
                 let (kept_as, effects) = aside(raw);
                 self.status = Status::Unreadable { why: e.why().map_or_else(|| e.english(), str::to_string), kept_as };
                 effects

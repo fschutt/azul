@@ -30,7 +30,9 @@ use azlin_keys::strong::{
     KeyBundle,
 };
 use azlin_seams::{Epoch, OsEntropy, Stamp};
-use azlin_teamlog::{Actor, DeviceState, MemberKeyNow, TeamState, TrustedKeys, Which, Wipe};
+use azlin_teamlog::{
+    Actor, DeviceState, MemberKeyNow, PasskeyParty, TeamState, TrustedKeys, Which, Wipe,
+};
 use azlin_wire::verbs::{Adding, KeysOf, Reading, TeamChange, TeamLogAppend};
 use azul_storage::runtime::block_on;
 
@@ -200,7 +202,8 @@ impl ComingBack {
                 Ok(CameBack::In(self.is_back(device, print)?))
             }
             Ok(Stands::NotThere) => Err(Fault::TooManyTries),
-            Err(no @ Fault::Paper(NotByPaper::SaidNo)) => {
+            // This computer is not in the log and does not come in with these keys, so the folder is free for the next try and for another account.
+            Err(no @ Fault::Paper(NotByPaper::SaidNo | NotByPaper::Barred { .. })) => {
                 self.folder.forgets_back(&self.address)?;
                 Err(no)
             }
@@ -225,7 +228,8 @@ impl ComingBack {
             Err(Fault::SignedOut(_)) => return Err(Fault::Paper(NotByPaper::NotKnown)),
             done => done?,
         }
-        let mut log = TeamLog::new(self.way.account(), TrustedKeys::none());
+        let trusted = TrustedKeys::none().with_passkeys_of(PasskeyParty::of_our_apps());
+        let mut log = TeamLog::new(self.way.account(), trusted);
         let mut now = self.reads(&mut log)?;
         match self.way.standing(&log.at(now)) {
             WayStanding::Counts => {}
@@ -237,7 +241,12 @@ impl ComingBack {
         let own = self.folder.begin_back(&self.address, draw)?;
         for _ in 0..TRIES {
             match stands(&log, now, &own)? {
-                Stands::NotThere => {}
+                // Asked here and not before: somebody whose computer was stopped hears that first, and forgets its keys.
+                Stands::NotThere => {
+                    if let Some(until) = self.way.barred_until(&log.at(now), now) {
+                        return Err(Fault::Paper(NotByPaper::Barred { until }));
+                    }
+                }
                 there @ (Stands::Waits { .. } | Stands::Counts) => return Ok(there),
             }
             let ask = TeamLogAppend {

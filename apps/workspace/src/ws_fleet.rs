@@ -29,6 +29,8 @@ use crate::{
 
 /// How often the servers and the release are looked at while the app runs, in seconds.
 pub(crate) const LOOK_EVERY_SECS: u64 = 3600;
+/// The same while the page is on the screen.
+const LOOK_SHOWN_SECS: u64 = 600;
 
 /// What lies over the page.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -370,13 +372,14 @@ fn all_proxies(model: &Workspace) -> Vec<String> {
 
 // ---- the timer ----
 
-/// What the timer does by itself: a look once an hour, and the update of a network whose switch is on once a look found it
-/// outdated. Nothing runs while something else does.
+/// What the timer does by itself: a look once an hour, or every ten minutes while the page is open, and the update of a network whose switch is on
+/// once a look found it outdated. Nothing runs while something else does.
 pub(crate) fn due(st: &FleetUi, model: &Workspace, f: &Facts<'_>) -> Option<FleetAct> {
     if !f.calm || st.running() || all_proxies(model).is_empty() {
         return None;
     }
-    if f.now.saturating_sub(st.looked_at) >= LOOK_EVERY_SECS {
+    let every = if f.shown { LOOK_SHOWN_SECS } else { LOOK_EVERY_SECS };
+    if f.now.saturating_sub(st.looked_at) >= every {
         return Some(FleetAct::Look);
     }
     let newest = st.release()?;

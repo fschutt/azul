@@ -4,8 +4,8 @@ use std::time::Duration;
 
 pub use azlin_root::mail::{
     program::{
-        Answers, Certificate, Data, Difference, Domain, Done, Is, KeyKind, Listener, Machine, Order, Part, Program, PublicKey, Runs, Stand, Step, Trouble, Upgrade, Version,
-        Waiting, FILE_MOST,
+        Answers, Certificate, Data, Difference, Domain, Done, Is, KeyKind, Listener, Machine, OlderMail, Order, Part, Program, PublicKey, Runs, Stand, Step, Trouble, Upgrade,
+        Version, Waiting, FILE_MOST,
     },
     Address,
 };
@@ -40,6 +40,7 @@ impl OwnedServer<'_> {
             No::Archive => Words::new("azworkspace-install-archive"),
             No::OtherVersion | No::DoesNotStart => self.words("azworkspace-mail-program-no-start"),
             No::NoRoom => self.words("azworkspace-orders-no-room"),
+            No::FolderClosed => self.words("azworkspace-mail-program-opt-closed"),
             No::OtherRuns(version) => self.words("azworkspace-mail-program-other").arg("version", version),
             No::OtherService => self.words("azworkspace-mail-program-not-ours"),
             No::PortTaken(port) => self.words("azworkspace-mail-program-port").arg("port", port),
@@ -50,6 +51,8 @@ impl OwnedServer<'_> {
             No::Upgrading => self.words("azworkspace-mail-program-upgrading"),
             No::NotNewer => self.words("azworkspace-mail-program-not-newer"),
             No::DataElsewhere => self.words("azworkspace-mail-program-data-elsewhere"),
+            No::OlderThanData(version) => self.words("azworkspace-mail-program-older-than-mail").arg("version", version),
+            No::DataNotKnown => self.words("azworkspace-mail-program-mail-not-known"),
             No::NotWritten | No::NotBrought | No::NoAccount | No::NotAtStart | No::Setting(_) | No::UpgradeNotKnown | No::RoomNotKnown => self.refused(&no),
         }
     }

@@ -214,6 +214,12 @@ fn a_deploy_says_the_next_number_and_whether_the_version_waits() {
     assert_eq!(plans[0].command(&project("my dist")), "azproxy deploy blog --network main --site www.example.org --framework astro --output 'my dist'");
     assert_eq!(plans[0].command(&project("")), "azproxy deploy blog --network main --site www.example.org --framework astro");
     assert_eq!(project("").path(), "blog");
+    assert_eq!(plans[0].commands(&project("")).len(), 1);
+    // a PHP site is taken apart first, and what came of it is deployed
+    let php = DeploySource::Php("my shop".to_string());
+    assert_eq!(plans[0].commands(&php), ["azproxy package 'my shop' --site www.example.org", "azproxy deploy 'my shop/.azproxy/build' --network main --site www.example.org"]);
+    assert_eq!(plans[0].pack_args(&php).expect("a command"), ["package", "my shop", "--site", "www.example.org"]);
+    assert_eq!(php.path(), "my shop");
     ws.note_page_mode(&page, true).expect("staged");
     let waits = ws.plan_page_deploy(&c, &page).expect("a plan").remove(0);
     assert!(waits.staged, "a page that holds versions back");

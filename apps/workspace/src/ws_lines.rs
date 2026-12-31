@@ -34,6 +34,8 @@ pub(crate) enum Place {
     Fleet,
     /// Access of a person that is still open somewhere.
     People,
+    /// A group: a project whose end is near.
+    Group(String),
     /// A network of the pages whose servers do not know its last change.
     Network(String),
     /// The backup of the workspace and its keys: the sheet of the recovery code.
@@ -83,7 +85,7 @@ impl Place {
             Place::Updates => Section::Updates,
             Place::Page(_) => Section::Pages,
             Place::Alerts | Place::Backup => Section::Overview,
-            Place::People => Section::People,
+            Place::People | Place::Group(_) => Section::People,
             Place::Runners => Section::Runners,
             Place::Fleet => Section::Updates,
             Place::Recovery(_) | Place::OldKeys => Section::Settings,
@@ -94,7 +96,7 @@ impl Place {
     pub(crate) fn is_of_mail(&self) -> bool {
         match self {
             Place::Server(_) | Place::Programs(_) | Place::Domain(_) | Place::Mail => true,
-            Place::Updates | Place::Page(_) | Place::Network(_) | Place::Alerts | Place::Runners | Place::Fleet | Place::People | Place::Backup | Place::Recovery(_) | Place::NewKey | Place::OldKeys => false,
+            Place::Updates | Place::Page(_) | Place::Network(_) | Place::Alerts | Place::Runners | Place::Fleet | Place::People | Place::Group(_) | Place::Backup | Place::Recovery(_) | Place::NewKey | Place::OldKeys => false,
         }
     }
 }
@@ -126,6 +128,7 @@ impl Line {
             Place::Programs(_) => "azworkspace-open-versions",
             Place::Runners => "azworkspace-open-runners",
             Place::People => "azworkspace-open-people",
+            Place::Group(_) => "azworkspace-open-group",
             Place::Network(_) => "azworkspace-open-network",
             Place::Backup => "azworkspace-copy-save",
             Place::Recovery(need) => need.button(),
@@ -481,8 +484,8 @@ impl Tile {
 }
 
 /// The cards of the Overview: one per section that holds things to count, in the order of the sidebar.
-pub(crate) fn tiles(workspace: &Workspace, lines: &[Line], updates_ready: usize, servers_outdated: Option<usize>) -> Vec<Tile> {
-    let updates = updates_ready + servers_outdated.unwrap_or(0);
+pub(crate) fn tiles(workspace: &Workspace, lines: &[Line], updates_ready: Option<usize>, servers_outdated: Option<usize>) -> Vec<Tile> {
+    let updates = updates_ready.unwrap_or(0) + servers_outdated.unwrap_or(0);
     // also what was only begun: a server that is not installed yet has no green light
     let level = |s: Section| lines.iter().filter(|line| line.place.section() == s).map(|line| line.level).max().unwrap_or(Level::Ok);
     vec![
@@ -503,9 +506,9 @@ pub(crate) fn tiles(workspace: &Workspace, lines: &[Line], updates_ready: usize,
         Tile { section: Section::Servers, words: "azworkspace-tile-servers", count: workspace.servers.len(), level: level(Section::Servers) },
         Tile {
             section: Section::Updates,
-            words: match (updates, servers_outdated) {
-                (0, None) => "azworkspace-fleet-not-looked",
-                (0, Some(_)) => "azworkspace-tile-updates-none",
+            words: match (updates, updates_ready, servers_outdated) {
+                (0, Some(_), Some(_)) => "azworkspace-tile-updates-none",
+                (0, _, _) => "azworkspace-fleet-not-looked",
                 _ => "azworkspace-tile-updates",
             },
             count: updates,

@@ -37,7 +37,7 @@ pub const MAX_BAN_GRACE: Span = Span::days(30);
 ///
 /// Implements planning/architecture.md section 5.3 (`ban_until`) and COMMANDS2 section 12.
 ///
-/// Caller: `lifecycle::derive_state`, `lifecycle::step_lines`, `delete`, `notices`.
+/// Caller: `lifecycle::derive_state`, `lifecycle::step_lines`, `delete`, `check::access`.
 pub fn is_over(ban_until: Option<DayStart>, now: LeaderTime) -> bool {
     ban_until.is_some_and(|until| now >= until.start())
 }

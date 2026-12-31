@@ -220,7 +220,7 @@ GOMOD
 smoke_node() {
   local out="$WORK_DIR/node"; mkdir -p "$out"
   cp "$CODEGEN_DIR/node/azul.js" "$SRC_DIR/node.js" "$out/" || return 1
-  [ -d "$out/node_modules/koffi" ] || ( cd "$out" && npm install --no-audit --no-fund koffi@2.16.3 >/dev/null 2>&1 ) || return 1
+  "$REPO_ROOT/scripts/ci/koffi.sh" "$out" || return 1
   ( cd "$out" && AZ_LIB="$LIB_DIR/libazul.dylib" node node.js )
 }
 

@@ -19,7 +19,7 @@ use azlin_wire::verbs::{
 
 use super::list::{by_owner, list};
 use super::look::Password;
-use super::{Body, End, LinksCmd, LinksReply, Make, NoLink, Open, Update};
+use super::{look, Body, Counted, End, LinksCmd, LinksReply, Make, NoLink, Open, Update, Went};
 use crate::canon::{from_slice, Writer};
 use crate::check::tests::bed::{
     account, at, elsewhere, member, person, Bed, ANNA, BOB, CARL, DIARY, DORA, NOW, PHOTOS,
@@ -327,6 +327,65 @@ fn a_file_counts_the_links_that_open_it() {
     assert_eq!((team.links_of(1), team.links_of(9)), (0, 0));
     assert_eq!(team.ends(BOB, &[link_id(1)]), [LinkEnded::Already]);
     assert_eq!(team.links_of(1), 0);
+}
+
+/// A link for one download, and what the servers tell about it.
+fn went(links: &[(u8, u32, u64)]) -> LinksCmd {
+    let went = links.iter().map(|(n, downloads, bytes)| Went {
+        link: link_id(*n),
+        downloads: *downloads,
+        bytes: ByteCount::new(*bytes),
+    });
+    LinksCmd::Count {
+        account: account(),
+        went: went.collect(),
+    }
+}
+
+/// Two people read it at the same time, and both have all but the end of it. RED when both get that too, or when a photo behind a used link still counts it
+/// and cannot be deleted.
+#[test]
+fn a_link_for_one_download_ends_with_the_first() {
+    let mut team = Links::new();
+    for n in [1, 2] {
+        team.makes(BOB, n, PHOTOS);
+    }
+    let once = team.options(BOB, 1, vec![LinkChange::OneTime { to: Switch::On }]);
+    assert!(is_changed(&updated(team.give(&once)), Again::Now));
+    let counted = |yes: &[Counted]| LinksReply::Counted(yes.to_vec());
+    // bytes alone use up no download
+    assert_eq!(
+        team.give(&went(&[(1, 0, 700), (2, 0, 1)])),
+        counted(&[Counted::Yes, Counted::Yes])
+    );
+    assert_eq!(team.is_opened(1), LinkOpened::Open);
+    assert_eq!(team.links_of(1), 2);
+
+    assert_eq!(team.give(&went(&[(1, 1, 300)])), counted(&[Counted::Yes]));
+    assert_eq!(team.is_opened(1), LinkOpened::Used);
+    assert_eq!(team.links_of(1), 1);
+    assert_eq!(
+        team.give(&went(&[(1, 1, 300)])),
+        counted(&[Counted::NoMore])
+    );
+    assert_eq!(team.links_of(1), 1);
+    // the other link has as many as come
+    assert_eq!(team.give(&went(&[(2, 2, 1)])), counted(&[Counted::Yes]));
+    assert_eq!(team.is_opened(2), LinkOpened::Open);
+    let used = |n| look::used(&team.bed.fx.reg, &account(), &link_id(n)).unwrap();
+    assert_eq!((used(1).downloads, used(2).downloads), (1, 2));
+    assert_eq!(used(2).bytes_served, ByteCount::new(2));
+}
+
+/// Each count of an order starts from the row before it. RED when a link that stands there twice loses one of the two.
+#[test]
+fn a_link_stands_once_in_an_order_that_counts() {
+    let mut team = Links::new();
+    team.makes(BOB, 1, PHOTOS);
+    assert_eq!(
+        team.give(&went(&[(1, 1, 5), (1, 1, 5)])),
+        LinksReply::Refused(NoLink::BadForm)
+    );
 }
 
 fn another(team: &mut Links) -> LinksReply {

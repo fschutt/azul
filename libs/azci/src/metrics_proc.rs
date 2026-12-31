@@ -8,8 +8,9 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
+
+use azlin_run_program::Program;
 
 use crate::metrics::Sample;
 
@@ -218,9 +219,8 @@ fn read(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok()
 }
 
-fn ask(program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(program).args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+fn ask(program: &'static str, args: &[&str]) -> Option<String> {
+    crate::question::answer(Program::of_the_system(program), args)
 }
 
 /// Reads one process and the ones it started.

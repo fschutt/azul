@@ -27,6 +27,10 @@
 //! every version has one, and there is no fix. The line is in every release, from the first list on. So an app that was away for some versions still
 //! knows that its update closes a hole: with 0.2.3 installed, 0.3.0 is urgent, although the hole was closed in 0.2.4 and 0.3.0 closes none itself.
 //!
+//! Behind `until` there may be a line `document-level 2`: the highest level of a shared document that a released app knows. A manager can raise a document
+//! to a level, and an app that does not know it asks for an update only when this line names the level. Every app knows the level 1, so there is no line for
+//! it. An app that was built before there was this line refuses a list with it: `sign::name_level` has the rule for the first one.
+//!
 //! The last word of a `file` line is the program inside the package, and may hold spaces.
 
 use crate::{
@@ -402,6 +406,8 @@ pub struct List {
     /// When it was made and when it ends, in seconds since 1970.
     pub issued: u64,
     pub until: u64,
+    /// The highest level of a shared document that a released app knows. 1 and below: the list has no line for it.
+    pub document_level: u16,
     pub releases: Vec<AppRelease>,
 }
 
@@ -413,6 +419,9 @@ impl List {
             "{KIND} 1\nchannel {}\nissued {}\nuntil {}\n",
             self.channel, self.issued, self.until
         );
+        if self.document_level > 1 {
+            out.push_str(&format!("document-level {}\n", self.document_level));
+        }
         for release in &self.releases {
             release.write(&mut out);
         }
@@ -431,8 +440,18 @@ impl List {
             channel,
             issued: lines.take_number("issued")?,
             until: lines.take_number("until")?,
+            document_level: 1,
             releases: Vec::new(),
         };
+        if let Some(level) = lines.take_if("document-level") {
+            let level = text::number(level).and_then(|level| u16::try_from(level).ok());
+            list.document_level = level.ok_or_else(|| {
+                Refusal::new(
+                    Why::Unreadable,
+                    "the list names a level of documents that is none",
+                )
+            })?;
+        }
         if !is_app(&list.channel) || list.until <= list.issued {
             return refuse(
                 Why::Unreadable,

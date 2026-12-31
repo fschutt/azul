@@ -78,6 +78,8 @@ pub(crate) enum Cmd<S, X> {
     Save,
     /// Puts this text on the clipboard.
     Copy(String),
+    /// Puts this text on the clipboard, and says these words when it is there.
+    CopySays(String, Words),
     /// Puts this secret on the clipboard, for a minute.
     CopySecret(azworkspace_core::secret_stores::Zeroizing<String>),
     /// Adds a line to the activity list.

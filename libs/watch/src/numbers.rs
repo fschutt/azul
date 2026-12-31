@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{alert::Weight, room::Room};
+use crate::{alert::Weight, room::Room, tell::MOST_WAITING};
 
 /// The alerts that are kept of one server. Each server has its own count, so a flood of one leaves the alerts of the others where they are.
 pub const MOST_ALERTS: usize = 500;
@@ -28,8 +28,10 @@ const SEEN_STAY_MS: u64 = 7 * 86_400_000;
 const MOST_STARTS: usize = 256;
 /// A start that is further ahead of the clock here is not a real one.
 const AHEAD_MS: u64 = 86_400_000;
-/// The ranges of numbers for one start. More than one range means that a number in between has not come yet.
-const MOST_RANGES: usize = 64;
+/// The ranges of numbers for one start. More than one range means that a number in between has not come yet: its alert waits on the other server while one
+/// that needs more rights goes first. Each alert that can wait like this has a place here, so it still counts as new when it comes.
+const MOST_RANGES: usize = 192;
+const _: () = assert!(MOST_RANGES > MOST_WAITING / 2);
 
 /// Where an alert stands in the order of its server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -99,6 +101,16 @@ pub struct Short {
     pub line: Option<Line>,
     /// Who made it ([`crate::alert::What::maker`]).
     pub maker: String,
+}
+
+/// Whether an alert that a person has seen may go for another one: the first half of a room stays for a while.
+fn may_go(room: Room, now_ms: u64) -> impl FnMut(&&Short) -> bool {
+    let mut first = 0;
+    move |kept| {
+        let stays = first < room.places() / 2 && now_ms.saturating_sub(kept.came_ms) < SEEN_STAY_MS;
+        first += usize::from(stays);
+        !stays
+    }
 }
 
 /// The newest alert of the one who has the most places in a full room, when the maker of the new alert has fewer. It never weighs more than the new one.
@@ -243,6 +255,14 @@ impl Numbers {
         Some(self.kept.remove(place).at)
     }
 
+    /// How many alerts about something that nobody has seen yet still find a place in this room, without one of them that is only counted.
+    #[must_use]
+    pub fn free(&self, room: Room, now_ms: u64, is_seen: &dyn Fn(At) -> bool) -> usize {
+        let taken = self.kept.iter().filter(|kept| kept.room == room);
+        let seen = taken.clone().filter(|kept| is_seen(kept.at)).filter(may_go(room, now_ms)).count();
+        room.places().saturating_sub(taken.count()) + seen
+    }
+
     /// Writes down an alert that has not been here. What becomes of it, and which kept one of the same room goes to make a place.
     pub fn take(&mut self, mut new: Short, is_seen: &dyn Fn(At) -> bool) -> (How, Option<At>) {
         self.write_down(new.at, new.came_ms);
@@ -259,13 +279,7 @@ impl Numbers {
         out.iter().filter(|kept| !is_seen(kept.at)).for_each(|kept| self.count(kept));
         // a note never takes the place of something that weighs more
         if out.is_none() && new.weight > Weight::Note {
-            let mut first = 0;
-            let may_go = |kept: &&Short| {
-                let stays = first < new.room.places() / 2 && new.came_ms.saturating_sub(kept.came_ms) < SEEN_STAY_MS;
-                first += usize::from(stays);
-                !stays
-            };
-            out = room.iter().filter(|kept| is_seen(kept.at)).find(may_go);
+            out = room.iter().filter(|kept| is_seen(kept.at)).find(may_go(new.room, new.came_ms));
         }
         if out.is_none() {
             // the newest of the lighter ones: also of these the first ones stay longest

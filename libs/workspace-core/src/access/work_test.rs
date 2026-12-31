@@ -167,6 +167,63 @@ fn a_server_that_is_off_stays_on_the_list_until_it_was_done_there() {
 }
 
 #[test]
+fn the_key_for_orders_goes_with_the_person_and_again_when_an_old_copy_brings_it_back() {
+    let mut world = World::new();
+    let (key, clara) = (Ref::new(RefKind::OrderKey, "0c1a", "Clara, laptop"), world.who("clara"));
+    world.systems.door(&shell(1), key.clone(), None, "clara signs orders");
+    world.ws.access.hold(&shell(1), key.clone(), &clara);
+    let old = world.systems.copy(&shell(1));
+    world.remove("clara").unwrap();
+    world.settle();
+    assert!(!world.systems.opens(&shell(1), "clara signs orders"));
+    assert!(world.ws.access.holdings.iter().all(|held| !held.item.same(&key)));
+    world.systems.bring_back(&shell(1), old);
+    let seen = world.systems.look(&shell(1)).unwrap();
+    assert!(world.ws.access.recheck(&|_, _| false, &|_| false, &shell(1), &seen, world.now));
+    world.settle();
+    assert!(!world.systems.opens(&shell(1), "clara signs orders"));
+}
+
+/// Only an owner may change who gives orders to a server. The page says so, tries again, and nobody can say by hand that it is done.
+#[test]
+fn a_step_says_why_something_stays_and_goes_on_trying() {
+    let mut world = World::new();
+    world.remove("clara").unwrap();
+    world.systems.switch(&shell(1), false);
+    world.settle();
+    world.now = world.ws.access.due_at().unwrap();
+    let start = world.ws.next_access(TODAY, world.now).remove(0);
+    assert!(matches!(&start.what, StartWhat::Take(take) if take.place == shell(1)), "{start:?}");
+    let left = vec![Ref::new(RefKind::OrderKey, "0c1a", "Clara, laptop")];
+    let owner = Words::new("azworkspace-orders-only-owner").arg("host", "x");
+    let mut taken = Taken::default();
+    // what waits for a person, what a next try can change, and what the server simply still has
+    taken.stuck_with([], Off::refused(Words::new("azworkspace-access-shell-own")));
+    taken.stuck_with(left, Off::unreachable(owner.clone()));
+    taken.left.push(Ref::new(RefKind::SshKey, "SHA256:x", "root: Clara"));
+    world.ws.finish_access(&start.job, start.step, Came::Take(Ok(taken)), world.now);
+    let step = world.ws.access.job(&start.job).unwrap().steps.iter().find(|step| step.id == start.step).unwrap();
+    let names = Words::new("azworkspace-access-open-left").arg("count", 2).arg("names", "root: Clara, Clara, laptop");
+    let others = [Words::new("azworkspace-access-shell-own"), names];
+    assert!(matches!(&step.state, StepState::Open { why, also, next_at, hand: false } if *why == owner && *also == others && *next_at > world.now), "{:?}", step.state);
+    assert!(world.ws.access.confirm(&start.job, start.step, false, "person-1", world.now).is_err());
+}
+
+/// What no next try can change waits for a person, and only that.
+#[test]
+fn a_refusal_is_not_tried_again_and_a_person_may_close_it() {
+    let mut world = World::new();
+    world.remove("clara").unwrap();
+    let start = world.ws.next_access(TODAY, world.now).remove(0);
+    let mut taken = Taken::default();
+    taken.stuck_with([Ref::new(RefKind::SshKey, "SHA256:x", "root: Anna")], Off::refused(Words::new("azworkspace-access-shell-own")));
+    world.ws.finish_access(&start.job, start.step, Came::Take(Ok(taken)), world.now);
+    let step = world.ws.access.job(&start.job).unwrap().steps.iter().find(|step| step.id == start.step).unwrap();
+    assert!(matches!(&step.state, StepState::Open { next_at: 0, hand: true, .. }), "{:?}", step.state);
+    world.ws.access.confirm(&start.job, start.step, false, "person-1", world.now).unwrap();
+}
+
+#[test]
 fn a_server_off_for_a_week_is_tried_each_hour_and_logged_once() {
     let mut world = World::new();
     world.systems.switch(&shell(2), false);

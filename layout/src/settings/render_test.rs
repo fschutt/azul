@@ -167,23 +167,13 @@ fn the_layers_halo_stats_and_dump_variables_mean_what_they_did() {
 
     assert_eq!(
         asked("AZ_DUMP_DL_DIR", "/tmp/dls").dump_display_lists,
-        CAN_DUMP.then(|| PathBuf::from("/tmp/dls"))
+        Some(PathBuf::from("/tmp/dls"))
     );
     assert_eq!(
         asked("AZ_DUMP_FRAME_DIR", "/tmp/frames").dump_frames,
-        CAN_DUMP.then(|| PathBuf::from("/tmp/frames"))
+        Some(PathBuf::from("/tmp/frames"))
     );
     assert_eq!(asked("AZ_DUMP_DL_DIR", "/tmp/dls").dump_frames, None, "each has its own variable");
-}
-
-/// The library that ships writes no picture of a window into a folder that a variable names.
-#[test]
-fn only_a_build_with_the_scenario_runner_takes_a_dump_folder() {
-    let env = MapEnv::new().with("AZ_DUMP_FRAME_DIR", "/tmp/frames");
-    assert_eq!(dump_folder(false, &env, "AZ_DUMP_FRAME_DIR"), None);
-    assert_eq!(dump_folder(true, &env, "AZ_DUMP_FRAME_DIR"), Some(PathBuf::from("/tmp/frames")));
-    assert_eq!(dump_folder(true, &env, "AZ_DUMP_DL_DIR"), None);
-    assert_eq!(CAN_DUMP, cfg!(feature = "e2e-server"));
 }
 
 /// A dump directory is a path: a name that is not text keeps its bytes (`var_os`).
@@ -193,8 +183,5 @@ fn a_dump_dir_that_is_not_text_is_kept() {
     use std::os::unix::ffi::OsStringExt;
     let name = std::ffi::OsString::from_vec(vec![b'/', b't', 0x80, b'x']);
     let env = MapEnv::new().with_os("AZ_DUMP_FRAME_DIR", name.clone());
-    assert_eq!(
-        dump_folder(true, &env, "AZ_DUMP_FRAME_DIR"),
-        Some(PathBuf::from(name))
-    );
+    assert_eq!(RenderSettings::from_lookup(&env).dump_frames, Some(PathBuf::from(name)));
 }

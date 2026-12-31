@@ -57,6 +57,20 @@ pub enum BadList {
     /// the servers wants a wait to be over that is not.
     #[error("the signed head is from {} (seconds since 1970), and it is {} now", .signed.as_secs(), .now.as_secs())]
     HeadAhead { signed: Stamp, now: Stamp },
+    /// The entries give another team than the one that the metadata group has signed, although their times are the signed
+    /// ones. A guest reads no entries of this team and goes by the signed one. Example: the servers show him that Bob's
+    /// laptop is still in the team, and every member finds that here.
+    #[error(
+        "the entries up to number {at} give another team than the one that the servers have signed"
+    )]
+    AnotherTeam { at: ChainSeq },
+    /// The entries are those of a signed head, and one of them has another time than under it. It is the head that came
+    /// with the list, or the last one that this device has seen. Example: Bob's laptop was taken out today, and the
+    /// server says last month. Then all that Bob has written since would count for nobody.
+    #[error(
+        "the server gives an entry up to number {at} another time than the one that was signed"
+    )]
+    OtherTimes { at: ChainSeq },
     /// The newest signed head that a server has is an old one. An answer can be held up on its way, or somebody shows the
     /// list of last night, in which the stolen phone still counts. Nobody can say which.
     #[error("the newest signed head that the server gives is from {} (seconds since 1970), and it is {} now: it may keep entries back", .signed.as_secs(), .now.as_secs())]
@@ -65,6 +79,10 @@ pub enum BadList {
     /// say which entries were lost.
     #[error("the storage was set back to a copy (number {restores}), and this device has not read the notice of it yet")]
     SetBack { restores: RestoreEpoch },
+    /// The servers say that the storage was set back to a copy, and nobody shows the word of the operator for it, or it
+    /// does not say what is left of this list. Whoever has broken into the servers could take a removal back in this way.
+    #[error("the servers say that the storage was set back to a copy (number {restores}), and the operator has not signed what is left of this list")]
+    NotAnnounced { restores: RestoreEpoch },
     /// An entry goes by something that this device does not have: a later entry of the team log, or the log of a guest's
     /// company. That says nothing bad about anybody.
     #[error("entry {at} of the list names something that this device has not read yet")]
@@ -100,6 +118,9 @@ impl BadList {
             | BadList::LeavesOut { .. }
             | BadList::Entry { .. }
             | BadList::HeadAhead { .. }
+            | BadList::AnotherTeam { .. }
+            | BadList::OtherTimes { .. }
+            | BadList::NotAnnounced { .. }
             | BadList::NoProof { .. } => true,
             BadList::HeadOld { .. }
             | BadList::SetBack { .. }

@@ -560,3 +560,14 @@ fn evacuating_a_local_disk_is_a_plan_then_a_confirmed_run() {
     assert!(dev_disk_evacuate("n1", " ").is_err());
     assert!(dev_disk_evacuate("", "azlin-data0").is_err());
 }
+
+/// A server that was taken over names its disk like a switch of azctl. The plan would run without the question.
+#[test]
+fn a_name_that_starts_like_a_switch_goes_into_no_command() {
+    let _words = crate::l10n::in_english();
+    assert!(disk_evacuate("n1", "--yes").is_err());
+    assert!(disk_evacuate("--env=prod", "azlin-data0").is_err());
+    assert!(disk_rebalance(" --yes ").is_err());
+    assert!(rollback("--yes", "").is_err());
+    assert!(disk_evacuate("n-1", "azlin-data0").is_ok());
+}

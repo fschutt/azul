@@ -1075,13 +1075,19 @@ impl File {
 
 /// The text of the file of a checkout; `None` when it has none.
 pub fn text_of(root: &Path) -> Result<Option<String>, String> {
-    let file = root.join(NAME);
-    crate::step_place::no_link(&file)?;
-    match std::fs::symlink_metadata(&file) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("{NAME}: {e}")),
-        Ok(meta) if !meta.is_file() => Err(format!("{NAME} is not a file")),
-        Ok(_) => crate::fsio::read_text_capped_as(&file, NAME, LARGEST).map(Some),
+    let root = match root.canonicalize() {
+        Ok(root) => root,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(crate::fsio::io_error(root, &e)),
+    };
+    match crate::step_read::file_if_there(&root, NAME) {
+        Ok(None) => Ok(None),
+        Ok(Some(open)) => open.text(LARGEST).map(Some),
+        Err(why) => {
+            // the error for a link names what it leads to
+            crate::step_place::no_link(&root.join(NAME))?;
+            Err(why)
+        }
     }
 }
 

@@ -211,6 +211,24 @@ fn the_layers_of_packages_that_nobody_took_for_the_longest_time_go_first() {
     assert_eq!(over_share(layers(), 0).len(), 3);
 }
 
+/// Another job can take the layer while the sweep looks at it.
+#[test]
+fn a_layer_is_dropped_under_its_lock_and_only_when_no_job_took_it_lately() {
+    let folder = azul_testroom::Room::new("azci-drop-layer");
+    let layer = folder.path().join("0a1b");
+    let dropped = |free: Duration| {
+        let mut held = None;
+        drop_free_layer(&layer, free, |layer| held = Some(fsio::lock_file(&layer.with_extension("lock")).unwrap().is_none()));
+        held
+    };
+    assert_eq!(dropped(Duration::from_secs(3_600)), Some(true), "nobody took it, and its lock is held while it goes");
+    fs::write(layer.with_extension("used"), "").unwrap();
+    assert_eq!(dropped(Duration::from_secs(3_600)), None, "a job took it a moment ago");
+    fs::remove_file(layer.with_extension("used")).unwrap();
+    let held = fsio::lock_file(&layer.with_extension("lock")).unwrap();
+    assert_eq!((held.is_some(), dropped(Duration::from_secs(3_600))), (true, None));
+}
+
 #[test]
 fn a_step_runs_in_the_zone_of_every_guest_and_not_in_that_of_this_machine() {
     let of = |all: &[(&str, &str)]| -> Vec<(String, String)> { all.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect() };

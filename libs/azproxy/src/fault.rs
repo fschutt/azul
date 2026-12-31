@@ -1,7 +1,7 @@
 //! The wall around the work for one visitor or one site ([`azrun::fault`]), for this program.
 //!
 //! A thread that works for many at once begins its work anew after a fault ([`again`]). What has no wall are the start and the end of the program and
-//! the loop of [`crate::serve::serve`]: there a panic ends the program, and it is started again.
+//! the loop of [`crate::serve::serve`] with the thread that looks at the folders for it: there a panic ends the program, and it is started again.
 
 use std::fmt::Display;
 

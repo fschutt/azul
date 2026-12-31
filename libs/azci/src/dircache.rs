@@ -7,20 +7,22 @@
 //! no entry yet is saved, as on GitHub, and an entry is made whole before it gets its name.
 
 use std::{
-    cell::{OnceCell, RefCell},
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::SystemTime,
 };
 
 use azul_crypto::hash::{HashAlg, Hasher};
 
-use crate::{job_run::glob_match, job_scripts::Scripts, standing::KeptFor, step_read::{self, Stands}};
+use crate::{cache_step, expr, file_worker::{Tell, Worker}, job_scripts::Scripts, standing::KeptFor, step_look::Room, step_read::{self, Stands}};
 
 /// The most bytes of one entry, and of all caches of this machine together: the oldest entries go when they are larger.
 pub const MOST_ENTRY_BYTES: u64 = 4 << 30;
 const MOST_TOTAL_BYTES: u64 = 20 << 30;
+/// So the name of an entry begins that is being removed. No search looks at a name with a dot in front.
+static GONE: &str = ".gone-";
 /// The most letters of a cache key on a job line.
 const SHOWN_KEY: usize = 24;
 /// The most files read to work out a `hashFiles`, and the most in one entry.
@@ -44,58 +46,130 @@ pub fn hex_of(bytes: &[u8]) -> String {
     azul_crypto::vectors::encode_hex(&hasher.finalize().bytes)
 }
 
-fn files_below(root: &Path) -> Vec<String> {
-    let mut out = Vec::new();
+/// The files below `root` that match one of the patterns, in the order of their names, without the folders that no checkout has. A link is no file.
+///
+/// A folder that cannot be listed is an error when a pattern can name something in it: the digest would leave a file out and nobody would know. What went
+/// away since its folder was listed is not there.
+fn files_below(root: &Path, patterns: &[String], tell: &mut dyn FnMut(Tell)) -> Result<Vec<String>, String> {
+    let is_gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let (mut out, mut seen) = (Vec::new(), 0);
     let mut stack = vec![PathBuf::new()];
     while let Some(folder) = stack.pop() {
-        let Ok(read) = fs::read_dir(root.join(&folder)) else { continue };
-        for entry in read.flatten() {
+        tell(Tell::Entry);
+        let at = root.join(&folder);
+        let failed = |e: std::io::Error| crate::fsio::io_error(&at, &e);
+        let read = match fs::read_dir(&at) {
+            Ok(read) => read,
+            Err(e) if is_gone(&e) && !folder.as_os_str().is_empty() => continue,
+            Err(e) => return Err(failed(e)),
+        };
+        for entry in read {
+            let entry = entry.map_err(failed)?;
             let name = entry.file_name();
             if SKIPPED_FOLDERS.iter().any(|s| name == **s) {
                 continue;
             }
-            if out.len() >= MOST_FILES {
-                out.sort();
-                return out;
+            seen += 1;
+            if seen > MOST_FILES {
+                return Err(format!("more than {MOST_FILES} files and folders below the checkout"));
             }
             let relative = folder.join(&name);
+            let shown = shown(&relative);
             match entry.file_type() {
-                Ok(t) if t.is_dir() => stack.push(relative),
-                Ok(t) if t.is_file() => out.push(relative.to_string_lossy().replace('\\', "/")),
-                _ => {}
+                Ok(kind) if kind.is_dir() => {
+                    if patterns.iter().any(|pattern| reaches(pattern, &shown)) {
+                        stack.push(relative);
+                    }
+                }
+                Ok(kind) if kind.is_file() && patterns.iter().any(|pattern| matches_pattern(pattern, &shown)) => {
+                    if relative.to_str().is_none() {
+                        return Err(format!("{shown}: the name has bytes outside UTF-8"));
+                    }
+                    // `a\b.lock` is one name here and two on Windows, so no digest of it is the same on both
+                    if shown.contains('\\') {
+                        return Err(format!("{shown}: the name has a backslash"));
+                    }
+                    out.push(shown);
+                }
+                Ok(_) => {}
+                Err(e) if is_gone(&e) => {}
+                Err(e) => return Err(failed(e)),
             }
         }
     }
     out.sort();
-    out
+    Ok(out)
 }
 
-/// The quoted words of `hashFiles('a', "b")`.
-fn quoted_words(text: &str) -> Vec<String> {
+/// The path as a pattern names it, with `/` between its parts.
+fn shown(relative: &Path) -> String {
+    let text = relative.to_string_lossy();
+    if cfg!(windows) { text.replace('\\', "/") } else { text.into_owned() }
+}
+
+/// Whether the pattern can name something in the folder. Example: `web/*.lock` names files in `web` and none in `data`, so `data` stays closed.
+fn reaches(pattern: &str, folder: &str) -> bool {
+    let fixed = &pattern[..pattern.find('*').unwrap_or(pattern.len())];
+    let folder = format!("{folder}/");
+    folder.starts_with(fixed) || fixed.starts_with(&folder)
+}
+
+/// The patterns of an expression that is one `hashFiles('a', "b")`, quoted words and nothing else. Of `hashFiles('a', vars.X)` a part is not known: the digest
+/// of the rest would be one key for all states of that file.
+fn patterns_of(expression: &str) -> Option<Vec<String>> {
+    let mut rest = expression.strip_prefix("hashFiles(")?.strip_suffix(')')?;
     let mut out = Vec::new();
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c == '\'' || c == '"' {
-            let word: String = chars.by_ref().take_while(|d| *d != c).collect();
-            out.push(word);
+    loop {
+        rest = rest.trim_start();
+        let quote = rest.chars().next().filter(|sign| matches!(sign, '\'' | '"'))?;
+        let (word, after) = rest[1..].split_once(quote)?;
+        out.push(word.to_string());
+        rest = after.trim();
+        if rest.is_empty() {
+            return Some(out);
         }
+        rest = rest.strip_prefix(',')?;
     }
-    out
 }
 
-/// The longest pattern of `hashFiles`: a longer one matches nothing.
-const LONGEST_PATTERN: usize = 512;
-
-/// A pattern matches a name as `*` does; a pattern that starts with `**/` matches the files of the top folder too.
+/// Whether a pattern of `hashFiles` matches a name. `*` is any text, a slash too. `**/` is any number of folders, also none: `a/**/b` matches `a/b`.
 fn matches_pattern(pattern: &str, name: &str) -> bool {
-    let mut rest = Some(pattern).filter(|pattern| pattern.len() <= LONGEST_PATTERN);
-    while let Some(pattern) = rest {
-        if glob_match(pattern, name) {
-            return true;
+    let (pattern, name) = (pattern.as_bytes(), name.as_bytes());
+    let (mut at, mut here) = (0, 0);
+    // the last wildcard, and where the name goes on behind what it stands for: only that one is tried again, so a pattern of many stars ends too
+    let mut last: Option<(Wild, usize, usize)> = None;
+    while here < name.len() {
+        let rest = pattern.get(at..).unwrap_or_default();
+        if rest.starts_with(b"**/") && (at == 0 || pattern[at - 1] == b'/') {
+            at += 3;
+            last = Some((Wild::Folders, at, here));
+        } else if rest.first() == Some(&b'*') {
+            at += 1;
+            last = Some((Wild::Text, at, here));
+        } else if rest.first() == Some(&name[here]) {
+            (at, here) = (at + 1, here + 1);
+        } else {
+            let Some((wild, behind, from)) = last else { return false };
+            let next = match wild {
+                Wild::Text => from + 1,
+                Wild::Folders => match name[from..].iter().position(|letter| *letter == b'/') {
+                    Some(slash) => from + slash + 1,
+                    // an earlier wildcard would only go on later in the name
+                    None => return false,
+                },
+            };
+            last = Some((wild, behind, next));
+            (at, here) = (behind, next);
         }
-        rest = pattern.strip_prefix("**/");
     }
-    false
+    pattern[at..].iter().all(|letter| *letter == b'*')
+}
+
+/// What stands for a part of a name in a pattern.
+#[derive(Clone, Copy)]
+enum Wild {
+    Text,
+    Folders,
 }
 
 /// The digest of a file, read in pieces: a file of any size goes through a small buffer.
@@ -112,12 +186,93 @@ fn hex_of_file(mut file: impl std::io::Read) -> std::io::Result<String> {
     }
 }
 
-/// The files of a checkout, listed once, and the digests of `hashFiles` worked out from them: the jobs of a run read the same
-/// files again and again.
+/// The digest of the files below `root` that match one of the patterns: the names and the contents, in the order of the names. It is empty when there is no
+/// such file, and one that cannot be read is an error. So are files of more than 16 GiB together. It runs in the process of [`crate::file_worker`].
+pub(crate) fn digest_below(root: &Path, patterns: &[String], tell: &mut dyn FnMut(Tell)) -> Result<String, String> {
+    let mut hasher = Hasher::new(HashAlg::Sha256);
+    let mut any = false;
+    let mut room = Room::of(cache_step::MOST_PLAIN_BYTES);
+    for name in files_below(root, patterns, tell)? {
+        tell(Tell::Entry);
+        let Some(open) = step_read::file_if_there(root, &name)? else { continue };
+        room.take(open.size).map_err(|why| format!("{name}: {why}"))?;
+        let digest = hex_of_file(open.bytes()).map_err(|e| format!("{name}: {e}"))?;
+        any = true;
+        hasher.update(name.as_bytes());
+        hasher.update(&[0]);
+        hasher.update(digest.as_bytes());
+    }
+    Ok(if any { azul_crypto::vectors::encode_hex(&hasher.finalize().bytes) } else { String::new() })
+}
+
+/// Says why a `hashFiles` has no answer, where no step fails of it.
+pub(crate) fn say_no_digest(what: &str, why: &str) {
+    eprintln!("AzCI: {}", crate::terminal::plain(&format!("{what}: {why}")));
+}
+
+/// Who reads the files for `hashFiles`.
+#[derive(Clone, Debug)]
+enum Reader {
+    /// The plan is only looked at, so its keys do not matter.
+    NotAsked,
+    /// There are no files.
+    NoFiles,
+    By(Worker),
+    /// The key of a cache is not known then, and why.
+    Nobody(String),
+}
+
+type Answers = BTreeMap<Vec<String>, Result<String, String>>;
+
+/// What `hashFiles` says of one folder. Each expression is worked out once, also when it has no answer, and a clone knows what this one knows: a cache step
+/// asks for its key four times, and a folder that cannot be read would cost the time of all four. The steps of a job change the files, so each gets a new one.
+#[derive(Clone, Debug)]
+pub struct Digests {
+    root: PathBuf,
+    reader: Reader,
+    answers: Arc<Mutex<Answers>>,
+}
+
+impl Digests {
+    fn with(root: &Path, reader: Reader) -> Digests {
+        Digests { root: root.to_path_buf(), reader, answers: Arc::default() }
+    }
+
+    /// The process of `worker` opens the files. Without one there is no answer, and the reason is that of `worker`.
+    pub fn of(root: &Path, worker: &Result<Worker, String>) -> Digests {
+        Digests::with(root, worker.as_ref().map_or_else(|why| Reader::Nobody(why.clone()), |worker| Reader::By(*worker)))
+    }
+
+    fn answers(&self) -> MutexGuard<'_, Answers> {
+        self.answers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The digest of the files that match the patterns ([`digest_below`]). It is empty when no file does. The error names the patterns and the reason.
+    pub fn hash(&self, patterns: &[String]) -> Result<String, String> {
+        if let Some(known) = self.known(patterns) {
+            return known;
+        }
+        let digest = match &self.reader {
+            Reader::NotAsked => return Err("this plan reads no files for hashFiles".to_string()),
+            Reader::NoFiles => Ok(String::new()),
+            Reader::By(worker) => worker.hash_files(&self.root, patterns),
+            Reader::Nobody(why) => Err(why.clone()),
+        }
+        .map_err(|why| format!("hashFiles({}) has no answer: {why}", patterns.join(", ")));
+        self.answers().insert(patterns.to_vec(), digest.clone());
+        digest
+    }
+
+    /// The answer that was worked out before. No file is read.
+    pub fn known(&self, patterns: &[String]) -> Option<Result<String, String>> {
+        self.answers().get(patterns).cloned()
+    }
+}
+
+/// The checkout of a run. The digests of `hashFiles` are worked out once: the jobs of a run read the same files again and again.
 pub struct Listing {
     root: PathBuf,
-    files: OnceCell<Vec<String>>,
-    digests: RefCell<BTreeMap<Vec<String>, String>>,
+    digests: Digests,
     scripts: Scripts,
     answers: bool,
     gh: bool,
@@ -125,15 +280,26 @@ pub struct Listing {
 }
 
 impl Listing {
+    /// Without [`Listing::read_by`] it opens no file for `hashFiles`. That is enough for a look at what the steps are, which does not need the key of a cache.
     pub fn new(root: &Path) -> Listing {
-        Listing { root: root.to_path_buf(), files: OnceCell::new(), digests: RefCell::new(BTreeMap::new()), scripts: Scripts::of(root), answers: false, gh: false, pages: false }
+        Listing { root: root.to_path_buf(), digests: Digests::with(root, Reader::NotAsked), scripts: Scripts::of(root), answers: false, gh: false, pages: false }
     }
 
     /// The files of a workflow that is in no repository: there are none.
     pub fn none() -> Listing {
-        let listing = Listing::new(Path::new(""));
-        let _first = listing.files.set(Vec::new());
-        listing
+        Listing { digests: Digests::with(Path::new(""), Reader::NoFiles), ..Listing::new(Path::new("")) }
+    }
+
+    /// For a run, which needs the keys of its caches. The process of `worker` opens the files.
+    pub fn read_by(self, worker: &Result<Worker, String>) -> Listing {
+        let digests = Digests::of(&self.root, worker);
+        self.knowing(digests)
+    }
+
+    /// For a step whose parts were worked out before: what they asked for is not worked out again.
+    pub fn knowing(mut self, digests: Digests) -> Listing {
+        self.digests = digests;
+        self
     }
 
     /// For the jobs of a machine where azci answers for GitHub (`door.rs`): a step that writes there is one that runs.
@@ -167,27 +333,18 @@ impl Listing {
         &self.scripts
     }
 
-    /// A digest of the files that match the patterns: the names and the contents, in the order of the names. No file, no digest.
-    pub fn hash_files(&self, patterns: &[String]) -> String {
-        if let Some(known) = self.digests.borrow().get(patterns) {
-            return known.clone();
-        }
-        let all = self.files.get_or_init(|| files_below(&self.root));
-        let mut hasher = Hasher::new(HashAlg::Sha256);
-        let mut any = false;
-        for name in all.iter().filter(|name| patterns.iter().any(|p| matches_pattern(p, name))) {
-            let Some(digest) = step_read::file_inside(&self.root, name).and_then(|open| hex_of_file(open.bytes()).ok()) else { continue };
-            any = true;
-            hasher.update(name.as_bytes());
-            hasher.update(&[0]);
-            hasher.update(digest.as_bytes());
-        }
-        let digest = if any { azul_crypto::vectors::encode_hex(&hasher.finalize().bytes) } else { String::new() };
-        self.digests.borrow_mut().insert(patterns.to_vec(), digest.clone());
-        digest
+    /// The digest of the files that match the patterns ([`Digests::hash`]).
+    pub fn hash_files(&self, patterns: &[String]) -> Result<String, String> {
+        self.digests.hash(patterns)
     }
 
-    /// The text with each `${{ hashFiles('x') }}` put in as the digest of the files. What else is in `${{ }}` stays as it is.
+    /// Why a `${{ hashFiles('x') }}` that [`Listing::expand`] left in a text has no answer.
+    pub fn no_digest_in(&self, text: &str) -> Option<String> {
+        expr::parts(text).iter().find_map(|part| self.digests.known(&patterns_of(part.trim())?)?.err())
+    }
+
+    /// The text with each `${{ hashFiles('x') }}` put in as the digest of the files. What else is in `${{ }}` stays as it is, and so does a digest that
+    /// nobody could work out: the key of the cache is not known then.
     pub fn expand(&self, text: &str) -> String {
         let mut out = String::new();
         let mut rest = text;
@@ -199,8 +356,12 @@ impl Listing {
                 return out;
             };
             let inner = after[..end].trim();
-            match inner.strip_prefix("hashFiles(").and_then(|r| r.strip_suffix(')')) {
-                Some(args) => out.push_str(&self.hash_files(&quoted_words(args))),
+            match patterns_of(inner) {
+                Some(patterns) => match self.hash_files(&patterns) {
+                    Ok(digest) => out.push_str(&digest),
+                    // `no_digest_in` says why
+                    Err(_) => out.push_str(&rest[start..start + 3 + end + 2]),
+                },
                 None => out.push_str(&rest[start..start + 3 + end + 2]),
             }
             rest = &after[end + 2..];
@@ -261,7 +422,8 @@ fn size_of(path: &Path) -> u64 {
 /// Copies what stands in the folder of a job to a place of azci's own that is not there yet, a folder with everything in it, links as links. An
 /// error when it is more than `room`. `deep`: how many folders are above it. The disk of the cache can take two names of the job for one: the second one would
 /// go through a link that the first one is, so it ends the copy.
-fn copy_into(from: Stands, to: &Path, room: &mut u64, deep: usize) -> Result<(), String> {
+fn copy_into(from: Stands, to: &Path, room: &mut u64, deep: usize, tell: &mut dyn FnMut(Tell)) -> Result<(), String> {
+    tell(Tell::Entry);
     let failed = |e: std::io::Error| crate::fsio::io_error(to, &e);
     crate::disk_names::check_beside(to)?;
     match from {
@@ -274,7 +436,7 @@ fn copy_into(from: Stands, to: &Path, room: &mut u64, deep: usize) -> Result<(),
             fs::create_dir(to).map_err(failed)?;
             for name in folder.names()? {
                 if !crate::step_place::is_ours(&name.to_string_lossy()) {
-                    copy_into(folder.at(&name)?, &to.join(&name), room, deep + 1)?;
+                    copy_into(folder.at(&name)?, &to.join(&name), room, deep + 1, tell)?;
                 }
             }
             Ok(())
@@ -329,8 +491,8 @@ impl Shelf {
     }
 
     /// Keeps the paths under `key` in the own cache ([`DirCache::save`]), and makes room for them.
-    pub fn save(&self, key: &str, paths: &[String], work: &Path, most: u64) -> Result<Saved, String> {
-        let saved = (DirCache { root: self.own.clone() }).save(key, paths, work, most);
+    pub fn save(&self, worker: &Result<Worker, String>, key: &str, paths: &[String], work: &Path, most: u64) -> Result<Saved, String> {
+        let saved = (DirCache { root: self.own.clone() }).save(worker, key, paths, work, most);
         if matches!(saved, Ok(Saved::Stored(_))) {
             self.trim(self.most);
         }
@@ -343,6 +505,11 @@ impl Shelf {
         let folders = |of: &Path| fs::read_dir(of).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|kind| kind.is_dir())).map(|e| e.path()).collect::<Vec<_>>();
         let mut entries: Vec<(bool, SystemTime, u64, PathBuf)> = Vec::new();
         for cache in folders(&self.all).iter().flat_map(|repository| folders(repository)) {
+            // an azci that was ended while it removed them left these
+            for rest in folders(&cache).iter().filter(|entry| entry.file_name().is_some_and(|name| name.to_string_lossy().starts_with(GONE))) {
+                // drop: the next save tries again
+                let _ = fs::remove_dir_all(rest);
+            }
             let is_main = cache.ends_with(KeptFor::Main.folder());
             let kept = folders(&cache).into_iter().filter(|entry| !entry.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')));
             entries.extend(kept.map(|entry| (is_main, mtime(&DirCache::key_file(&entry)), size_of(&entry), entry)));
@@ -354,7 +521,11 @@ impl Shelf {
             if total <= most {
                 break;
             }
-            if fs::remove_dir_all(&path).is_ok() {
+            // under its own name a half removed entry would still be found, for example without its files
+            let (Some(cache), Some(name)) = (path.parent(), path.file_name()) else { continue };
+            let gone_to = format!("{GONE}{}", name.to_string_lossy());
+            let moved = crate::step_place::place_below(cache, &gone_to, &path, crate::step_place::Whose::Azci);
+            if moved.is_ok() && fs::remove_dir_all(cache.join(&gone_to)).is_ok() {
                 total = total.saturating_sub(size);
                 gone += 1;
             }
@@ -363,9 +534,41 @@ impl Shelf {
     }
 }
 
+/// The paths of an entry with their numbers, as the process that copies them reads them: `0/node_modules`.
+pub(crate) fn numbered(paths: &[(usize, String)]) -> Vec<String> {
+    paths.iter().map(|(number, path)| format!("{number}/{path}")).collect()
+}
+
+/// One of them again: the folder of azci's own that is named by the number, and the path.
+fn place_of(numbered: &str) -> Result<(usize, &str), String> {
+    let place = numbered.split_once('/').and_then(|(number, path)| Some((number.parse().ok()?, path)));
+    place.ok_or_else(|| format!("{numbered:?} is no path of an entry"))
+}
+
+/// Copies paths of the work folder into the new folder `data`. This and [`bring`] run in the process of [`crate::file_worker`].
+pub(crate) fn keep(work: &Path, data: &Path, paths: &[String], most: u64, tell: &mut dyn FnMut(Tell)) -> Result<u64, String> {
+    let mut room = most;
+    for path in paths {
+        let (number, path) = place_of(path)?;
+        copy_into(step_read::below(work, path)?, &data.join(number.to_string()), &mut room, 0, tell)?;
+    }
+    Ok(most - room)
+}
+
+/// Copies them back.
+pub(crate) fn bring(data: &Path, work: &Path, paths: &[String], most: u64, tell: &mut dyn FnMut(Tell)) -> Result<u64, String> {
+    let mut room = most;
+    for path in paths {
+        let (number, path) = place_of(path)?;
+        copy_back(&data.join(number.to_string()), work, path, &mut room, tell)?;
+    }
+    Ok(most - room)
+}
+
 /// Copies an entry of the cache to `rel` below the work folder through open folders: a step can have left a link there that names any
 /// place of this machine.
-fn copy_back(from: &Path, work: &Path, rel: &str, room: &mut u64) -> Result<(), String> {
+fn copy_back(from: &Path, work: &Path, rel: &str, room: &mut u64, tell: &mut dyn FnMut(Tell)) -> Result<(), String> {
+    tell(Tell::Entry);
     let meta = fs::symlink_metadata(from).map_err(|e| format!("{}: {e}", from.display()))?;
     if meta.is_file() {
         *room = room.checked_sub(meta.len()).ok_or_else(|| format!("{}: {} bytes are too big for the {room} bytes of room that are left", from.display(), meta.len()))?;
@@ -376,7 +579,7 @@ fn copy_back(from: &Path, work: &Path, rel: &str, room: &mut u64) -> Result<(), 
     if meta.is_dir() {
         for entry in fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {
             let entry = entry.map_err(|e| format!("{}: {e}", from.display()))?;
-            copy_back(&entry.path(), work, &crate::step_place::joined(rel, &entry.file_name().to_string_lossy()), room)?;
+            copy_back(&entry.path(), work, &crate::step_place::joined(rel, &entry.file_name().to_string_lossy()), room, tell)?;
         }
     }
     Ok(())
@@ -405,7 +608,7 @@ impl DirCache {
             .into_iter()
             .flatten()
             .flatten()
-            .filter(|e| e.path().is_dir() && Self::same_paths(&e.path(), paths))
+            .filter(|e| !e.file_name().to_string_lossy().starts_with('.') && e.path().is_dir() && Self::same_paths(&e.path(), paths))
             .filter_map(|e| Some((e.path(), fs::read_to_string(Self::key_file(&e.path())).ok()?)))
             .collect();
         for restore in restore_keys.iter().filter(|r| !r.is_empty()) {
@@ -418,14 +621,37 @@ impl DirCache {
     }
 
     /// Puts the paths of the entry with this key into the folder `work`. The bytes put back.
-    pub fn restore(&self, key: &str, paths: &[String], work: &Path) -> Result<u64, String> {
+    pub fn restore(&self, worker: &Result<Worker, String>, key: &str, paths: &[String], work: &Path) -> Result<u64, String> {
         let entry = self.entry(key);
-        let mut room = MOST_ENTRY_BYTES;
-        for (i, path) in paths.iter().enumerate() {
-            let from = entry.join("data").join(i.to_string());
-            if fs::symlink_metadata(&from).is_ok() {
-                copy_back(&from, work, &crate::step_place::joined("", path), &mut room).map_err(|e| format!("cache: {e}"))?;
+        let failed = |why: String| format!("cache: {why}");
+        let data = entry.join("data");
+        // all of them are looked at before the first one is put back: a job whose cache is a miss should not find a part of it
+        let (mut folders, mut single) = (Vec::new(), Vec::new());
+        for (i, path) in paths.iter().map(|path| crate::step_place::joined("", path)).enumerate() {
+            let from = data.join(i.to_string());
+            match fs::symlink_metadata(&from) {
+                Ok(kept) if kept.is_dir() => folders.push((i, path)),
+                Ok(_) => single.push((from, path)),
+                // the job that saved the entry did not have this path
+                Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
+                Err(why) => return Err(failed(crate::fsio::io_error(&from, &why))),
             }
+        }
+        // no entry is saved without a path, so somebody has removed them since
+        if folders.is_empty() && single.is_empty() {
+            return Err(failed("the entry has none of its paths any more".to_string()));
+        }
+        let worker = if folders.is_empty() { None } else { Some(worker.clone().map_err(failed)?) };
+        let mut room = MOST_ENTRY_BYTES;
+        for (from, path) in single {
+            // one file or one link: the lock would need the whole folder that it goes to
+            copy_back(&from, work, &path, &mut room, &mut crate::file_worker::aloud).map_err(failed)?;
+        }
+        for (_, path) in folders.iter().filter(|(_, path)| !path.is_empty()) {
+            crate::step_place::make_below(work, path, crate::step_place::Whose::Azci).map_err(failed)?;
+        }
+        if let Some(worker) = worker {
+            room -= worker.bring(&data, work, &folders, room).map_err(failed)?;
         }
         // the entry was used: the oldest go first
         if let Ok(file) = fs::OpenOptions::new().write(true).open(Self::key_file(&entry)) {
@@ -435,7 +661,7 @@ impl DirCache {
     }
 
     /// Keeps the paths of the folder `work` under `key`, when no entry has the key yet and the paths are not larger than `most`.
-    pub fn save(&self, key: &str, paths: &[String], work: &Path, most: u64) -> Result<Saved, String> {
+    pub fn save(&self, worker: &Result<Worker, String>, key: &str, paths: &[String], work: &Path, most: u64) -> Result<Saved, String> {
         let entry = self.entry(key);
         if entry.exists() {
             return Ok(Saved::Exists);
@@ -460,12 +686,9 @@ impl DirCache {
         let tmp = self.root.join(format!(".tmp-{}-{}", std::process::id(), &hex_of(key.as_bytes())[..12]));
         let _ = fs::remove_dir_all(&tmp);
         let made = (|| -> Result<(), String> {
-            let mut room = most;
             let data = tmp.join("data");
             fs::create_dir_all(&data).map_err(|e| crate::fsio::io_error(&data, &e))?;
-            for (i, path) in &present {
-                copy_into(step_read::below(work, path)?, &data.join(i.to_string()), &mut room, 0)?;
-            }
+            worker.clone()?.keep(work, &data, &present, most)?;
             fs::write(tmp.join("paths"), paths.join("\n")).map_err(|e| crate::fsio::io_error(&tmp.join("paths"), &e))?;
             fs::write(Self::key_file(&tmp), key).map_err(|e| crate::fsio::io_error(&Self::key_file(&tmp), &e))
         })();

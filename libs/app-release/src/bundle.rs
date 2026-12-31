@@ -75,6 +75,8 @@ impl Opened {
             root: Some(self.root.clone()),
             key: self.key_number,
             issued: self.list.issued,
+            // (Every app knows the level 1: no list has a line for it, and the marks hold none.)
+            document_level: if self.list.document_level > 1 { self.list.document_level } else { 0 },
             ..Marks::default()
         }
     }

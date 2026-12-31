@@ -1,0 +1,19 @@
+# The iPhone builds that scripts/ios/sideload.sh may fetch: `RELEASE APP SHA-256`, read from the release on 30 December 2026. Such a build has no
+# signature of ours, and sideload.sh signs it with the certificate of the person, so a file that somebody changed at GitHub since then is refused.
+# A new release gets its rows from the machine that built the files, not from the page that offers them.
+0.2.0 AzCalculator 8b03be94dece499d83227f1d8b60e61e3f35afde333759ebe3483c30019d2d2e
+0.2.0 AzCalendar 284c9ea2be11bbcf0d79f3d547a9071e460994ebb4fa78963061807981923c10
+0.2.0 AzClock 6bfd0d70f8d6ba0ae232c0b458d44e8041641df0040565cf10ac8c3c5a690263
+0.2.0 AzCompanion 6ed97f28ef8758e6d2d0f485eea53f591596c02a6ce2d8c9a08f55516b409216
+0.2.0 AzContacts 85c95958ceee52ed7777811308ea9cbf40936776a639adaf7ff777981dbb5233
+0.2.0 AzMail e5ec242cd41b9a27ac14af67a3fdc44b9dc7c02452febc454182da4bc03da2ca
+0.2.0 AzMaps 903f54d6416b794bf8d9766d28d517d2d2443f6322f82dac33510210513e9432
+0.2.0 AzMeet 2feae9cf28046b70123076122e725dbff7f449ef9c976fb88c0264c61584cef7
+0.2.0 AzNotes 6a750875c6eddfe3a758d823be7b214c739ea751544e56f3dd412aa62cb7056a
+0.2.0 AzPaint e8f46cc02d781532fbeb50f529906366c212bca6bcc6f966826d3b8bb1df30a4
+0.2.0 AzReader 7fff4c2ff2322c896a42018ab14ecab9978dd57d5beff87702bd9f936b250604
+0.2.0 AzSheets 7a4855f52a39b25f9c873c13941e6b7774ad9ed3a6ef87d6a06f68c23e589a3b
+0.2.0 AzShow 8711e535755f0cddbe201e01c2bee593cdc595e51cf999f71e5674c634604744
+0.2.0 AzTasks 5ef477c3f995e829811f1958c220674afe5a4250a7ddbdcefd9eb4d6c85e0e66
+0.2.0 AzWidgets 12cc602780c3f33541f6ab7e524897f25122decf7bdde9dc4c99aaae0aa7a884
+0.2.0 AzWriter 55921b2e446a76147759c792db58a13d092673327cceff23eb5bf1cbd4efdbaa

@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use azlin_keys::{SystemClockSeam, UnixTime};
+use azlin_creds::{AssertionClaims, GrantClaims, Holder as PaperFor, LogRef, Scope, Scopes};
+use azlin_keys::{ChainSeq, SystemClockSeam, UnixTime};
 use azlin_proto::keys::{strong_public_of, Seed};
 use azlin_proto::placement::fixture::{dc, first, map_key, root, server, vouched};
 use azlin_proto::placement::map::{GroupKey, Rule};
@@ -13,19 +14,24 @@ use azlin_proto::placement::names::BoxId;
 use azlin_proto::placement::sign::PublicKeys;
 use azlin_proto::placement::{ClusterMap, Server, ServerId};
 use azlin_regbase::{
-    AnchorSet, AnchorsFrom, KeyEpoch, KeyWindow, LeaderTime, LogIndex, MetaGroupId, SignerPublic,
+    AccountId, AccountRole, AnchorSet, AnchorsFrom, CredentialNonce, DeviceId, KeyEpoch, KeyWindow,
+    LeaderTime, LogIndex, MemberId, MetaGroupId, Place, PolicyEpoch, SignerId, SignerPublic,
     VoterId,
 };
 use azlin_registry::keys::{apply_key, KeyCmd, KeyOutcome, KeyRows};
 use azlin_registry::rows::{KeyEpochRow, KeyKind, VoterSet};
 use azlin_registry::testkit::end_group_key;
 use azlin_registry::{ApplyCtx, Change, RegistryRead, RegistryStore, Sure};
+use azlin_seams::{Hash48, RestoreEpoch};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
+use super::apart::Apart;
 use super::ask::Voters;
 use super::clock::OwnClock;
-use super::{Before, Keys, NoStep, Pins, Step};
+use super::keeper::Keeper;
+use super::pins::Remembers;
+use super::{Before, Keys, NoStep, Pins, Step, Way};
 use crate::s3d::map::MapState;
 use crate::s3d::meta::registry::{SqlRegistry, SCHEMA};
 use crate::s3d::meta::StateMachine;
@@ -38,6 +44,45 @@ pub const DAY: u64 = 24 * 60 * 60;
 
 pub fn at(seconds: u64) -> LeaderTime {
     LeaderTime::from_secs(T0.unsigned_abs() + seconds)
+}
+
+/// The facts of a credential for somebody who opened a link of the account.
+pub fn facts(account: u8, now: LeaderTime) -> GrantClaims {
+    let log = LogRef::from_bytes([3; 16]);
+    GrantClaims {
+        account: AccountId::from_bytes([account; 16]),
+        member: MemberId::from_bytes([2; 16]),
+        device: None,
+        policy_epoch: PolicyEpoch::ZERO,
+        scopes: Some(Scopes::new(vec![Scope::LogAppend { log }]).unwrap()),
+        issued_at: now,
+        expires_at: LeaderTime::from_secs(now.as_secs() + 60),
+        nonce: CredentialNonce::from_bytes([4; 16]),
+        sso: None,
+        holder: PaperFor::WhoeverHasIt,
+        hardware: None,
+        place: Place {
+            seq: ChainSeq::MIN,
+            hash: Hash48::from_bytes([5; 48]),
+            restores: RestoreEpoch::ZERO,
+        },
+    }
+}
+
+/// The same person in a paper for another service.
+pub fn assertion(now: LeaderTime) -> AssertionClaims {
+    let of = facts(1, now);
+    AssertionClaims {
+        account: of.account,
+        member: of.member,
+        device: DeviceId::from_bytes([6; 16]),
+        role: AccountRole::Member,
+        groups: Vec::new(),
+        issued: now,
+        expires: of.expires_at,
+        holder: SignerId::from_bytes([7; 48]),
+        place: of.place,
+    }
 }
 
 /// What each other server says when it is asked for its box key. One that is not in the list is away.
@@ -83,6 +128,8 @@ pub struct Bed {
     pub maps: Arc<MapState>,
     pub map: ClusterMap,
     pub pins: Arc<Pins>,
+    /// Who remembers the numbers of the keys before an entry counts: [`Bed::pins`], or the program of [`Bed::part`].
+    pub remembers: Arc<dyn Remembers>,
     pub keys: Keys,
     /// What the clock of the server shows.
     pub time: Arc<AtomicU64>,
@@ -117,6 +164,7 @@ impl Bed {
             db,
             maps,
             map,
+            remembers: pins.clone(),
             pins,
             keys,
             time,
@@ -175,7 +223,7 @@ impl Bed {
         let applied = apply_key(&registry, &ctx, cmd).unwrap();
         registry.commit(&applied.changes).unwrap();
         let rows = KeyRows::read(&registry, GROUP).unwrap();
-        self.pins.looked_at(&rows).unwrap();
+        self.remembers.remember(&rows).unwrap();
         self.db.execute_batch("commit").unwrap();
         applied.reply
     }
@@ -191,9 +239,8 @@ impl Bed {
         let applied = end_group_key(&registry, &ctx, key).unwrap();
         assert!(!applied.changes.is_empty(), "{:?}", applied.reply);
         registry.commit(&applied.changes).unwrap();
-        self.pins
-            .looked_at(&KeyRows::read(&registry, GROUP).unwrap())
-            .unwrap();
+        let rows = KeyRows::read(&registry, GROUP).unwrap();
+        self.remembers.remember(&rows).unwrap();
     }
 
     /// The leader does what the plan says until no step goes on. Gives the reasons of the steps that did not go in the last round. From now
@@ -267,9 +314,33 @@ impl Bed {
         let sm = StateMachine::open(&db, &self.dir.path().join("snaps")).unwrap();
         let folders = [self.dir.path().to_path_buf()];
         self.pins = Arc::new(Pins::open(&folders, self.seed.clone(), ME, Before::Known));
+        self.remembers = self.pins.clone();
         let (pins, maps) = (self.pins.clone(), self.maps.clone());
         let clock = clock_of(&self.time);
         self.keys = Keys::with_clock(&self.seed, ME, self.dir.path(), pins, maps, sm, clock);
+    }
+
+    /// The program with the keys of this server, on what its own folder has.
+    pub fn program(&self) -> Keeper {
+        let home = self.dir.path().join("keys");
+        std::fs::create_dir_all(&home).unwrap();
+        let release = BuildKind::Release;
+        let maps = MapState::load("eu1", Some(root().id()), release, Some(home.clone()));
+        let (seed, clock) = (self.seed.clone(), clock_of(&self.time));
+        Keeper::new(seed, ME, &home, vec![home.clone()], Arc::new(maps), clock)
+    }
+
+    /// From now on the keys lie with a program of their own, which has taken no part in the cluster yet.
+    pub fn part(&mut self) -> Apart {
+        let program = Apart::default();
+        program.starts(self.program());
+        let way = Way::there(program.clone(), self.maps.clone()).unwrap();
+        way.begin(Before::New).unwrap();
+        let db = self.dir.path().join("meta.db");
+        let sm = StateMachine::open(&db, &self.dir.path().join("snaps")).unwrap();
+        self.keys = Keys::new(way.clone(), ME, self.maps.clone(), sm);
+        self.remembers = Arc::new(way);
+        program
     }
 
     pub fn key_rows(&self) -> Vec<KeyEpochRow> {

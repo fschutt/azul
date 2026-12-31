@@ -107,7 +107,7 @@ mod wire;
 pub use comments::{Note, On, Thread};
 pub use edit::{Edit, Refused};
 pub use formula::column_name;
-pub use gate::{Entry, Rights, Stop};
+pub use gate::{Entry, Rights, Stop, HISTORY};
 pub use id::{Actor, Id, Person};
 pub use model::{Block, Grid, Item, Node, Piece, CELLS, NAME, SHEETS, SHEET_COLS, SHEET_ROWS};
 pub use op::{Attrs, Change, Kind, Line, Name, Op, Owner, Part, Place, Side, Value, What, LEVEL, LINE_MAX, VALUE_MAX};

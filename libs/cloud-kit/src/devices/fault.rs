@@ -2,16 +2,17 @@
 
 use std::fmt;
 
+use azlin_chain::RestoreRefusal;
 use azlin_client::{
     enroll::{
-        BadNote, InvitationStands, NoAnswer, NoEntry, NoInvitation, NoKeys, NoLock, NoPersonKey,
-        NotComing, NotLetIn, NotWelcome, NotWithdrawn, PersonStands,
+        BadNote, InvitationStands, NoAnswer, NoEntry, NoInvitation, NoKeys, NoLock, NoPasskey,
+        NoPersonKey, NotComing, NotLetIn, NotWelcome, NotWithdrawn, PersonStands,
     },
     new_keys::{NoNewKey, NotKept},
     signed_in::{BadList, List, NoSpace, NotRead},
     NoTime, NotDone,
 };
-use azlin_seams::Stamp;
+use azlin_seams::{AccountKind, Stamp};
 use azlin_session::{Ended, NotTaken, Refused, Said};
 use azul_storage::{keyring::KeyringError, DriveError};
 
@@ -49,6 +50,19 @@ pub enum Fault {
     NoPersonKey(NoPersonKey),
     /// The first entry of the new account could not be made.
     NotOpened(NoEntry),
+    /// The storage opens this account only as one of the kind `wants`. Its rules are softer than those that the person has chosen, so she
+    /// decides. When she takes it, [`SignUp::begin`](super::SignUp::begin) with this kind goes on with the same account and the same paper.
+    ///
+    /// Example: she wants an account for her company, in which two administrators sign what is important. The storage says that hers is one of a
+    /// family.
+    OtherKind {
+        chosen: AccountKind,
+        wants: AccountKind,
+    },
+    /// The storage says that it was set back to a copy, and the operator has not signed that.
+    NoRestore(RestoreRefusal),
+    /// The list of the passkeys of this person stays as it is.
+    Passkey(NoPasskey),
     /// The new computer was not let in.
     NotLetIn(NotLetIn),
     /// The computers were not taken out.
@@ -96,6 +110,9 @@ pub enum NotByPaper {
     TooNew { until: Stamp },
     /// While this computer waited, somebody who may do so has said that it is not the person's.
     SaidNo,
+    /// Somebody who stands above the person has stopped what this paper or these cards had begun. They bring nobody in before this time. She gets a new
+    /// paper together with the one who has stopped it ([`azlin_client::enroll::NewSet`]).
+    Barred { until: Stamp },
 }
 
 impl fmt::Display for NotByPaper {
@@ -106,6 +123,9 @@ impl fmt::Display for NotByPaper {
             }
             NotByPaper::TooNew { .. } => "the paper or the cards do not count yet",
             NotByPaper::SaidNo => "somebody in the account has said no to this computer",
+            NotByPaper::Barred { .. } => {
+                "somebody in the account has stopped this paper or these cards; they bring nobody in for thirty days"
+            }
         })
     }
 }
@@ -127,6 +147,9 @@ pub enum NotByInvitation {
     Another,
     /// Somebody has changed the account since the text was made that lets her in. For the same answer she gets a new text.
     TooOld,
+    /// The storage was set back to a copy since the text was made. The entry that has invited her can be lost with that, so she needs a new
+    /// invitation.
+    BeforeTheRestore,
     /// The servers know this computer, and the signed log does not have this person in it as she is here.
     NotIn(PersonStands),
 }
@@ -145,6 +168,7 @@ impl NotByInvitation {
             | NotByInvitation::NotComing(NotComing::OtherPerson | NotComing::Entry(_))
             | NotByInvitation::Another
             | NotByInvitation::TooOld
+            | NotByInvitation::BeforeTheRestore
             | NotByInvitation::NotIn(
                 PersonStands::In { .. } | PersonStands::NotThere | PersonStands::Out,
             ) => false,
@@ -167,6 +191,9 @@ impl fmt::Display for NotByInvitation {
             NotByInvitation::TooOld => f.write_str(
                 "somebody has changed the account since this text was made; send your answer once more and ask for a new text, the six words stay the \
                  same",
+            ),
+            NotByInvitation::BeforeTheRestore => f.write_str(
+                "the storage was set back to an older copy since this text was made; please ask whoever has invited you for a new invitation",
             ),
             NotByInvitation::NotIn(PersonStands::OtherKeys) => {
                 f.write_str("somebody else has come into the account with this invitation; tell whoever has invited you")
@@ -202,6 +229,7 @@ impl Fault {
             Fault::Invitation(why) => why.is_alarm(),
             Fault::BadNote(_)
             | Fault::NotConfirmed
+            | Fault::NoRestore(_)
             | Fault::BadCredential(NotTaken::OtherHistory | NotTaken::ForSomebodyElse) => true,
             Fault::NoAccount
             | Fault::HalfOpened
@@ -222,6 +250,8 @@ impl Fault {
             | Fault::NoTime(_)
             | Fault::NoPersonKey(_)
             | Fault::NotOpened(_)
+            | Fault::OtherKind { .. }
+            | Fault::Passkey(_)
             | Fault::NotLetIn(_)
             | Fault::NotTakenOut(_)
             | Fault::NoSpace(_)
@@ -277,6 +307,17 @@ impl fmt::Display for Fault {
             } => write!(f, "the list of the members: {why}"),
             Fault::NoPersonKey(why) => why.fmt(f),
             Fault::NotOpened(why) => why.fmt(f),
+            Fault::OtherKind { chosen, wants } => write!(
+                f,
+                "the storage opens this account only as {}, and you have chosen {}; its rules are softer, so nothing was opened",
+                a_kind(*wants),
+                a_kind(*chosen)
+            ),
+            Fault::NoRestore(why) => write!(
+                f,
+                "the storage says that it was set back to an older copy, and its operator has not signed that: {why}"
+            ),
+            Fault::Passkey(why) => why.fmt(f),
             Fault::NotLetIn(why) => why.fmt(f),
             Fault::NotTakenOut(why) => why.fmt(f),
             Fault::NoSpace(why) => why.fmt(f),
@@ -304,6 +345,16 @@ impl fmt::Display for Fault {
             Fault::Keychain(why) => why.fmt(f),
             Fault::Computer(why) => f.write_str(why),
         }
+    }
+}
+
+/// The kind of an account in a sentence.
+const fn a_kind(kind: AccountKind) -> &'static str {
+    match kind {
+        AccountKind::Personal => "one of a single person",
+        AccountKind::Family => "one of a family",
+        AccountKind::Team => "one of a team",
+        AccountKind::Business => "one of a company",
     }
 }
 
@@ -360,6 +411,18 @@ impl From<NoKeys> for Fault {
 impl From<NoEntry> for Fault {
     fn from(why: NoEntry) -> Fault {
         Fault::NotOpened(why)
+    }
+}
+
+impl From<NoPasskey> for Fault {
+    fn from(why: NoPasskey) -> Fault {
+        match why {
+            NoPasskey::Entry(why) => why.into(),
+            why @ (NoPasskey::TooMany
+            | NoPasskey::AnotherWaits { .. }
+            | NoPasskey::NoChange
+            | NoPasskey::Unusable(_)) => Fault::Passkey(why),
+        }
     }
 }
 
@@ -442,6 +505,9 @@ impl From<Fault> for DriveError {
             | Fault::BadCredential(_)
             | Fault::NoPersonKey(_)
             | Fault::NotOpened(_)
+            | Fault::OtherKind { .. }
+            | Fault::NoRestore(_)
+            | Fault::Passkey(_)
             | Fault::NotLetIn(_)
             | Fault::NotTakenOut(_)
             | Fault::NoSpace(_)

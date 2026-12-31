@@ -33,6 +33,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -478,7 +479,9 @@ def gates(options):
 
     def one(name, command):
         began, said = time.monotonic(), []
-        code, _ = run(["bash", "-o", "pipefail", "-ec", command], 1200, show=said.append)
+        # Gates run side by side: two of them may load the same program, so each has a folder of its own, and it is gone when the gate has ended.
+        with tempfile.TemporaryDirectory(prefix="own-gate-", ignore_cleanup_errors=True) as own:
+            code, _ = run(["bash", "-o", "pipefail", "-ec", command], 1200, env={**os.environ, "RUNNER_TEMP": own}, show=said.append)
         spent = f"{time.monotonic() - began:.0f} s"
         with turn:
             print(f"\n== {name}: {command}\n{''.join(said)}", flush=True)

@@ -45,8 +45,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use azlin_proto::admin_doc::{
-    OffsiteStatus, RestoreProgress, RestoreReport, RestoreState, RestoredBucket, Shortfall,
-    ShortfallKind,
+    OffsiteStatus, RestoreReport, RestoreState, Shortfall, ShortfallKind,
 };
 use azlin_proto::events::EventKind;
 use azlin_proto::ingest::bucket_id;
@@ -57,6 +56,7 @@ use azlin_proto::raft::{
     MAX_PARTS,
 };
 use azlin_proto::units::{ByteSize, ChunkCount, Millis, Secs, UnixSecs};
+use azlin_registry::{RegistryRead, StoreError};
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -64,11 +64,16 @@ use serde_json::json;
 
 mod client;
 mod dav;
+mod files;
 pub mod journal;
 mod layout;
+mod newest;
 mod orders;
 pub mod program;
 mod way;
+
+use files::{Counts, Files, Lost};
+use newest::{DirNumber, NewestIndex};
 
 pub use client::DavClient;
 use dav::secs_text;
@@ -78,7 +83,9 @@ pub use dav::{shown_url, Capabilities, DavError};
 
 use super::map::MayDelete;
 use super::meta::db::{ChunkUse, PurgeRow, VersionCursor, VersionRow};
+use super::meta::registry::issue::Leads;
 use super::meta::sm::VerifiedSnapshot;
+use super::native::names::what_lies_at;
 use super::placed::BodyWritten;
 use super::placed::Trash;
 use super::raft::clock::TimeSays;
@@ -3239,7 +3246,7 @@ async fn live_buckets_of(path: std::path::PathBuf) -> Result<Vec<String>, String
 async fn reconcile_bucket(
     g: &RestoreGroup,
     bucket: &str,
-    index: Option<&NewestIndex>,
+    index: Option<(&NewestIndex, DirNumber)>,
     list: Vec<Shortfall>,
 ) -> Result<Vec<Shortfall>, String> {
     let (Some((_, path)), Some(check)) = (&g.snapshot, &g.check) else {
@@ -3260,9 +3267,8 @@ async fn reconcile_bucket(
             ))
         })
         .collect();
-    let newest = index.map(|i| i.db.clone());
+    let newest = index.map(|(index, dir)| (index.clone(), dir));
     tokio::task::spawn_blocking(move || -> Result<Vec<Shortfall>, String> {
-        use rusqlite::OptionalExtension;
         let db = super::meta::db::MetaDb::open_reader(&path).map_err(|e| e.to_string())?;
         let mut list = list;
         let mut after = String::new();
@@ -3277,18 +3283,8 @@ async fn reconcile_bucket(
             for (key, version) in &page {
                 let k = u64::from_str_radix(&key_hash(&bucket, key), 16)
                     .map_err(|e| e.to_string())?;
-                let have: Option<(i64, i64)> = match &newest {
-                    Some(conn) => {
-                        let conn = conn.lock().unwrap_or_else(|p| p.into_inner());
-                        conn.prepare_cached("select gen, version from newest where k = ?1")
-                            .and_then(|mut st| {
-                                st.query_row([i64::from_ne_bytes(k.to_ne_bytes())], |r| {
-                                    Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
-                                })
-                                .optional()
-                            })
-                            .map_err(|e| e.to_string())?
-                    }
+                let have = match &newest {
+                    Some((index, dir)) => index.version_of(*dir, k)?,
                     None => None,
                 };
                 let want = (
@@ -3427,142 +3423,6 @@ pub fn sidecar_name(name: &str) -> Option<(u64, u64)> {
 /// Keys a restore reads and writes per page of [`NewestIndex`].
 const RESTORE_PAGE: usize = 1000;
 
-/// Each key's newest version in one bucket directory over the copy's groups, picked from the
-/// sidecars' names alone and kept in a scratch SQLite file on this server's disk: what a restore
-/// holds no longer grows with the bucket (R44, CHAOSSTORE28: the bucket's sidecars held at once
-/// took 50 000 small objects' restore from 39 to 390 MiB). The newer generation wins, then the
-/// higher version within one ([`newest_live_across`]); a key is its hash, as the copy names it.
-struct NewestIndex {
-    db: Arc<Mutex<rusqlite::Connection>>,
-    path: std::path::PathBuf,
-}
-
-/// One key of a [`NewestIndex`] page: its hash, the group it is newest in (an index into the
-/// restore's groups) and the path of its sidecar there.
-type NewestKey = (i64, usize, String);
-
-impl NewestIndex {
-    fn create(path: std::path::PathBuf) -> Result<NewestIndex, String> {
-        let _ = std::fs::remove_file(&path);
-        let db =
-            rusqlite::Connection::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        db.execute_batch(
-            "pragma journal_mode = off; pragma synchronous = off; pragma cache_size = -8192;
-             create table newest (k integer primary key, gen integer not null,
-                                  version integer not null, grp integer not null,
-                                  path text not null);",
-        )
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(NewestIndex {
-            db: Arc::new(Mutex::new(db)),
-            path,
-        })
-    }
-
-    /// Offers `(key hash, generation, version, group, sidecar path)`: each key keeps the newest.
-    async fn offer(&self, rows: Vec<(u64, u64, u64, usize, String)>) -> Result<(), String> {
-        let db = self.db.clone();
-        tokio::task::spawn_blocking(move || -> Result<(), String> {
-            let mut db = db.lock().unwrap_or_else(|p| p.into_inner());
-            let tx = db.transaction().map_err(|e| e.to_string())?;
-            {
-                let mut st = tx
-                    .prepare_cached(
-                        "insert into newest (k, gen, version, grp, path) values (?1, ?2, ?3, ?4, ?5)
-                         on conflict (k) do update set gen = excluded.gen,
-                           version = excluded.version, grp = excluded.grp, path = excluded.path
-                         where (excluded.gen, excluded.version) > (newest.gen, newest.version)",
-                    )
-                    .map_err(|e| e.to_string())?;
-                for (k, generation, version, grp, path) in rows {
-                    let (k, generation, version) = (
-                        i64::from_ne_bytes(k.to_ne_bytes()),
-                        i64::try_from(generation).map_err(|e| e.to_string())?,
-                        i64::try_from(version).map_err(|e| e.to_string())?,
-                    );
-                    let grp = i64::try_from(grp).map_err(|e| e.to_string())?;
-                    st.execute(rusqlite::params![k, generation, version, grp, path])
-                        .map_err(|e| e.to_string())?;
-                }
-            }
-            tx.commit().map_err(|e| e.to_string())
-        })
-        .await
-        .map_err(|e| e.to_string())?
-    }
-
-    /// The next `n` keys after `after` (from the first when none), in hash order.
-    async fn page(&self, after: Option<i64>, n: usize) -> Result<Vec<NewestKey>, String> {
-        let db = self.db.clone();
-        tokio::task::spawn_blocking(move || -> Result<Vec<NewestKey>, String> {
-            let db = db.lock().unwrap_or_else(|p| p.into_inner());
-            let mut st = db
-                .prepare_cached(
-                    "select k, grp, path from newest where ?1 is null or k > ?1 order by k limit ?2",
-                )
-                .map_err(|e| e.to_string())?;
-            let n = i64::try_from(n).map_err(|e| e.to_string())?;
-            let rows = st
-                .query_map(rusqlite::params![after, n], |r| {
-                    Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))
-                })
-                .map_err(|e| e.to_string())?;
-            let mut out = Vec::new();
-            for row in rows {
-                let (k, grp, path) = row.map_err(|e| e.to_string())?;
-                out.push((k, usize::try_from(grp).map_err(|e| e.to_string())?, path));
-            }
-            Ok(out)
-        })
-        .await
-        .map_err(|e| e.to_string())?
-    }
-}
-
-impl Drop for NewestIndex {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
-
-/// Fills a [`NewestIndex`] for the bucket directory `b` from the names in each group's copy, one
-/// listing of a version range at a time. A name that is no sidecar of the copy costs what it
-/// stood for, as `path: why` in `failed`.
-async fn index_bucket(
-    gs: &[RestoreGroup],
-    b: &str,
-    index: &NewestIndex,
-    failed: &mut Vec<String>,
-) -> Result<(), String> {
-    for (gi, g) in gs.iter().enumerate() {
-        for sub in g
-            .dav
-            .list(&format!("objects/{b}/"))
-            .await
-            .map_err(dav_err)?
-        {
-            let dir = format!("objects/{b}/{sub}/");
-            if !layout::is_dir(&dir) {
-                log::warn!(target: "azlin::offsite", "the restore passes over {dir}: the copier makes no such directory");
-                continue;
-            }
-            let mut rows = Vec::new();
-            for name in g.dav.list(&dir).await.map_err(dav_err)? {
-                if !name.ends_with(".json") {
-                    continue;
-                }
-                let path = format!("{dir}{name}");
-                match sidecar_name(&name).filter(|_| layout::file(&path).is_some()) {
-                    Some((version, k)) => rows.push((k, g.generation, version, gi, path)),
-                    None => failed.push(format!("{path}: not a sidecar name of the copy")),
-                }
-            }
-            index.offer(rows).await?;
-        }
-    }
-    Ok(())
-}
-
 /// Objects a restore writes at once (R44): the round trips to the provider and the writes here
 /// overlap, a small server is not flooded.
 const RESTORE_PARALLEL: usize = 8;
@@ -3571,10 +3431,23 @@ const RESTORE_PARALLEL: usize = 8;
 /// server after the old one was lost): each key's newest version over the copy's groups (the
 /// newer generation first, then the version within it; [`newest_live_across`]), tombstones taken
 /// from each group's newest snapshot that checks. `[offsite] restore_from` starts it at a named
-/// group. It goes one bucket directory at a time, holding only that bucket's sidecars, and writes
-/// [`RESTORE_PARALLEL`] objects at once (R44). Progress goes into `/admin/offsite` (writing at the
-/// start of each bucket directory and every 100 objects); returns the totals.
+/// group. The parts of the repositories come first and the contents after them ([`files`]), one
+/// bucket directory at a time, [`RESTORE_PARALLEL`] objects at once (R44). A deleted file of a space
+/// comes back deleted. Progress goes into `/admin/offsite` (writing at the start of each bucket
+/// directory and every 100 objects); returns the totals.
+///
+/// Only the leader of the metadata group does it: the word that a write belongs to a restore
+/// counts from nobody else ([`super::seal_entry`]).
 pub async fn restore(node: Arc<Node>) -> Result<RestoreReport, String> {
+    if !node.raft.is_leader().await {
+        return Err(match node.raft.leader().await {
+            Some(leader) => {
+                format!("server {leader} leads the metadata group: order the restore there")
+            }
+            None => "the metadata group has no leader now: order the restore again when it has one"
+                .into(),
+        });
+    }
     // The first request reads. The login in the recovery kit of the operator can only read, so a check that writes a file would stop a
     // restore although the whole copy is there.
     let root = client(&node).ok_or("no [offsite] url")?;
@@ -3583,12 +3456,13 @@ pub async fn restore(node: Arc<Node>) -> Result<RestoreReport, String> {
     let dir = node.meta_paths.dir.clone();
     // the operator's word (a signed node_config row) that a group whose snapshot cannot be
     // trusted may be restored all the same
+    let is_set = |key: &str| {
+        let config = node.control.get();
+        config.config(key).is_some_and(|v| v == "true")
+    };
     let options = RestoreOptions {
-        accept_unverified_deletions: node
-            .control
-            .get()
-            .config(ACCEPT_UNVERIFIED_KEY)
-            .is_some_and(|v| v == "true"),
+        accept_unverified_deletions: is_set(ACCEPT_UNVERIFIED_KEY),
+        accept_lost_files: is_set(ACCEPT_LOST_KEY),
     };
     restore_with(&node, &root, from.as_deref(), options, &dir, &progress).await
 }
@@ -3599,6 +3473,8 @@ pub(crate) struct RestoreOptions {
     /// Restore a group whose deletions no snapshot of the copy can tell: every deletion since
     /// each object was copied comes back (and the report says so).
     pub accept_unverified_deletions: bool,
+    /// The files that cannot be written back are lost: the spaces of their accounts are whole without them.
+    pub accept_lost_files: bool,
 }
 
 impl RestoreOptions {
@@ -3610,7 +3486,19 @@ impl RestoreOptions {
             Accept::No
         }
     }
+
+    const fn lost(self) -> Lost {
+        if self.accept_lost_files {
+            Lost::Accepted
+        } else {
+            Lost::NotAccepted
+        }
+    }
 }
+
+/// The node_config knob that sets [`RestoreOptions::accept_lost_files`]. As long as it is not set, a server that misses a file of such an account
+/// says that the storage is still coming back.
+pub const ACCEPT_LOST_KEY: &str = "offsite_accept_lost_files";
 
 /// The node_config knob that sets [`RestoreOptions::accept_unverified_deletions`]
 /// (`azctl node-config offsite_accept_unverified_deletions true`, then the restore again).
@@ -3918,148 +3806,36 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
                 .push((gi, name));
         }
     }
-    let of_dirs = dirs.len() as u64;
     let listing_ms = ms_since(listing);
-    let writing = std::time::Instant::now();
-    let (mut done, mut bytes, mut kept, mut total) = (0u64, 0u64, 0u64, 0u64);
-    let mut failed: Vec<String> = Vec::new();
-    // the counts as `/admin/offsite` shows them while the restore writes
-    let counts = |dirs: u64, done: u64, total: u64, bytes: u64, kept: u64, failed: usize| {
-        RestoreState::Writing(RestoreProgress {
-            dirs,
-            of_dirs,
-            done,
-            total,
-            bytes: ByteSize::new(bytes),
-            kept,
-            failed: failed as u64,
-            writing_ms: Millis::new(ms_since(writing)),
-        })
-    };
-    // each bucket's newest write in the copy: the moment its restored data is from, which the
-    // restore's announcement names to the clients
-    let mut newest: BTreeMap<String, i64> = BTreeMap::new();
-    for (di, b) in dirs.iter().enumerate() {
-        // each key's newest version from the names alone, on this server's disk; then a page
-        // of keys at a time: their sidecars read, the snapshot's deletions applied, the live
-        // ones written (R44: memory no longer grows with the bucket)
-        let index = NewestIndex::create(local_dir.join(format!("restore-newest-{di}.db")))?;
-        index_bucket(&gs, b, &index, &mut failed).await?;
-        // writing from here: shown before the directory's first object, so a reader sees the
-        // restore write (R15, R44: a state set only once a directory ended hid the whole phase)
-        progress(counts(di as u64, done, total, bytes, kept, failed.len()));
-        let mut after = None;
-        loop {
-            let page = index.page(after, RESTORE_PAGE).await?;
-            let Some((last, _, _)) = page.last() else {
-                break;
-            };
-            after = Some(*last);
-            let mut live: Vec<(usize, Sidecar)> = Vec::with_capacity(page.len());
-            for (gi, g) in gs.iter().enumerate() {
-                let paths: Vec<(usize, String)> = page
-                    .iter()
-                    .filter(|(_, grp, _)| *grp == gi)
-                    .map(|(_, grp, path)| (*grp, path.clone()))
-                    .collect();
-                if paths.is_empty() {
-                    continue;
-                }
-                let (read, unread, gone) = read_sidecars(&g.dav, paths).await?;
-                failed.extend(unread);
-                // names the copy lists and the provider answers 404 for: objects it no longer
-                // has (REVIEW28 B4-4); the lines hold a bucket id and a key hash, never a key
-                for path in gone {
-                    Shortfall::record(
-                        &mut shortfalls,
-                        ShortfallKind::ObjectsMissing,
-                        Some(g.name.as_str()),
-                        format!("{path}: listed by the copy, answered 404"),
-                    );
-                }
-                let mut sides: Vec<Sidecar> = read.into_iter().map(|(_, s)| s).collect();
-                apply_tombstones(&g.snapshot, &mut sides).await?;
-                for s in &sides {
-                    let at = newest.entry(s.bucket.clone()).or_insert(s.created_at);
-                    *at = (*at).max(s.created_at);
-                }
-                live.extend(
-                    sides
-                        .into_iter()
-                        .filter(|s| s.deleted_at.is_none())
-                        .map(|s| (gi, s)),
-                );
-            }
-            total += live.len() as u64;
-            let gs_ref = &gs;
-            let mut writes = futures::stream::iter(live.into_iter().map(|(gi, s)| async move {
-                let r = match gs_ref.get(gi) {
-                    Some(g) => restore_one(target, &g.dav, &s).await,
-                    None => Err("its group of the copy is not in the restore".to_string()),
-                };
-                (s, r)
-            }))
-            .buffer_unordered(RESTORE_PARALLEL);
-            while let Some((s, r)) = writes.next().await {
-                match r {
-                    Ok(Restored::Written) => {
-                        done += 1;
-                        bytes = bytes.saturating_add(s.size.get());
-                    }
-                    Ok(Restored::Newer) => kept += 1,
-                    Err(e) => {
-                        crate::event!(
-                            log::Level::Error,
-                            "offsite_error",
-                            "restore of {}/{}: {e}",
-                            s.bucket,
-                            s.key
-                        );
-                        failed.push(format!("{}/{}: {e}", s.bucket, s.key));
-                    }
-                }
-                if (done + kept + failed.len() as u64).is_multiple_of(100) {
-                    progress(counts(di as u64, done, total, bytes, kept, failed.len()));
-                }
-            }
-        }
-        // what the groups' snapshots have live in this bucket that the copy does not hold
-        // (REVIEW28 B4-4), while its index of the directory is still here
-        for (gi, name) in live_dirs.get(b).into_iter().flatten() {
-            if let Some(g) = gs.get(*gi) {
-                shortfalls = reconcile_bucket(g, name, Some(&index), shortfalls).await?;
-            }
-        }
-        progress(counts(
-            di as u64 + 1,
-            done,
-            total,
-            bytes,
-            kept,
-            failed.len(),
-        ));
-    }
-    // a bucket the snapshots have live objects in and the copy has no directory for at all
-    for (dir, names) in &live_dirs {
-        if dirs.contains(dir) {
-            continue;
-        }
-        for (gi, name) in names {
-            if let Some(g) = gs.get(*gi) {
-                shortfalls = reconcile_bucket(g, name, None, shortfalls).await?;
-            }
-        }
-    }
-    let writing_ms = ms_since(writing);
+    let index = NewestIndex::create(local_dir.join("restore-newest.db"))?;
+    let mut files = Files::new(target, &gs, index, progress, shortfalls);
+    files.write(&dirs, &live_dirs).await?;
+    let waiting = files.all_accounts(options.lost()).await?;
+    let writing_ms = files.writing_ms();
+    let buckets = files.buckets();
+    let Files {
+        counts:
+            Counts {
+                done,
+                total,
+                bytes,
+                kept,
+                ..
+            },
+        failed,
+        shortfalls,
+        ..
+    } = files;
     drop(downloaded);
-    let buckets: Vec<RestoredBucket> = newest
-        .iter()
-        .map(|(b, at)| RestoredBucket {
-            bucket: b.clone(),
-            as_of: Some(*at),
-        })
-        .collect();
     let failed_n = failed.len();
+    if waiting > 0 {
+        // Without this word the operator would only see some failed files, and not that people still wait.
+        crate::event!(
+            log::Level::Error,
+            "offsite_error",
+            "the off-site restore is not over for {waiting} accounts: a file of theirs could not be written back, and they hear that the storage is still coming back. Run the restore again, or say with node_config {ACCEPT_LOST_KEY} that these files are lost and run it once more"
+        );
+    }
     let unverified_n = unverified.len();
     let report = RestoreReport {
         done,
@@ -4124,7 +3900,8 @@ pub enum Restored {
     /// The copy's version is current now.
     Written,
     /// The key has a version already (a client wrote it while the restore ran, or a restore run
-    /// before put it back): it stays, the copy's older one is not written over it.
+    /// before put it back): it stays, the copy's older one is not written over it. Or the registry
+    /// knows more than the copy: the file was erased, or its account was.
     Newer,
 }
 
@@ -4200,6 +3977,13 @@ pub(crate) trait RestoreTarget: Send + Sync {
         body: BodyStream,
         absent_only: bool,
     ) -> impl std::future::Future<Output = Result<RaftResponse, String>> + Send;
+    /// Whether this server leads the group. Only then its writes count as those of a restore.
+    fn leads(&self) -> impl std::future::Future<Output = bool> + Send;
+    /// Reads rows of the registry, all from one moment.
+    fn look<R: Send + 'static>(
+        &self,
+        rows: impl FnOnce(&dyn RegistryRead) -> Result<R, StoreError> + Send + 'static,
+    ) -> impl std::future::Future<Output = Result<R, String>> + Send;
     /// Gives up a written body whose commit never happened.
     fn abort(&self, written: &BodyWritten) -> impl std::future::Future<Output = ()> + Send;
     /// Proposes `req` through Raft: its answer.
@@ -4254,11 +4038,23 @@ pub(crate) async fn restore_write<T: RestoreTarget>(
     body: BodyStream,
 ) -> Result<Restored, String> {
     let absent_only = t.absent_only().await;
-    // the operator's restore brings back what the drive held, whatever its quota is now: on
-    // the leader, which keeps its own exemption; a server that is not the leader writes
-    // within the drive's quota, as the leader keeps no peer's exemption (K12-1)
+    let of_a_space = what_lies_at(&s.bucket, &s.key).is_some();
+    if of_a_space && !absent_only {
+        // The older entry does not ask whether the file was erased since.
+        return Err(format!(
+            "{path}: not every server of the group has said that it reads protocol 6; run the restore again later"
+        ));
+    }
+    // The operator's restore brings back what the drive held, whatever its quota is now. Only the leader may write that (K12-1).
     let quota = QuotaCheck::Exempt(ExemptReason::OffsiteRestore);
     if s.size.get() > super::placed::ONE_ENTRY_BYTES.get() {
+        if of_a_space {
+            // It would lose the mark that says which bytes it has. No device can send one that large.
+            return Err(format!(
+                "{path}: {} bytes are more than an object of a space can have",
+                s.size.get()
+            ));
+        }
         // more chunks than one Commit entry carries: written and committed in parts, as a
         // multipart upload is (the object gets the multipart ETag of these parts). Its
         // version check is the one before the download.
@@ -4311,7 +4107,8 @@ pub(crate) async fn restore_write<T: RestoreTarget>(
         cache_control: s.cache_control.clone(),
         content_disposition: s.content_disposition.clone(),
         content_encoding: s.content_encoding.clone(),
-        deleted_at: None,
+        // The entry writes the object, and hides it again when it was deleted (`restore::file`).
+        deleted_at: s.deleted_at,
     };
     let share = t.charge(s).await;
     let commit = super::s3::charged(
@@ -4397,6 +4194,18 @@ impl RestoreTarget for Arc<Node> {
         )
         .await
         .map_err(|e| e.to_string())
+    }
+
+    async fn leads(&self) -> bool {
+        self.raft.is_leader().await
+    }
+
+    async fn look<R: Send + 'static>(
+        &self,
+        rows: impl FnOnce(&dyn RegistryRead) -> Result<R, StoreError> + Send + 'static,
+    ) -> Result<R, String> {
+        let read = Leads::look(self.as_ref(), rows).await;
+        read.map_err(|why| why.to_string())
     }
 
     async fn abort(&self, written: &BodyWritten) {

@@ -1,14 +1,16 @@
 //! The questions that a log asks the servers of the storage.
 //!
-//! What a server answers is a claim. The records are checked by [`super::lines`], and a table with ends by its signature and its name in the member list.
+//! What a server answers is a claim. The records are checked by [`super::lines`], and the table with the ends at a key by its
+//! name in the member list, which a manager has signed.
 
 use std::sync::Arc;
 
-use azlin_chain::{Signed, SignedEnds};
-use azlin_client::{Client, Found, LogPart, NotDone, SpaceEnds};
-use azlin_content::PackId;
+use azlin_chain::SignedEnds;
+use azlin_client::{Client, Found, LogPart, NotDone, SpaceEnds, Teller};
+use azlin_content::{pack::pack_id, PackName};
 use azlin_regbase::{LogName, RecordNumber};
 use azlin_seams::{AccountId, Epoch, SpaceId, Stamp};
+use azlin_spaces::TableName;
 use azlin_sync_node::SignedRecord;
 use azlin_wire::verbs::{LoggedRecord, RecordsOf, Rest};
 use azul_storage::{runtime::block_on, DriveError};
@@ -61,19 +63,64 @@ pub(crate) enum Part {
     InPacks { through: RecordNumber },
 }
 
+/// So many servers are asked for the same thing before a person hears that the storage is wrong.
+pub(crate) const SERVERS_MOST: usize = 3;
+
+/// The server that tells a log, for as long as this device reads it. When what it shows cannot be right, the next question goes to another one.
+///
+/// Example: the disk of server 2 came back from a copy of Friday, and it shows another record 41 than the one that this device has read. Server 3 shows the
+/// right one. So nobody hears of it, and the messages that wait here go out.
+#[derive(Debug, Default)]
+pub(crate) struct Asked {
+    teller: Teller,
+    /// So many servers were doubted.
+    doubted: usize,
+}
+
+/// Who answers the next question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Next {
+    AnotherServer,
+    /// Enough servers were asked.
+    Nobody,
+}
+
+impl Asked {
+    /// The last answer cannot be right.
+    pub(crate) fn doubt(&mut self) -> Next {
+        if self.doubted + 1 >= SERVERS_MOST {
+            return Next::Nobody;
+        }
+        self.teller.doubt();
+        self.doubted += 1;
+        Next::AnotherServer
+    }
+
+    /// So many servers were doubted, for a storage in memory that has several of them.
+    #[cfg(test)]
+    pub(crate) const fn doubted(&self) -> usize {
+        self.doubted
+    }
+}
+
 /// The servers, as far as a log needs them. The one of the program is [`OverClient`]; a test writes its own.
 pub(crate) trait Way: Send + Sync {
     /// Adds a record. The number is what the server says: whether the record stands there says only the log itself.
     fn append(&self, record: &SignedRecord) -> Result<RecordNumber, NoAnswer>;
 
-    /// The records from `from` on.
-    fn records(&self, space: SpaceId, log: LogName, from: RecordNumber) -> Result<Part, NoAnswer>;
+    /// The records from `from` on, by the server that `asked` names.
+    fn records(&self, space: SpaceId, log: LogName, from: RecordNumber, asked: &mut Asked) -> Result<Part, NoAnswer>;
 
-    /// The table with the ends of the logs at this key. The signature of the servers under it is checked. `None`: no log had a record then.
-    fn ends(&self, space: SpaceId, epoch: Epoch) -> Result<Option<Signed<SignedEnds>>, NoAnswer>;
+    /// The table with the ends of the logs at this key: the one that `named` names, and no other one. A manager has signed that name in the entry of the key.
+    /// `None`: no server shows it. Up to three of them were asked.
+    fn ends(&self, space: SpaceId, epoch: Epoch, named: &TableName) -> Result<Option<SignedEnds>, NoAnswer>;
+
+    /// The table with the ends of the logs as they are now. The signature of the servers under it is checked. `None`: a server says that no log has a record,
+    /// and nobody has signed that.
+    fn ends_now(&self, space: SpaceId) -> Result<Option<SignedEnds>, NoAnswer>;
 
     /// The bytes of a pack with older records. `None`: the storage does not have it.
-    fn pack(&self, space: SpaceId, pack: PackId) -> Result<Option<Vec<u8>>, NoAnswer>;
+    fn pack(&self, space: SpaceId, pack: PackName) -> Result<Option<Vec<u8>>, NoAnswer>;
 }
 
 /// The servers over the client of this computer.
@@ -99,8 +146,8 @@ impl Way for OverClient {
         Ok(said.to_ask_next().number)
     }
 
-    fn records(&self, space: SpaceId, log: LogName, from: RecordNumber) -> Result<Part, NoAnswer> {
-        let said = OverClient::wait(self.client.records(space, RecordsOf::Named { log }, from))?;
+    fn records(&self, space: SpaceId, log: LogName, from: RecordNumber, asked: &mut Asked) -> Result<Part, NoAnswer> {
+        let said = OverClient::wait(self.client.records_by(space, RecordsOf::Named { log }, from, &mut asked.teller))?;
         match said.to_check() {
             LogPart::InPacks { through } => Ok(Part::InPacks { through }),
             LogPart::Records { records, rest } => {
@@ -110,15 +157,20 @@ impl Way for OverClient {
         }
     }
 
-    fn ends(&self, space: SpaceId, epoch: Epoch) -> Result<Option<Signed<SignedEnds>>, NoAnswer> {
-        match OverClient::wait(self.client.log_ends_of_key(self.account, space, epoch))? {
-            SpaceEnds::Signed(table) => Ok(Some(table)),
+    fn ends(&self, space: SpaceId, epoch: Epoch, named: &TableName) -> Result<Option<SignedEnds>, NoAnswer> {
+        let table = OverClient::wait(self.client.log_ends_of_key(space, epoch, named))?;
+        Ok(table.map(|table| table.told().clone()))
+    }
+
+    fn ends_now(&self, space: SpaceId) -> Result<Option<SignedEnds>, NoAnswer> {
+        match OverClient::wait(self.client.log_ends(self.account, space))? {
+            SpaceEnds::Signed(table) => Ok(Some(table.told().clone())),
             SpaceEnds::NoLog => Ok(None),
         }
     }
 
-    fn pack(&self, space: SpaceId, pack: PackId) -> Result<Option<Vec<u8>>, NoAnswer> {
-        match OverClient::wait(self.client.pack(space, pack))? {
+    fn pack(&self, space: SpaceId, pack: PackName) -> Result<Option<Vec<u8>>, NoAnswer> {
+        match OverClient::wait(self.client.pack(space, pack_id(&pack)))? {
             Found::Here(bytes) => Ok(Some(bytes)),
             Found::NotThere => Ok(None),
         }

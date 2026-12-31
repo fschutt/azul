@@ -5,10 +5,10 @@ use azlin_seams::{ChainSeq, Hash48};
 use azlin_spaces::SpaceRefusal;
 use azlin_wire::head::Header as _;
 use azlin_wire::refuse::{
-    BadRequest, Conflict, Forbidden, LogNames, Lost, Missing, NotFound, Refusal as WireRefusal,
-    RetryAfter, RightPlaces, WhyBad, WhyForbidden, WhyWait,
+    BadRequest, Conflict, Forbidden, LogNames, Lost, Missing, NotFound, QuotaExceeded, QuotaLine,
+    Refusal as WireRefusal, RetryAfter, RightPlaces, WhyBad, WhyForbidden, WhyWait,
 };
-use azlin_wire::values::{Setting, Wait};
+use azlin_wire::values::{Amount, Setting, Wait};
 use azlin_wire::verbs::KeyOf;
 
 use super::keys::KeyRefused;
@@ -17,6 +17,7 @@ use super::sent::NotAnEntry;
 use crate::apply::{Code, Refusal, TimeNotAgreed};
 use crate::check::{AccountSays, Places};
 use crate::dispatch::sync::refused::HeadIs;
+use crate::dispatch::sync::shares::{SpacesFull, SPACES_OF_ALL, SPACES_OF_ONE};
 use crate::dispatch::sync::NoSync;
 
 /// Why a change is not taken. Nothing of it was written.
@@ -31,8 +32,8 @@ pub enum Refused {
     OtherSpace,
     #[error("an entry of this kind does not come with this message")]
     OtherMessage,
-    /// The number of a new space is random. When it is taken, the device takes another one.
-    #[error("this number of a space is taken")]
+    /// The number of a new space or of a new file request is random. When it is taken, the device takes another one.
+    #[error("another space or file request has this number")]
     NumberTaken,
     #[error("there is no such space")]
     NoSpace,
@@ -47,6 +48,9 @@ pub enum Refused {
     /// Other accounts have nobody whose space the owner himself may not see.
     #[error("a private space needs a family account")]
     NotAFamily,
+    /// Whoever made this space, or all people of the account together, have made as many as they can.
+    #[error(transparent)]
+    SpacesFull(#[from] SpacesFull),
     #[error("the log of the team has no entry")]
     NoTeam,
     /// The table with the places of the guests comes with the first guest, and there is none yet.
@@ -111,12 +115,14 @@ impl Refusal for Refused {
             Refused::NotAnEntry(_) => "no_entry",
             Refused::OtherSpace => "other_space",
             Refused::OtherMessage => "other_message",
-            Refused::NumberTaken => "space_number_taken",
+            Refused::NumberTaken => "number_taken",
             Refused::NoSpace => "no_space",
             Refused::NotNewest { .. } => "not_the_newest_entry",
             Refused::ReadOn(_) => "read_the_lists_again",
             Refused::OtherAccount => "other_account",
             Refused::NotAFamily => "not_a_family",
+            Refused::SpacesFull(SpacesFull::OfOne) => "all_spaces_of_this_person_made",
+            Refused::SpacesFull(SpacesFull::OfAll) => "all_spaces_of_the_account_made",
             Refused::NoTeam => "no_team_log",
             Refused::TablesNotTaken => "tables_not_taken",
             Refused::Ends(_) => "ends_of_logs",
@@ -172,8 +178,8 @@ impl Refused {
         };
         let later = |wait, why| WireRefusal::from(RetryAfter { wait, why });
         let plain = match self {
-            // The program that asked has a fault: it asks the same rules before it sends something. The number of a new space is random, so nobody
-            // meets one that is taken by accident.
+            // The program that asked has a fault: it asks the same rules before it sends something. The number of a new space or of a file request is
+            // random, so nobody meets one that is taken by accident.
             Refused::NotAnEntry(_)
             | Refused::OtherSpace
             | Refused::OtherMessage
@@ -227,6 +233,18 @@ impl Refused {
             // One place says what a closed or an unpaid account answers, for the files and for the lists.
             Refused::Account(says) => return NoSync::Account(*says).told(),
             Refused::NotAFamily => forbidden(WhyForbidden::Plan),
+            Refused::SpacesFull(full) => {
+                let (line, most) = match full {
+                    SpacesFull::OfOne => (QuotaLine::SpacesOfOne, SPACES_OF_ONE),
+                    SpacesFull::OfAll => (QuotaLine::Spaces, SPACES_OF_ALL),
+                };
+                let limit = Amount::of(u64::from(most));
+                WireRefusal::from(QuotaExceeded {
+                    line,
+                    used: limit,
+                    limit,
+                })
+            }
             Refused::TablesNotTaken => forbidden(WhyForbidden::NotYet),
             Refused::List(ListSays::Signature) => forbidden(WhyForbidden::EntrySignature),
             Refused::List(ListSays::Role) => forbidden(WhyForbidden::Role),

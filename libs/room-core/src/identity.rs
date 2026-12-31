@@ -44,33 +44,12 @@ pub fn load_or_create(path: &Path) -> Result<(Identity, bool), String> {
             .map_err(|e| format!("{}: {e}", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let identity = Identity::generate().map_err(|e| e.to_string())?;
-            write_private(path, identity.to_secret_json().as_bytes())
+            azul_storage::durable::replace(path, identity.to_secret_json().as_bytes(), azul_storage::durable::Mode::Private)
                 .map_err(|e| format!("{}: {e}", path.display()))?;
             Ok((identity, true))
         }
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
-}
-
-/// Writes `bytes` to `path` readable by its owner only, creating its folder.
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        azul_storage::durable::create_private_dirs(dir)?;
-    }
-    let tmp = path.with_extension("tmp");
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&tmp)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp, path)
 }
 
 #[cfg(test)]

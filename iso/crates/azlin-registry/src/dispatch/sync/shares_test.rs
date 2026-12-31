@@ -13,11 +13,11 @@ use azlin_wire::head::Header;
 use super::bed::{read_again, Bed, Who};
 use super::records_test::{Packed, CHAT};
 use super::refused::NoSync;
-use super::shares::{author_of, bytes_of_logs, HEADS_AT_ONCE, HEAD_EVERY, LOGS_OF_ALL};
+use super::shares::{author_of, used_by_all, HEADS_AT_ONCE, HEAD_EVERY, LOGS_OF_ALL};
 use super::step::after;
 use super::LogAppend;
 use crate::store::RegistryRead;
-use crate::sync_rows::{AccountLogs, Person, PersonRow, SyncFact, SyncPart, SyncRowKey};
+use crate::sync_rows::{AccountUses, Person, PersonRow, SyncFact, SyncPart, SyncRowKey};
 use crate::testkit::filler_signer;
 use Who::{Anna, Bob};
 
@@ -53,23 +53,28 @@ impl Bed {
             Some(SyncFact::Person(row)) => row,
             Some(other) => panic!("another row: {other:?}"),
             None => PersonRow {
-                person,
-                logs: ByteCount::ZERO,
                 heads: self.now,
+                ..PersonRow::new(person)
             },
         }
     }
 
+    fn uses(&self) -> AccountUses {
+        used_by_all(&self.reg, &self.account.account).expect("a row that can be read")
+    }
+
     fn used(&self) -> ByteCount {
-        bytes_of_logs(&self.reg, &self.account.account).expect("a row that can be read")
+        self.uses().bytes
     }
 
     /// Somebody has written so many bytes more.
     fn has_written(&mut self, person: Person, bytes: ByteCount) {
         let row = self.row_about(person);
-        let all = self.used().saturating_add(bytes);
+        let used = self.uses();
+        let all = used.bytes.saturating_add(bytes);
         let logs = row.logs.saturating_add(bytes);
-        self.has_fact(SyncFact::Account(AccountLogs { bytes: all }));
+        let uses = AccountUses { bytes: all, ..used };
+        self.has_fact(SyncFact::Account(uses));
         self.has_fact(SyncFact::Person(PersonRow { logs, ..row }));
     }
 }

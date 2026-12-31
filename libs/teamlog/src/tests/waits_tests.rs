@@ -1502,6 +1502,7 @@ fn seen_at(kit: &SignedKit, signed: Stamp) -> SeenHead {
             hash: newest.hash,
             restores: kit.state.tip().epoch(),
         },
+        times: kit.state.tip().times(),
         signed,
     }
 }

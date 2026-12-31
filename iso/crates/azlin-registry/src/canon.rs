@@ -612,7 +612,6 @@ impl Canon for AnchorsFrom {
 impl Canon for AnchorSet {
     fn put(&self, w: &mut Writer) {
         self.payments.put(w);
-        self.operator.put(w);
         self.identity.put(w);
         self.from.put(w);
     }
@@ -620,7 +619,6 @@ impl Canon for AnchorSet {
     fn get(r: &mut Reader<'_>) -> Result<AnchorSet, CanonError> {
         let anchors = AnchorSet {
             payments: Vec::<KeyWindow>::get(r)?,
-            operator: Vec::<KeyWindow>::get(r)?,
             identity: Vec::<(MetaGroupId, KeyWindow)>::get(r)?,
             from: AnchorsFrom::get(r)?,
         };

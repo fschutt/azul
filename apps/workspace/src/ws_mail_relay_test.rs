@@ -10,7 +10,8 @@ use std::{
 use azul_appkit::azlin_config::AzlinConfig;
 use azul_storage::testing::TempDir;
 use azworkspace_core::{
-    admin_model::sample,
+    admin_model::{sample, KeyOpens, Lock, TakesOrders},
+    server_orders::{Known, Number, ServerId},
     ssh::{HostKey, Output, SshTransport, Target},
     words::Outcome,
 };
@@ -461,6 +462,20 @@ fn a_key_that_is_missing_from_the_key_store_is_told_by_domain_before_anything_ru
     assert!(matches!(&look.result, Err(w) if w.key == "azworkspace-relay-secret-missing"));
 }
 
+/// The test is a script. The key of this computer opens a shell for it, and the workspace is saved before that with a note to close it again.
+#[test]
+fn the_shell_for_the_test_of_a_relay_closes_after_it() {
+    let (mut ws, wire) = window();
+    let known = Known { server: ServerId([7; 32]), last: Number::new(1), changed: Number::NONE };
+    ws.workspace.servers[0].orders = TakesOrders::Yes { known, lock: Lock::Open, opens: KeyOpens::OnlyOrders };
+    let id = ws.workspace.servers[0].id.clone();
+    fill(&mut ws, "example.org", Some("mailgun"));
+    assert!(press(&mut ws, RelayAct::Test).contains(&Effect::Save));
+    let told: Vec<&str> = wire.door.ssh_keys().iter().map(|(what, ..)| *what).collect();
+    assert_eq!((told, wire.scripts().len()), (vec!["opens a shell", "opens only orders"], 1));
+    assert_eq!((ws_orders::opens_noted(&ws, &id), ws.ssh_ui.shells.len()), (KeyOpens::OnlyOrders, 0));
+}
+
 #[test]
 fn a_saved_relay_is_tested_with_the_key_of_the_key_store() {
     let (mut ws, wire) = window();
@@ -493,8 +508,7 @@ fn the_include_of_the_service_is_copied_and_a_service_without_one_says_so() {
     press(&mut ws, RelayAct::SwitchOn);
     let copied = press(&mut ws, RelayAct::CopyInclude("example.org".to_string()));
     let include = mail_relay::preset("mailgun").and_then(|p| p.spf_include).expect("mailgun has an include");
-    assert!(matches!(copied.as_slice(), [Effect::Copy(text)] if *text == format!("include:{include}")), "{copied:?}");
-    assert_eq!(notice(&ws), Some("azworkspace-relay-include-copied"));
+    assert!(matches!(copied.as_slice(), [Effect::CopySays(text, says)] if *text == format!("include:{include}") && says.key == "azworkspace-relay-include-copied"), "{copied:?}");
     let none = press(&mut ws, RelayAct::CopyInclude("example.net".to_string()));
     assert!(none.is_empty());
     assert_eq!(notice(&ws), Some("azworkspace-relay-no-include"));

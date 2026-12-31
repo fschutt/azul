@@ -69,6 +69,16 @@ fn a_program_is_found_by_the_tool_that_installs_it() {
 
 /// The commands of the packages of the tool store: the packages of the signed list 2026122103, and for a row that we build ourselves its `commands` in
 /// tools.json; `null` is a file that is one program.
+/// A row can say why one package is no tool, while another one brings its program.
+#[test]
+fn a_row_without_a_build_hides_no_tool_that_brings_the_program() {
+    let list = |tools: &str| Catalogue::from_manifest(&format!("{{\"tools\": [{tools}]}}"), "tools.json").unwrap();
+    let (no, built) = (r#"{"name": "flex", "get": "no", "why": "needs a registry"}"#, r#"{"name": "wasix-flex", "get": "build"}"#);
+    assert_eq!(list(&format!("{no}, {built}")).tool_of("flex").unwrap().name, "wasix-flex");
+    // alone it says why
+    assert!(matches!(&list(no).tool_of("flex").unwrap().state, State::NotBuilt(why) if why == "needs a registry"));
+}
+
 fn packages() -> BTreeMap<String, Option<Vec<String>>> {
     serde_json::from_str(include_str!("../testdata/tool-commands.json")).unwrap()
 }

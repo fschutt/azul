@@ -68,7 +68,9 @@ fn an_account_that_somebody_has_begun_here_stays() {
         write_record(&dir, &an_account(stage));
         assert!(matches!(Mailbox::open(&state, &keys, PROGRAM), Err(NotOpened::Fault(Fault::HasAccount))), "{stage}");
         assert_eq!(Coming::begin(&state, &keys, PROGRAM).unwrap_err(), Fault::HasAccount, "{stage}");
-        assert!(leave(&state, &keys, PROGRAM).is_err(), "{stage}");
+        for if_closed in [IfClosed::Ask, IfClosed::RemoveAnyway] {
+            assert!(leave(&state, &keys, PROGRAM, if_closed).is_err(), "{stage}, {if_closed:?}");
+        }
         assert_eq!(record(&dir), an_account(stage));
     }
 }
@@ -81,10 +83,10 @@ fn a_program_that_waits_shows_no_other_code_and_can_be_taken_out() {
     write_record(&dir, &an_account("let_in"));
     assert_eq!(Coming::begin(&state, &keys, PROGRAM).unwrap_err(), Fault::HasAccount);
 
-    assert_eq!(leave(&state, &keys, PROGRAM), Ok(Left::Nothing));
+    assert_eq!(leave(&state, &keys, PROGRAM, IfClosed::Ask), Ok(Left::Nothing));
     let free = || here(&PROGRAM.folder(&state, &keys)).unwrap();
     assert_eq!(free(), Here::Nobody);
-    assert_eq!(leave(&state, &keys, PROGRAM), Ok(Left::Nothing), "there is no account any more");
+    assert_eq!(leave(&state, &keys, PROGRAM, IfClosed::Ask), Ok(Left::Nothing), "there is no account any more");
     assert!(Coming::begin(&state, &keys, PROGRAM).is_ok());
 }
 

@@ -2,16 +2,17 @@
 
 use std::{collections::BTreeSet, ops::Deref};
 
+use azlin_chain::ChainRefusal;
 use azlin_keys::strong::{names::NamesKey, person::WrapName, KeyBundle};
 use azlin_regbase::{
     document_verifier, CosignedBy, Cosigner, DocumentKey, Fits, Place, ReadList, SignatureSet,
 };
 use azlin_seams::{AccountId, ChainSeq, DeviceId, Entropy, Hash48, RestoreEpoch, Span, Stamp};
 use azlin_teamlog::{
-    admit, apply, canonical_of, check_change, entry_bytes, entry_hash, if_sent, read_entry,
-    verify_signatures, BadChange, CarriedOrder, DecodedEntry, Device, EntryCodec, Gives, IfSent,
-    Invalid, Op, PasskeyParty, Proposal, RawEntry, Refusal, SentEntry, Signer, TeamState, TooLong,
-    TrustedKeys, TEAM_LOG_DOMAIN,
+    admit, apply, canonical_of, check_change, entry_bytes, entry_hash, how_it_goes, if_sent,
+    read_entry, verify_signatures, BadChange, CarriedOrder, DecodedEntry, Device, EntryCodec,
+    Gives, IfSent, Invalid, Op, PasskeyParty, Proposal, RawEntry, Refusal, SentEntry, Signer,
+    TeamState, TooLong, TrustedKeys, TEAM_LOG_DOMAIN,
 };
 use azlin_wire::{
     values::{List, SealedNames, Setting, Signatures, TeamEntryBytes},
@@ -228,6 +229,9 @@ impl<'a> Inside<'a> {
     /// gone on since it was made, and the answer says how it has to go then.
     pub(super) fn if_sent(&self, order: &TeamEntry) -> Result<IfSent, NoEntry> {
         let raw = as_read(order)?;
+        // First whether it still counts, and then the signatures and the passkeys. Example: Anna has taken the passkey out of her list
+        // that she has used for the order. It helps her more to hear that the account has changed than that this passkey is not in it.
+        how_it_goes(&self.log, &raw, self.now)?;
         check_change(&self.log, std::slice::from_ref(&raw), self.now)?;
         let sent = if_sent(&self.log, &proposal(&self.log, &raw)?, self.now)?;
         self.end.lets(sent.gives)?;
@@ -443,6 +447,7 @@ impl Signed {
             .iter()
             .map(as_read)
             .collect::<Result<Vec<RawEntry>, Refusal>>()?;
+        stands_next(log, &raw)?;
         check_change(log, &raw, now)?;
         let mut after = log.clone();
         for entry in &raw {
@@ -463,6 +468,35 @@ fn proposal(log: &TeamState, entry: &RawEntry) -> Result<Proposal, Refusal> {
     let checks = document_verifier();
     let trusted = TrustedKeys::none().with_passkeys_of(PasskeyParty::of_our_apps());
     verify_signatures(log, entry, &checks, &trusted, &EntryCodec)
+}
+
+/// Whether the first of these entries stands directly behind the end of the log.
+///
+/// The rules ask that too, but they look at the signatures and the passkeys first. Example: Anna has signed an order on her laptop, and before she confirms
+/// it, she takes that passkey out of the list on her phone. The rules would say "this passkey is not in the list". It helps her more to hear that the
+/// account has changed: the order is made again, and another passkey of hers confirms it.
+fn stands_next(log: &TeamState, entries: &[RawEntry]) -> Result<(), Refusal> {
+    // The first entry of an account and an entry of another account are for the rules, and so is a log with no place left.
+    let (Some(first), Some(last)) = (entries.first(), log.head()) else {
+        return Ok(());
+    };
+    let Some(expected) = log.tip().next_seq() else {
+        return Ok(());
+    };
+    if first.account != log.account() {
+        return Ok(());
+    }
+    if first.seq != expected {
+        let got = first.seq;
+        return Err(Refusal::Chain(ChainRefusal::Gap { expected, got }));
+    }
+    if first.prev != last.hash {
+        return Err(Refusal::Chain(ChainRefusal::WrongPrev {
+            expected: last.hash,
+            got: first.prev,
+        }));
+    }
+    Ok(())
 }
 
 /// The entry with one more signature: this device signs the same bytes as everybody who has signed before.
@@ -510,13 +544,14 @@ pub(super) struct Spot {
 }
 
 impl Spot {
-    /// The first place of a new log.
-    pub(super) const fn first(account: AccountId) -> Spot {
+    /// The first place of a new log. `after` is the newest restore of the storage: every entry names the one after which it was
+    /// written, and the first entry of a new account does too.
+    pub(super) const fn first(account: AccountId, after: RestoreEpoch) -> Spot {
         Spot {
             account,
             seq: ChainSeq::MIN,
             prev: Hash48::ZERO,
-            epoch: RestoreEpoch::ZERO,
+            epoch: after,
         }
     }
 

@@ -125,11 +125,8 @@ fn the_first_setup_goes_from_its_first_page_to_the_look_at_the_server() {
     let (_dir, mut ws) = empty();
     press(&mut ws, Act::Resume);
     let page = |ws: &Ws| ws.workspace.onboarding.page;
-    use azworkspace_core::admin_model::{Goal, Page};
-    press(&mut ws, Act::Next);
-    press(&mut ws, Act::Choose(Goal::Mail));
-    press(&mut ws, Act::Next);
-    press(&mut ws, Act::SkipStorage);
+    use azworkspace_core::admin_model::Page;
+    assert_eq!(page(&ws), Page::WebAddress);
     // the web address has scenes of its own; the person may come from the rail
     ws.workspace.onboarding.page = Page::Server;
     type_in(&mut ws, Field::ServerHost, "203.0.113.7");
@@ -236,9 +233,9 @@ fn a_server_that_refuses_the_key_offers_the_sign_in_with_its_password() {
 /// Finding 16 of the usability review: a path is picked in the dialog of the system, and typed only by who wants to.
 #[test]
 fn browse_asks_for_the_dialog_of_the_field_it_stands_beside() {
-    use crate::{ws_actions::PathKind, ws_drive::DriveField};
+    use crate::ws_actions::PathKind;
     let (_dir, mut ws) = empty();
-    let field = Field::Drive(DriveField::Folder);
+    let field = Field::SharedFolder;
     let effects = reduce(&mut ws, Act::Browse(field.clone(), PathKind::File));
     assert_eq!((effects, ws.browsing.clone()), (vec![Effect::Browse(PathKind::File)], Some(field)));
 }

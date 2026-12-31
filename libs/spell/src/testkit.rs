@@ -1,6 +1,6 @@
 //! What the tests share: the two small dictionaries of `tests/fixtures` and dictionaries of a few lines.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::{build::Source, dict::Dictionary, error::SpellError, Verdict};
 
@@ -41,7 +41,7 @@ pub(crate) fn expect(d: &Dictionary, right: &[&str], wrong: &[&str]) {
 
 /// Runs `f` and fails when it took longer than `most` (tests are not optimised and the build host is busy, so the caps are wide).
 pub(crate) fn within<T>(most: Duration, f: impl FnOnce() -> T) -> T {
-    let start = Instant::now();
+    let start = azul_storage::testing::Worked::new();
     let out = f();
     assert!(start.elapsed() < most, "{:?}, the cap is {most:?}", start.elapsed());
     out

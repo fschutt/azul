@@ -131,7 +131,20 @@ fn listing(rows: &mut Rows) {
             after: Setting::Unset,
         },
     );
-    rows.answer::<SpaceList>("", &SpaceListAnswer { rest: Rest::End });
+    rows.answer::<SpaceList>(
+        "",
+        &SpaceListAnswer {
+            rest: SpacesRest::End,
+        },
+    );
+    rows.answer::<SpaceList>(
+        " before the end",
+        &SpaceListAnswer {
+            rest: SpacesRest::More {
+                after: SpaceId::from_bytes([0x07; 16]),
+            },
+        },
+    );
     rows.add(
         "space_list",
         "body of the answer",

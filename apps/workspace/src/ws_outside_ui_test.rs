@@ -20,3 +20,15 @@ fn the_words_of_the_mail_server_stand_behind_the_end() {
     assert_eq!(with_words("Sent", "250 ok"), "Sent: 250 ok");
     assert_eq!(with_words("Sent", ""), "Sent");
 }
+
+/// Everybody of the workspace may open the card. The address belongs to a customer of the site.
+#[test]
+fn the_address_of_a_held_mail_is_shown_only_to_somebody_who_may_change_the_mail_server() {
+    let _words = crate::l10n::in_english();
+    for mails in [1, 3] {
+        let back = KeptBack::Mails { mails, at: 1_000, to: "anna@example.net".to_string() };
+        let [sees, does_not] = [true, false].map(|may| kept_back_words(&back, 1_060, Address::for_whom(may)).unwrap());
+        assert!(sees.contains("anna@example.net"), "{sees}");
+        assert!(!does_not.contains('@') && does_not.contains("not sent"), "{does_not}");
+    }
+}

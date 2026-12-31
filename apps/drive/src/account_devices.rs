@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use azcloud_kit::devices::{words, Fault, Listed, SeenCode, ThisDevice, Vouched, Whom, Wipe};
+use azcloud_kit::devices::{words, Decided, Fault, Listed, SeenCode, ThisDevice, Vouched, Whom, Wipe};
 use azul::{
     callbacks::{ButtonOnClickCallbackType, TextInputOnTextInputCallbackType},
     prelude::*,
@@ -260,7 +260,10 @@ fn asks(device: &ThisDevice, work: DeviceWork) -> Result<DeviceDone, Fault> {
     device.ready()?;
     Ok(match work {
         DeviceWork::List => DeviceDone::Listed(device.devices()?),
-        DeviceWork::LetIn(code) => DeviceDone::In(device.let_in(&code)?.to_string()),
+        DeviceWork::LetIn(code) => match device.let_in(&code)? {
+            Decided::Counts | Decided::Waits { .. } => DeviceDone::In(device.address().to_string()),
+            Decided::NotSent(_) => DeviceDone::Failed(Text::key("azdrive-devices-needs-passkey")),
+        },
         DeviceWork::TakeOut(whom) => {
             // The page does not ask yet whether the files on those computers go too, so they stay.
             let out = device.take_out(whom, Wipe::Keep)?;

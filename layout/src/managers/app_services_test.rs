@@ -57,14 +57,18 @@ fn a_window_that_joined_uses_its_apps_queues() {
     let mut second = window();
     first.join_app(&services);
     second.join_app(&services);
+    first.app_services.media_keys.push_media_key(VirtualKeyCode::PlayPause);
+    // The app's queue, so a pump on the second window sees the first's key.
+    assert_eq!(second.app_services.media_keys.drain_media_keys().len(), 1);
+    assert!(services.media_keys.drain_media_keys().is_empty());
+    // A prompt is started by the window that asks for it, so the answer comes back to that window.
     first
         .app_services
         .biometric
         .requests
         .push(BiometricPrompt::new("From the first window".into()));
-    // The app's queue, so a pump on the second window sees the first's request.
-    assert_eq!(second.app_services.biometric.requests.drain().len(), 1);
-    assert!(services.biometric.requests.is_empty());
+    assert!(second.app_services.biometric.requests.is_empty());
+    assert_eq!(first.app_services.biometric.requests.drain().len(), 1);
     assert!(first
         .app_services
         .hotkeys

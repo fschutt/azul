@@ -34,13 +34,16 @@ use azcloud_kit::{
 };
 use azul::{
     callbacks::{ButtonOnClickCallbackType, DropDownOnChoiceChangeCallbackType, TextInputOnTextInputCallbackType},
-    dom::{AttributeType, ClipboardContent},
+    dom::{AttributeType, ClipboardContent, CopyAnswer},
     prelude::*,
     str::String as AzString,
     vec::StyledTextRunVec,
     widgets::{ButtonType, DropDown, OnTextInputReturn, TextInputState, TextInputValid},
 };
-use azul_appkit::l10n::{self, t, t_args, t_text, Arg, Phrase, Text};
+use azul_appkit::{
+    copying::trouble,
+    l10n::{self, t, t_args, t_text, Arg, Phrase, Text},
+};
 use azul_storage::{
     cors,
     encrypted::{open_encrypted, EncryptedDrive},
@@ -56,6 +59,7 @@ use crate::{
     accounts::SpacePlace,
     actions,
     browse::Entry,
+    copying::Copied,
     ids,
     jobs::Job,
     l10n::{cloud_error_text, drive_error_text, token_error_text},
@@ -94,11 +98,13 @@ pub(crate) struct Form {
     password: Zeroizing<String>,
     /// The link, once it is made.
     made: Option<Row>,
+    /// What the clipboard answered to that link; `None`: nothing yet.
+    copied: Option<CopyAnswer>,
 }
 
 impl Default for Form {
     fn default() -> Form {
-        Form { paths: Vec::new(), name: None, ends: PRESET, password: Zeroizing::default(), made: None }
+        Form { paths: Vec::new(), name: None, ends: PRESET, password: Zeroizing::default(), made: None, copied: None }
     }
 }
 
@@ -222,16 +228,6 @@ pub(crate) fn offered(slot: &crate::Slot) -> bool {
 fn files_of(_slot: &crate::Slot) -> Option<Box<dyn Files>> {
     // TODO(CONTENT-IN): from `slot.space`, one `SharedFile::of(name, &pointer, pieces)` for each file.
     None
-}
-
-/// The words on the button for [`actions::Action::Share`] on the open drive: here it opens a dialog, on every other
-/// drive the link is in the clipboard at once.
-pub(crate) fn share_words(s: &DriveState) -> &'static str {
-    if s.current_drive().is_some_and(|at| offered(&s.slots[at])) {
-        "azdrive-sheet-share"
-    } else {
-        "azdrive-ribbon-copy-link"
-    }
 }
 
 /// Share, on an encrypted drive: the form for the selected items.
@@ -666,6 +662,7 @@ pub(crate) fn finished(info: &mut CallbackInfo, s: &mut DriveState, outcome: Lin
             }
             if let Some(made) = made(s, number, &drive_id, result.map(Row::Bucket)) {
                 copy(info, &made);
+                s.copying.asked(Copied::NewLink(number));
             }
         }
         LinkOutcome::Listed { dialog: number, drive_id, result, failed } => {
@@ -687,6 +684,7 @@ pub(crate) fn space_finished(info: &mut CallbackInfo, s: &mut DriveState, outcom
             }
             if let Some(made) = made(s, number, &drive_id, result.map(Row::Space)) {
                 copy(info, &made);
+                s.copying.asked(Copied::NewLink(number));
             }
         }
         Done::Listed { links, failed } => {
@@ -758,6 +756,13 @@ fn copy(info: &mut CallbackInfo, url: &str) {
     });
 }
 
+/// The clipboard has answered a link of the dialog `number`: the dialog of a new link says it.
+pub(crate) fn copy_answered(s: &mut DriveState, number: Option<u64>, answer: CopyAnswer) {
+    if let Some(Dialog { view: View::New(form), .. }) = dialog(s).filter(|d| Some(d.number) == number) {
+        form.copied = Some(answer);
+    }
+}
+
 // ==== What it shows ====
 
 const COLUMN: &str = "display: flex; flex-direction: column; min-width: 280px; max-width: 520px;";
@@ -788,7 +793,9 @@ fn new_parts(d: &Dialog, form: &Form, app: &RefAny) -> Parts {
     if let Some(made) = &form.made {
         let address = made.address(d);
         if let Some(address) = &address {
-            rows.push(line("azdrive-weblink-copied").with_id(ids::LINKS_COPIED));
+            if let Some(answer) = form.copied {
+                rows.push(line(trouble(answer).unwrap_or("azdrive-weblink-copied")).with_id(ids::LINKS_COPIED));
+            }
             rows.push(text_line(&Text::from(address.as_str())).with_css(
                 "font-family: monospace; font-size: 12px; padding: 8px; max-height: 96px; overflow-y: auto; word-break: break-all; border: 1px solid system:separator; user-select: text;",
             ).with_id(ids::LINKS_URL));
@@ -963,7 +970,8 @@ pub(crate) fn of_scene(
             let path = share.unwrap_or_default();
             let name = path.trim_end_matches('/').rsplit('/').next().map(ToString::to_string);
             let made = made.map(|made| Row::Bucket(link((0, made))));
-            View::New(Form { paths: vec![path.to_string()], name, made, ..Form::default() })
+            let copied = made.as_ref().map(|_| CopyAnswer::Accepted);
+            View::New(Form { paths: vec![path.to_string()], name, made, copied, ..Form::default() })
         }
     };
     Dialog::new(1, crate::HOME_ID, view)
@@ -1053,7 +1061,8 @@ extern "C" fn on_copy(mut data: RefAny, mut info: CallbackInfo) -> Update {
     };
     with_state(&mut app, &mut info, |info, _app, s| {
         copy(info, &url);
-        s.success(Text::key("azdrive-weblink-copied"));
+        let number = dialog(s).map(|d| d.number);
+        s.copying.asked(Copied::Link(number));
     })
 }
 

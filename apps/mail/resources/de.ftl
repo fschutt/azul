@@ -209,6 +209,7 @@ azmail-some-pictures = einige Bilder
 azmail-pictures-held = Nicht geladen, damit der Absender nicht sieht, dass Sie diese Nachricht lesen: { $held }
 azmail-download-pictures = Bilder herunterladen
 azmail-more-lines = ({ $count } weitere Zeilen)
+azmail-rest-not-shown = Die Nachricht ist zu lang. Der Rest wird nicht angezeigt.
 azmail-html-not-shown = Der HTML-Teil konnte nicht angezeigt werden: { $why }
 azmail-attachment-later = { $name } ist Teil der Nachricht. Einzelne Anhänge lassen sich noch nicht speichern.
 
@@ -374,6 +375,8 @@ azmail-space-continue = Weiter
 azmail-space-no-line = Das ist nicht die Zeile vom anderen Computer. Kopieren Sie sie noch einmal.
 azmail-space-not-let-in = Der andere Computer hat diesen noch nicht hinzugefügt.
 azmail-space-not-connected = Dieses Gerät ist nicht in das Konto gekommen: { $why }
+azmail-space-closed = Der Speicher meldet, dass dieses Konto geschlossen ist. Wenn Sie es von diesem Gerät entfernen und es wieder geöffnet wird, muss ein anderer Computer dieses Gerät neu hinzufügen.
+azmail-space-remove = Von diesem Gerät entfernen
 azmail-space-connect-first = Verbinden Sie zuerst dieses Gerät.
 azmail-space-summary = Ihr Azlin-Konto
 azmail-space-still-sends = { $count ->

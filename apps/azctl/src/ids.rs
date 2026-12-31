@@ -134,6 +134,7 @@ pub const QUIT: &str = "quit";
 pub const RECOVERY: &str = "recovery";
 pub const RECOVERY_KEY: &str = "recovery-key";
 pub const RECOVERY_COPY: &str = "recovery-copy";
+pub const RECOVERY_COPIED: &str = "recovery-copied";
 pub const RECOVERY_SAVE: &str = "recovery-save";
 pub const RECOVERY_STORED: &str = "recovery-stored";
 pub const RECOVERY_CLOSE: &str = "recovery-close";

@@ -91,12 +91,33 @@ fn rgba8_of(raw: &azul_core::resources::RawImage) -> Option<Vec<u8>> {
     })
 }
 
+/// The largest wallpaper file that is read (128 MiB).
+#[cfg(all(feature = "materials", not(target_os = "macos")))]
+const MOST_BYTES: u64 = 128 * 1024 * 1024;
+
+/// The bytes of the file at `path`, if it is a file and has at most `most` bytes. The desktop's settings may name anything, also
+/// `/dev/zero`, which has no end.
+#[cfg(all(feature = "materials", not(target_os = "macos")))]
+fn read_picture(path: &std::path::Path, most: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(most + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= most).then_some(bytes)
+}
+
 /// The wallpaper in the image file at `path`, covering `screen` (desktop
 /// points: x, y, width, height).
 #[cfg(all(feature = "materials", not(target_os = "macos")))]
 fn wallpaper_from_file(path: &std::path::Path, screen: [f32; 4]) -> Option<Wallpaper> {
     use azul_layout::image::decode::{decode_raw_image_from_any_bytes, ResultRawImageDecodeImageError};
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = read_picture(path, MOST_BYTES)?;
     let ResultRawImageDecodeImageError::Ok(raw) = decode_raw_image_from_any_bytes(&bytes) else {
         return None;
     };
@@ -453,3 +474,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, feature = "materials", not(target_os = "macos")))]
+#[path = "wallpaper_test.rs"]
+mod file_tests;

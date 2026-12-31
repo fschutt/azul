@@ -141,32 +141,32 @@ fn the_pages_are_laid_where_the_file_says_and_the_copy_goes_after_the_deploy() {
     let dir = folder("lay", &[("art/site/github-pages/index.html", "page"), ("art/site/github-pages/a/b.css", "css"), ("art/site/github-pages/azproxy.json", "old")]);
     let made = dir.join("art/site/github-pages");
     let text = site("docs/build");
-    let laid = lay(&dir, "deploy", &made, &SiteFile::There { text: text.clone(), root: "docs/build".to_string() }).unwrap();
+    let laid = lay(Worker::locked(), &dir, "deploy", &made, &SiteFile::There { text: text.clone(), root: "docs/build".to_string() }).unwrap();
     let place = laid.folder().to_path_buf();
     assert_eq!(fs::read_to_string(place.join("azproxy.json")).unwrap(), text);
     assert_eq!(fs::read_to_string(place.join("docs/build/a/b.css")).unwrap(), "css");
     drop(laid);
     assert!(!place.exists());
-    let laid = lay(&dir, "deploy", &made, &SiteFile::There { text: text.clone(), root: String::new() }).unwrap();
+    let laid = lay(Worker::locked(), &dir, "deploy", &made, &SiteFile::There { text: text.clone(), root: String::new() }).unwrap();
     assert_eq!(fs::read_to_string(laid.folder().join("azproxy.json")).unwrap(), text);
     assert_eq!(fs::read_to_string(made.join("azproxy.json")).unwrap(), "old");
     drop(laid);
     // the commit has none: the one that a job made does not count, whatever its name is spelled like
-    assert!(lay(&dir, "deploy", &made, &NOTHING).unwrap_err().contains("azproxy.json"));
+    assert!(lay(Worker::locked(), &dir, "deploy", &made, &NOTHING).unwrap_err().contains("azproxy.json"));
     fs::remove_file(made.join("azproxy.json")).unwrap();
     fs::write(made.join("sdt.toml"), "old").unwrap();
-    assert!(lay(&dir, "deploy", &made, &NOTHING).unwrap_err().contains("sdt.toml"));
+    assert!(lay(Worker::locked(), &dir, "deploy", &made, &NOTHING).unwrap_err().contains("sdt.toml"));
     fs::remove_file(made.join("sdt.toml")).unwrap();
     // another spelling counts where the disk takes it for the name: what matters is what azproxy finds in the copy
     for name in ["Azproxy.JSON", "azproxy.j\u{17f}on", "\u{17f}dt.toml"] {
         fs::write(made.join(name), "old").unwrap();
-        match lay(&dir, "deploy", &made, &NOTHING) {
+        match lay(Worker::locked(), &dir, "deploy", &made, &NOTHING) {
             Ok(laid) => assert!(["azproxy.json", "sdt.toml"].iter().all(|known| fs::symlink_metadata(laid.folder().join(known)).is_err()), "{name}"),
             Err(why) => assert!(why.contains("a job made the"), "{name}: {why}"),
         }
         fs::remove_file(made.join(name)).unwrap();
     }
     // azproxy writes into the copy, and the artifact stays as it was made
-    let laid = lay(&dir, "deploy", &made, &NOTHING).unwrap();
+    let laid = lay(Worker::locked(), &dir, "deploy", &made, &NOTHING).unwrap();
     assert!(laid.folder().join("a/b.css").is_file() && laid.folder() != made);
 }

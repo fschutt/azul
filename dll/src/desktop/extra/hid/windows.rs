@@ -170,7 +170,8 @@ pub fn handle_wm_input(
             return;
         }
 
-        let raw = &*(buf.as_ptr() as *const RAWINPUTHID);
+        // A copy: the bytes of a `Vec<u8>` may begin at any address, a struct may not.
+        let raw = core::ptr::read_unaligned(buf.as_ptr().cast::<RAWINPUTHID>());
         if raw.header.dwType != RIM_TYPEHID {
             return;
         }

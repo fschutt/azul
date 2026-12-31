@@ -8,8 +8,8 @@ use azlin_regbase::{Place, Way};
 use azlin_seams::{AccountKind, ByteCount, ChainSeq, Epoch, MemberKind, RestoreEpoch};
 
 use super::kit::{
-    account, at, carry_op, delegate_key, device, device_add_op, device_remove_op, genesis_op, group, hash, key, keys,
-    member, passkeys_op, rekey_op, seal_key, secret_hash, ways_op,
+    account, at, carry_op, delegate_key, device, device_add_op, device_remove_op, genesis_op,
+    group, hash, key, keys, member, passkeys_op, rekey_op, seal_key, secret_hash, ways_op,
 };
 use crate::codec::entry_bytes;
 use crate::decode::DecodedEntry;

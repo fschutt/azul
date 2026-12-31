@@ -8,8 +8,8 @@
 //! | file | what |
 //! |---|---|
 //! | `place.rs` | the space: its lists and keys on this device, its drive, the names of its logs |
-//! | `log.rs` | a log: reads on, sends, follows a signed restore, says what is wrong |
-//! | `fetch.rs` | reads on through the pages and the packs |
+//! | `log.rs` | a log: reads on, asks another server when one shows something wrong, sends, follows a signed restore, says what is wrong |
+//! | `fetch.rs` | reads on through the pages and the packs of one server |
 //! | `lines.rs` | what each place says |
 //! | `judge.rs` | whether a record counts |
 //! | `text.rs` | the words of a message and the seal around them |

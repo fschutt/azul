@@ -26,6 +26,20 @@ fn job<'a>(verdicts: &'a Verdicts, key: &str) -> &'a JobVerdict {
     verdicts.jobs.iter().find(|j| j.job == key).unwrap_or_else(|| panic!("no job {key}"))
 }
 
+/// One command for each line: each is shown with its own line, and the script is not read again for each. With 40,000 lines that would be minutes.
+#[test]
+fn a_script_with_a_finding_on_each_line_names_the_line_of_each() {
+    let script: String = (0..40_000).map(|n| format!("          /opt/none{n} go \\\n            on\n")).collect();
+    let workflow = workflow::read(&format!("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: |\n{script}"), "t.yml", &Options::default()).unwrap();
+    let mut steps = Steps::new(&workflow);
+    for n in [0, 7, 39_999] {
+        assert_eq!(steps.command("a", Some(0), &format!("none{n}"), None), format!("/opt/none{n} go on"));
+        assert_eq!(steps.command("a", Some(0), &format!("other|/opt/none{n}"), None), format!("/opt/none{n} go on"));
+    }
+    assert!((0..40_000).all(|n| steps.command("a", Some(0), &format!("none{n}"), None).starts_with("/opt/none")));
+    assert_eq!(steps.command("a", Some(0), "none", Some("none7 ")), "/opt/none0 go on");
+}
+
 #[test]
 fn a_cell_of_a_matrix_is_judged_by_what_it_asks_itself() {
     let verdicts = judged("jobs:\n  all:\n    runs-on: ubuntu-22.04\n    strategy:\n      matrix:\n        ruby: ['4.0', '3.3', '2.7']\n    steps:\n      - uses: ruby/setup-ruby@v1\n        with:\n          ruby-version: ${{ matrix.ruby }}\n      - run: ls\n");
@@ -263,8 +277,8 @@ fn a_linux_step_needs_a_native_node_and_the_fix_is_the_line_that_lists_its_progr
     let vm = job(&verdicts, "vm");
     let blocker = vm.blockers.iter().find(|b| b.lane == Lane::Native).unwrap_or_else(|| panic!("{:?}", vm.blockers));
     assert!(blocker.what.contains("@linux qemu-system-x86_64"), "{blocker:?}");
-    assert!(blocker.why.contains("[reason: kernel]") && blocker.why.contains("azci native allow linux qemu-system-x86_64"), "{blocker:?}");
-    assert!(blocker.fix.ends_with("azci native allow linux qemu-system-x86_64"), "{}", blocker.fix);
+    assert!(blocker.why.contains("[reason: kernel]") && blocker.why.contains("azci native allow linux qemu-system-x86_64 --repo OWNER/NAME"), "{blocker:?}");
+    assert!(blocker.fix.ends_with("azci native allow linux qemu-system-x86_64 --repo OWNER/NAME"), "{}", blocker.fix);
     assert_eq!(Lane::Native.phrase(), "needs a native node");
 }
 
@@ -275,7 +289,7 @@ fn a_linux_step_that_starts_an_iso_names_the_device_next_to_the_list() {
     let blocker = vm.blockers.iter().find(|b| b.lane == Lane::Native).unwrap_or_else(|| panic!("{:?}", vm.blockers));
     assert!(blocker.why.contains("needs /dev/kvm") && blocker.why.contains("[reason: kernel]"), "{blocker:?}");
     assert!(blocker.fix.starts_with("a Linux node with /dev/kvm (azci kvm test) runs it"), "{}", blocker.fix);
-    assert!(blocker.fix.ends_with("azci native allow linux qemu-system-x86_64"), "{}", blocker.fix);
+    assert!(blocker.fix.ends_with("azci native allow linux qemu-system-x86_64 --repo OWNER/NAME --with kvm"), "{}", blocker.fix);
 }
 
 #[test]

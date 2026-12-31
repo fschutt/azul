@@ -67,6 +67,8 @@ pub struct State {
     pub orders: u32,
     /// The public keys of the accounts that were ended.
     pub ended: Vec<Vec<u8>>,
+    /// The certificates that were taken back, each with the public key that asked for it.
+    pub revoked: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 /// The proof of one name.
@@ -120,6 +122,7 @@ pub fn ca(zone: &Zone) -> Ca {
             ari_retry_after: None,
             orders: 0,
             ended: Vec::new(),
+            revoked: Vec::new(),
         }),
     }
 }
@@ -219,7 +222,7 @@ impl State {
                 if let Some(terms) = self.terms {
                     meta.insert("termsOfService".to_string(), Value::String(terms.to_string()));
                 }
-                let mut body = serde_json::json!({ "newNonce": format!("{CA}/nonce"), "newAccount": format!("{CA}/new-acct"), "newOrder": format!("{CA}/new-order"), "meta": Value::Object(meta) });
+                let mut body = serde_json::json!({ "newNonce": format!("{CA}/nonce"), "newAccount": format!("{CA}/new-acct"), "newOrder": format!("{CA}/new-order"), "revokeCert": format!("{CA}/revoke"), "meta": Value::Object(meta) });
                 if self.ari {
                     body["renewalInfo"] = Value::String(format!("{CA}/renewal"));
                 }
@@ -320,6 +323,19 @@ impl State {
                 assert_eq!(payload.unwrap()["status"], "deactivated");
                 self.ended.push(public);
                 self.reply(200, "{\"status\":\"deactivated\"}", None, None)
+            }
+            "/revoke" => {
+                let payload = payload.unwrap();
+                let certificate = unbase64(payload["certificate"].as_str().unwrap(), true).unwrap();
+                if self.revoked.iter().any(|(known, _)| *known == certificate) {
+                    return self.answer(problem(400, "alreadyRevoked", "certificate already revoked"));
+                }
+                // The key of the certificate is in it, and only who has the other half may speak.
+                if !by_jwk || payload["reason"] != 1 || !certificate.windows(public.len()).any(|window| window == &public[..]) {
+                    return self.answer(problem(403, "unauthorized", "the key is not the one of the certificate"));
+                }
+                self.revoked.push((certificate, public));
+                self.reply(200, "", None, None)
             }
             "/new-order" => {
                 if self.rate_limited {

@@ -1,10 +1,10 @@
-//! What this computer has seen of the updates: the number of the root and of the release key, the date of the newest list, and the newest
-//! version of an app that was installed. They only go up. They are what refuses an old list with an old key, so a file that cannot be
-//! read is an error and never a fresh start.
+//! What this computer has seen of the updates: the number of the root and of the release key, the date of the newest list, the highest level
+//! of documents that a list named, and the newest version of an app that was installed. They only go up. They are what refuses an old list
+//! with an old key, so a file that cannot be read is an error and never a fresh start.
 //!
 //! ```text
 //! <azlin>/apps/.updates/all/update-state.json              the root and the release key
-//! <azlin>/apps/.updates/<channel>/update-state.json        the date of the list of one channel
+//! <azlin>/apps/.updates/<channel>/update-state.json        the date of the list of one channel, and its level of documents
 //! <azlin>/apps/<app>/state/<channel>/update-state.json     the version of one app from one channel
 //! ```
 //!
@@ -98,6 +98,8 @@ pub struct Marks {
     pub key: u64,
     /// The date of the newest verified list of the channel, seconds since 1970. Also a floor for the clock.
     pub issued: u64,
+    /// The highest level of a shared document that a list of the channel named; 0: none did. An open document asks for it.
+    pub document_level: u16,
     /// The newest version installed from the channel; empty before the first.
     pub version: String,
 }
@@ -119,8 +121,17 @@ struct KeysFile {
 #[derive(Default, Serialize, Deserialize)]
 struct ListFile {
     issued: u64,
+    /// Not in the file while there is none to name.
+    #[serde(default, skip_serializing_if = "is_no_level")]
+    document_level: u16,
     #[serde(flatten)]
     rest: Rest,
+}
+
+/// Whether there is no level to write down. (serde hands out a reference.)
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_no_level(level: &u16) -> bool {
+    *level == 0
 }
 
 /// `<channel>/update-state.json` of one app.
@@ -181,6 +192,7 @@ impl Marks {
             root,
             key: keys.key,
             issued: list.issued,
+            document_level: list.document_level,
             version: seen.version,
         })
     }
@@ -197,6 +209,7 @@ impl Marks {
         }
         self.key = self.key.max(other.key);
         self.issued = self.issued.max(other.issued);
+        self.document_level = self.document_level.max(other.document_level);
         if version::newer(&other.version, &self.version) {
             self.version.clone_from(&other.version);
         }
@@ -233,10 +246,11 @@ impl Marks {
             file.key = after.key;
             write(&path, &file)?;
         }
-        if after.issued != before.issued {
+        if (after.issued, after.document_level) != (before.issued, before.document_level) {
             let path = place.list_file();
             let mut file: ListFile = read_file(&path)?;
             file.issued = after.issued;
+            file.document_level = after.document_level;
             write(&path, &file)?;
         }
         if after.version != before.version {

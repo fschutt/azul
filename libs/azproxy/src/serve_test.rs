@@ -725,6 +725,76 @@ fn a_disk_that_stays_full_is_said_once_and_once_more_when_it_is_over() {
 }
 
 #[test]
+fn the_main_loop_goes_on_while_a_disk_hangs_and_says_so_once() {
+    let seen = |now: u64| Seen { now, connections: Connections { checked: now, open: 0, addresses: Vec::new() }, memory: crate::memory::MemoryPool::new(&Limits::default()).snapshot(now), runs: Vec::new() };
+    // The thread that writes hangs at the disk: nobody takes what comes.
+    let (mut to_the_disk, hanging) = ToTheDisk::new();
+    let lines: Vec<String> = (0..20).filter_map(|now| to_the_disk.hand(seen(now))).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("the disk has not taken the last ones yet"), "{lines:?}");
+    // The disk answers again, and the files are the ones of the proxy.
+    let dir = TempDir::new("azproxy-hang");
+    let store = Store::new(dir.path().join("proxy"));
+    assert_eq!(hanging.recv().unwrap().now, 0);
+    assert!(to_the_disk.hand(seen(20)).unwrap().contains("written again"));
+    drop(to_the_disk);
+    write_what_was_seen(&store, &hanging, &mut Trouble::new("the files"), &mut |line| panic!("{line}"));
+    assert_eq!(Connections::load_fresh(&store, 20).unwrap().checked, 20);
+}
+
+/// RED when the log has a line for every turn of the loop while a disk hangs, or none at all.
+#[test]
+fn a_look_at_the_folders_that_hangs_is_said_once_and_once_more_when_it_is_over() {
+    let began = Instant::now();
+    let mut looks = Looks::new(began);
+    let lines: Vec<String> = (0..300).filter_map(|second| looks.wait(began + Duration::from_secs(second))).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("has not answered for 60 s"), "{lines:?}");
+    let answers = began + Duration::from_secs(300);
+    assert!(looks.over(answers).unwrap().contains("looked at again"));
+    assert_eq!(looks.over(answers + Duration::from_secs(1)), None);
+    assert_eq!(looks.wait(answers + Duration::from_secs(60)), None, "counted from the last look, not from the first");
+    assert!(looks.wait(answers + Duration::from_secs(61)).is_some());
+}
+
+/// RED when a site that comes or goes is not told to the main loop, or is told in every look.
+#[test]
+fn the_looks_say_each_site_that_comes_or_goes_once_and_end_with_the_program() {
+    let dir = TempDir::new("azproxy-looks");
+    let proxy = Store::new(dir.path().join("state"));
+    let clock: Clock = Arc::new(|| 5);
+    let mut started = start(&proxy, &local(0), &Limits::default(), &clock, &mut |_| {}).unwrap();
+    proxy.ensure_site("pages.test").unwrap();
+    let (stop, (says, looks)) = (AtomicBool::new(false), mpsc::channel());
+    let of = |runs: &[Arc<SiteRun>]| runs.iter().map(|run| run.host.clone()).collect::<Vec<_>>();
+    thread::scope(|scope| {
+        let (fleet, flag, folder) = (&mut started.fleet, &stop, &proxy);
+        let thread = scope.spawn(move || look_at_folders(fleet, folder, flag, &says, &mut |_| {}));
+        let (mut came, mut went, mut removed) = (Vec::new(), Vec::new(), false);
+        for _ in 0..200 {
+            let Look::Done { added, gone, runs } = looks.recv_timeout(Duration::from_secs(20)).unwrap() else { panic!("the server is where it was") };
+            came.extend(of(&added));
+            went.extend(of(&gone));
+            if !removed && of(&runs) == ["pages.test"] {
+                removed = true;
+                // Aside and not removed: the thread can write to it at this moment.
+                std::fs::rename(proxy.sites_dir().join("pages.test"), dir.path().join("aside")).unwrap();
+            }
+            if !went.is_empty() {
+                assert!(runs.is_empty());
+                break;
+            }
+        }
+        assert_eq!((came, went), (vec!["pages.test".to_string()], vec!["pages.test".to_string()]));
+        stop.store(true, Ordering::SeqCst);
+        thread.join().unwrap();
+        while looks.try_recv().is_ok() {}
+        assert!(matches!(looks.try_recv(), Err(mpsc::TryRecvError::Disconnected)), "the main loop sees that no look comes any more");
+    });
+    started.stop();
+}
+
+#[test]
 fn a_damaged_list_of_pinned_sites_is_said_at_the_start() {
     let dir = TempDir::new("azproxy-pinned");
     let store = Store::new(dir.path().join("proxy"));

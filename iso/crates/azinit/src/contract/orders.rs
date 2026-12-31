@@ -18,7 +18,8 @@
 //! Example: the operator turns the private network on with a wrong number, and the server cannot be reached any more. Nobody says yes over a new
 //! connection, and ten minutes later the old settings are back.
 
-use azlin_links::PublicLinkId;
+/// For AzCtl, which asks whom a link belongs to.
+pub use azlin_links::PublicLinkId;
 use azlin_mesh::Id;
 use azlin_orders::{
     Attached, Digest, Does, Entry, HexBytes, Keys, NoKeys, OrderSet, PublicKey, Release, Role,
@@ -580,10 +581,7 @@ impl NetChange {
             NetChange::Vswitch(PrivateNet::None) => net.vswitch.state == VlanState::Off,
             NetChange::Vswitch(PrivateNet::Is(wanted)) => {
                 let is = &net.vswitch;
-                is.state == VlanState::Up
-                    && is.vlan_id == Some(wanted.vlan_id)
-                    && is.address.as_ref() == Some(&wanted.address)
-                    && is.mtu == Some(wanted.mtu)
+                is.state == VlanState::Up && is.made_from.as_ref() == Some(wanted)
             }
         }
     }

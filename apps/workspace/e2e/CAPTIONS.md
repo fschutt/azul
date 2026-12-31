@@ -52,10 +52,12 @@ The Domains section on a desktop window (1280 x 800, flora) and the way each dom
 
 1. Domains: each domain with who keeps its names and how many lines need a look, and Add a domain
 2. A domain at a provider that knows our lines: the card names the provider and offers Continue to it; the table shows the lines found and not yet found
-3. A provider that does not know our lines yet but takes a key: the card for the key is the page, and no Connect button
-4. Nobody could be named as the provider: the same checklist, the same way to manage the DNS yourself
-5. The company's own name servers: the Advanced page, the lines are read back from each name server of the zone, and the last look says which answered
-6. A line at the provider that is not the one we need: the card shows what is there now, what it must be after, and Copy the new line
+3. A domain with mail and websites: what it is used for, each a way to its page, and one table of records that says what each is for
+4. A domain that is only for a website: its records, and mail as an offer, not as something that is missing
+5. A provider that does not know our lines yet but takes a key: the card for the key is the page, and no Connect button
+6. Nobody could be named as the provider: the same checklist, the same way to manage the DNS yourself
+7. The company's own name servers: the Advanced page, the lines are read back from each name server of the zone, and the last look says which answered
+8. A line at the provider that is not the one we need: the card shows what is there now, what it must be after, and Copy the new line
 
 ## workspace_desktop_advanced
 
@@ -100,21 +102,13 @@ What lies over the page on a desktop window (1280 x 800, flora), as dialogs: the
 
 ## workspace_desktop_address
 
-Page 4 of the first setup on a desktop window (1280 x 800, flora), who looks after your domain: the field and Look it up, the one sentence that says who sold the domain and where its names are, a tile for each company with Cloudflare first and the reason under it, the company the lookup chose marked, and the three plain lines. Then a company the app does not know, a name that is wanted with the answers and the sellers' buttons, and the screen that waits for the name.
+Page 1 of the first setup on a desktop window (1280 x 800, flora), who looks after your domain: the field and Look it up, the one sentence that says who sold the domain and where its names are, a tile for each company with Cloudflare first and the reason under it, the company the lookup chose marked, and the three plain lines. Then a company the app does not know, a name that is wanted with the answers and the sellers' buttons, and the screen that waits for the name.
 
 1. Who looks after your domain: the field, the tiles with Cloudflare first, and the three plain lines
 2. After Look it up: sold by Namecheap, its DNS is at Cloudflare, Cloudflare is chosen and the button names it
 3. A company the app does not know: the name servers are shown, nothing is guessed, the lines are copied by hand
 4. I have no domain yet: four names checked with the answers, the newest one open with the sellers' buttons
 5. Waiting for the name: what the last look found, Look now, and Back to the list
-
-## workspace_desktop_quick
-
-The quick check of the first setup on a desktop window (1280 x 800, flora): at the foot of the storage page, the web address page and the key page one question with two answers. It is no quiz and it cannot fail. The right answer gets a green mark and a line that says so, the other one gets a kind line that gives the answer, and the page goes on either way. It is there so the user stops and reads.
-
-1. Storage: if you skip this, where is your mail? The right answer is pressed, and the line says you can add storage later in Settings
-2. Web address: which part of ben@shop.example is the web address? The right answer is pressed
-3. Key: is the public half a secret? The other answer is pressed, and the kind line says what is true
 
 ## workspace_desktop_cloudflare
 
@@ -235,7 +229,7 @@ The Groups tab of the People section on a desktop window (1280 x 800, flora): th
 
 The Permissions tab of the People section on a desktop window (1280 x 800, flora), read only: what each role of the workspace may do, what each role in a group may do, and the notes that go with them.
 
-1. Permissions: the five things a role of the workspace may do, the nine things in a group, and the four notes
+1. Permissions: the five things a role of the workspace may do, the ten things in a group, and the four notes
 
 ## workspace_desktop_people_sheets
 
@@ -366,22 +360,19 @@ Deploy to AzPages of AzDrive on a desktop window (1280 x 800, flora), as dialogs
 
 ## workspace_desktop_first_setup
 
-The first setup on a desktop window (1280 x 800, flora): thirteen pages in plain words, one idea each, the rail of the seven chapters on the left showing where you are, Back and one button at the foot, and Stop for now that keeps every answer. Then Welcome back.
+The first setup on a desktop window (1280 x 800, flora): ten pages in plain words, one idea each, the rail of the five chapters on the left showing where you are, Back and one button at the foot, and Stop for now that keeps every answer. Then Welcome back.
 
-1. Step 1 of 13, Welcome
-2. Step 2 of 13, What do you want to do
-3. Step 3 of 13, Where should your mail be kept safe
-4. Step 4 of 13, Which web address
-5. Step 5 of 13, Your server
-6. Step 6 of 13, The key
-7. Step 7 of 13, Is this your server
-8. Step 8 of 13, Checking your server
-9. Step 9 of 13, Setting up the mail program
-10. Step 10 of 13, Add the lines to your web address
-11. Step 11 of 13, Waiting for the internet
-12. Step 12 of 13, Your first address
-13. Step 13 of 13, You are set up
-14. Welcome back: the user stopped at step 7 and everything answered is still there, Continue or Start again
+1. Step 1 of 10, Your domain
+2. Step 2 of 10, Your server
+3. Step 3 of 10, The key
+4. Step 4 of 10, Is this your server
+5. Step 5 of 10, Checking your server
+6. Step 6 of 10, Setting up the mail program
+7. Step 7 of 10, Add the lines to your web address
+8. Step 8 of 10, Waiting for the internet
+9. Step 9 of 10, Your first address
+10. Step 10 of 10, You are set up
+11. Welcome back: the user stopped at step 4 and everything answered is still there, Continue or Start again
 
 ## workspace_phone_overview
 
@@ -434,10 +425,12 @@ The Domains section on the phone's layout (Pixel 8, 412 x 915, flora) and the wa
 
 1. Domains: each domain with who keeps its names and how many lines need a look, and Add a domain
 2. A domain at a provider that knows our lines: the card names the provider and offers Continue to it; the table shows the lines found and not yet found
-3. A provider that does not know our lines yet but takes a key: the card for the key is the page, and no Connect button
-4. Nobody could be named as the provider: the same checklist, the same way to manage the DNS yourself
-5. The company's own name servers: the Advanced page, the lines are read back from each name server of the zone, and the last look says which answered
-6. A line at the provider that is not the one we need: the card shows what is there now, what it must be after, and Copy the new line
+3. A domain with mail and websites: what it is used for, each a way to its page, and one table of records that says what each is for
+4. A domain that is only for a website: its records, and mail as an offer, not as something that is missing
+5. A provider that does not know our lines yet but takes a key: the card for the key is the page, and no Connect button
+6. Nobody could be named as the provider: the same checklist, the same way to manage the DNS yourself
+7. The company's own name servers: the Advanced page, the lines are read back from each name server of the zone, and the last look says which answered
+8. A line at the provider that is not the one we need: the card shows what is there now, what it must be after, and Copy the new line
 
 ## workspace_phone_advanced
 
@@ -482,21 +475,13 @@ What lies over the page on the phone's layout (Pixel 8, 412 x 915, flora), as bo
 
 ## workspace_phone_address
 
-Page 4 of the first setup on the phone's layout (Pixel 8, 412 x 915, flora), who looks after your domain: the field and Look it up, the one sentence that says who sold the domain and where its names are, a tile for each company with Cloudflare first and the reason under it, the company the lookup chose marked, and the three plain lines. Then a company the app does not know, a name that is wanted with the answers and the sellers' buttons, and the screen that waits for the name.
+Page 1 of the first setup on the phone's layout (Pixel 8, 412 x 915, flora), who looks after your domain: the field and Look it up, the one sentence that says who sold the domain and where its names are, a tile for each company with Cloudflare first and the reason under it, the company the lookup chose marked, and the three plain lines. Then a company the app does not know, a name that is wanted with the answers and the sellers' buttons, and the screen that waits for the name.
 
 1. Who looks after your domain: the field, the tiles with Cloudflare first, and the three plain lines
 2. After Look it up: sold by Namecheap, its DNS is at Cloudflare, Cloudflare is chosen and the button names it
 3. A company the app does not know: the name servers are shown, nothing is guessed, the lines are copied by hand
 4. I have no domain yet: four names checked with the answers, the newest one open with the sellers' buttons
 5. Waiting for the name: what the last look found, Look now, and Back to the list
-
-## workspace_phone_quick
-
-The quick check of the first setup on the phone's layout (Pixel 8, 412 x 915, flora): at the foot of the storage page, the web address page and the key page one question with two answers. It is no quiz and it cannot fail. The right answer gets a green mark and a line that says so, the other one gets a kind line that gives the answer, and the page goes on either way. It is there so the user stops and reads.
-
-1. Storage: if you skip this, where is your mail? The right answer is pressed, and the line says you can add storage later in Settings
-2. Web address: which part of ben@shop.example is the web address? The right answer is pressed
-3. Key: is the public half a secret? The other answer is pressed, and the kind line says what is true
 
 ## workspace_phone_cloudflare
 
@@ -617,7 +602,7 @@ The Groups tab of the People section on the phone's layout (Pixel 8, 412 x 915, 
 
 The Permissions tab of the People section on the phone's layout (Pixel 8, 412 x 915, flora), read only: what each role of the workspace may do, what each role in a group may do, and the notes that go with them.
 
-1. Permissions: the five things a role of the workspace may do, the nine things in a group, and the four notes
+1. Permissions: the five things a role of the workspace may do, the ten things in a group, and the four notes
 
 ## workspace_phone_people_sheets
 
@@ -728,22 +713,19 @@ Deploy to AzPages of AzDrive on the phone's layout (Pixel 8, 412 x 915, flora), 
 
 ## workspace_phone_first_setup
 
-The first setup on the phone's layout (Pixel 8, 412 x 915, flora): thirteen pages in plain words, one idea each, the same pages in one column with no rail on the left, Back and one button at the foot, and Stop for now that keeps every answer. Then Welcome back.
+The first setup on the phone's layout (Pixel 8, 412 x 915, flora): ten pages in plain words, one idea each, the same pages in one column with no rail on the left, Back and one button at the foot, and Stop for now that keeps every answer. Then Welcome back.
 
-1. Step 1 of 13, Welcome
-2. Step 2 of 13, What do you want to do
-3. Step 3 of 13, Where should your mail be kept safe
-4. Step 4 of 13, Which web address
-5. Step 5 of 13, Your server
-6. Step 6 of 13, The key
-7. Step 7 of 13, Is this your server
-8. Step 8 of 13, Checking your server
-9. Step 9 of 13, Setting up the mail program
-10. Step 10 of 13, Add the lines to your web address
-11. Step 11 of 13, Waiting for the internet
-12. Step 12 of 13, Your first address
-13. Step 13 of 13, You are set up
-14. Welcome back: the user stopped at step 7 and everything answered is still there, Continue or Start again
+1. Step 1 of 10, Your domain
+2. Step 2 of 10, Your server
+3. Step 3 of 10, The key
+4. Step 4 of 10, Is this your server
+5. Step 5 of 10, Checking your server
+6. Step 6 of 10, Setting up the mail program
+7. Step 7 of 10, Add the lines to your web address
+8. Step 8 of 10, Waiting for the internet
+9. Step 9 of 10, Your first address
+10. Step 10 of 10, You are set up
+11. Welcome back: the user stopped at step 4 and everything answered is still there, Continue or Start again
 
 ## workspace_desktop_upgrade_card
 

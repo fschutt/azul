@@ -9,10 +9,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use azlin_erasure::{KeyHalf, SetOfWays};
 use azlin_regbase::{
     AccountId, DayStart, DeviceId, LeaderTime, MemberId, SealedBlob, SignerId, SmallText, Way,
 };
-use azlin_seams::ChainSeq;
+use azlin_seams::{ChainSeq, RestoreEpoch};
 use azlin_teamlog as log;
 use azlin_teamlog::{Actor, Effects, Op, RegistryDelta, TeamState, WaitEnd, Waiting};
 use azlin_wire::values::SealedNote;
@@ -29,13 +30,15 @@ use crate::events::{Audience, DerivedEvent, Effect, EventKind, EventSubject, Log
 use crate::groups::{day_not_before, group_changes, GroupWrite};
 use crate::policy::of_team::min_client;
 use crate::policy::{AccountPolicy, PolicyRest};
-use crate::restore::out::{out_since_then, removed, stays_out};
+use crate::restore::out::{gone_by, newest_ways, out_since_then, removed, stays_out};
 use crate::rows::{
     AccountRow, AppFacts, AppScopes, DeviceRow, DeviceState, EnrolledBy, GroupKind, GroupRole,
     GroupState, LogAction, LogActor, MemberRow, MemberState, RevocationSubject, RevokeReason,
 };
 use crate::store::{Change, Overlay, RegistryRead};
-use crate::team_rows::{TeamFact, TeamKey, TeamRowKey, TeamRowOf, WayRow};
+use crate::team_rows::{
+    GoneBy, GoneKey, NewestWays, TeamFact, TeamKey, TeamRowKey, TeamRowOf, WayRow, WaysStand,
+};
 
 /// Why the rows of an entry cannot be written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +82,12 @@ pub(super) fn waits(state: &TeamState) -> Waits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Cause {
     /// An entry that has just come.
-    Entry { seq: ChainSeq, by: log::Signer },
+    Entry {
+        seq: ChainSeq,
+        by: log::Signer,
+        /// The newest restore that it names.
+        restore: RestoreEpoch,
+    },
     /// The time: these effects are those of orders that waited, and each of them begins with its [`RegistryDelta::WaitingOver`].
     Time,
 }
@@ -90,6 +98,18 @@ struct Done {
     seq: ChainSeq,
     by: LogActor,
     member: Option<MemberId>,
+    /// The newest restore that the entry names.
+    restore: RestoreEpoch,
+    asked: Asked,
+}
+
+/// Whether the one who signed the entry was in when it began to count.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    BySomebodyWhoIsIn,
+    /// The list beside the off-site copies says that he is out, and the log of the copy does not know that. No server takes an entry from him, but
+    /// one of his can have waited in the copy.
+    BySomebodyWhoIsOut,
 }
 
 /// The order whose effects begin here. An order that ends because another one counts is in the middle of the effects of that one.
@@ -183,9 +203,15 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
         cause: Cause,
     ) -> Result<(), NotTaken> {
         let mut done = match cause {
-            Cause::Entry { seq, by } => {
+            Cause::Entry { seq, by, restore } => {
                 let (by, member) = by_signer(state, &by);
-                Some(Done { seq, by, member })
+                Some(Done {
+                    seq,
+                    by,
+                    member,
+                    restore,
+                    asked: Asked::BySomebodyWhoIsIn,
+                })
             }
             Cause::Time => None,
         };
@@ -196,6 +222,8 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
                     seq: waited.place.seq,
                     by,
                     member,
+                    restore: waited.place.restores,
+                    asked: self.who_asked(&waited.by)?,
                 });
             }
             let done = done.ok_or(broken("team_log_change_without_an_order"))?;
@@ -327,14 +355,16 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
                 log::RevocationSubject::Device(device) => self.device_out(device, *wipe),
                 log::RevocationSubject::Member(member) => self.member_out(member),
             },
-            RegistryDelta::RecoveryWays { member, .. } => self.ways(member, state),
+            RegistryDelta::RecoveryWays { member, .. } => self.ways(member, state, done),
+            RegistryDelta::Delegation { key, delegation } => {
+                self.delegate(key, delegation.as_ref(), done)
+            }
             RegistryDelta::DeviceRefused(refused) => self.device_refused(refused),
             RegistryDelta::Waiting(waiting) => self.begins_to_wait(waiting),
             RegistryDelta::WaitingOver { seq, how } => self.waited(before.get(seq), *how),
-            // Three things that the log says and that no column repeats: which keys sign for the account, when the files of a former
-            // member may be opened, and what the account has paid for, which comes to the registry with a paper of its own.
-            RegistryDelta::Delegation { .. }
-            | RegistryDelta::EscrowOpen(_)
+            // Two things that the log says and that no column repeats: when the files of a former member may be opened, and what the account
+            // has paid for, which comes to the registry with a paper of its own.
+            RegistryDelta::EscrowOpen(_)
             | RegistryDelta::EscrowOpenStopped(_)
             | RegistryDelta::AccountEntitlement(_) => Ok(()),
             // The row is `Deleting` since the order came, and the regular work names it when its day is there. Whoever erases the files
@@ -393,25 +423,115 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
     }
 
     /// The public keys of the ways back that count now. The row of a way that is not in the set any more goes.
-    fn ways(&mut self, member: &MemberId, state: &TeamState) -> Result<(), NotTaken> {
+    ///
+    /// After a restore an older set can begin to count in the log of the copy. Then nobody comes in with it.
+    fn ways(&mut self, member: &MemberId, state: &TeamState, done: &Done) -> Result<(), NotTaken> {
         let set = state.member(member).and_then(|row| row.recovery.as_ref());
+        let Some(set) = set else {
+            // The person is out, and that has a line of its own beside the copies.
+            self.no_way(member)?;
+            self.drop(TeamRowKey::Newest(*member))?;
+            return Ok(());
+        };
+        let this = SetOfWays::new(done.restore, set.number);
+        let held = newest_ways(&self.seen, &self.account, member)?;
+        let stand = match (&held, done.asked) {
+            (_, Asked::BySomebodyWhoIsOut) => WaysStand::Closed,
+            (Some(held), Asked::BySomebodyWhoIsIn)
+                if held.stand == WaysStand::Closed && held.set > this =>
+            {
+                WaysStand::Closed
+            }
+            (Some(_) | None, Asked::BySomebodyWhoIsIn) => WaysStand::Open,
+        };
+        match stand {
+            WaysStand::Closed => self.no_way(member)?,
+            WaysStand::Open => self.these_ways(member, set)?,
+        }
+        let newest = match held {
+            Some(held) if held.set > this => NewestWays { stand, ..held },
+            Some(_) | None => NewestWays {
+                member: *member,
+                set: this,
+                day: self.today(),
+                stand,
+            },
+        };
+        self.fact(TeamFact::Newest(newest));
+        Ok(())
+    }
+
+    fn these_ways(&mut self, member: &MemberId, set: &log::WaySet) -> Result<(), StoreError> {
         for way in [Way::Code, Way::Contacts] {
-            match set.and_then(|set| Some((set, set.ways.get(&way)?))) {
-                Some((set, keys)) => self.put(Change::PutTeamRow(TeamRowOf {
-                    account: self.account,
-                    fact: TeamFact::Way(WayRow {
-                        member: *member,
-                        way,
-                        number: set.number,
-                        keys: keys.clone(),
-                        log_seq: set.log_seq,
-                    }),
+            match set.ways.get(&way) {
+                Some(keys) => self.fact(TeamFact::Way(WayRow {
+                    member: *member,
+                    way,
+                    number: set.number,
+                    keys: keys.clone(),
+                    log_seq: set.log_seq,
                 })),
                 None => self.drop(TeamRowKey::Way {
                     member: *member,
                     way,
                 })?,
             }
+        }
+        Ok(())
+    }
+
+    fn no_way(&mut self, member: &MemberId) -> Result<(), StoreError> {
+        for way in [Way::Code, Way::Contacts] {
+            self.drop(TeamRowKey::Way {
+                member: *member,
+                way,
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Whether somebody whose order has waited is out by the list beside the copies.
+    fn who_asked(&self, actor: &Actor) -> Result<Asked, StoreError> {
+        let is_out = |subject| Ok::<bool, StoreError>(stays_out(&self.seen, &subject)?.is_some());
+        let person = |member: &MemberId| is_out(RevocationSubject::Member(self.account, *member));
+        let out = match actor {
+            Actor::Device { device, member } => {
+                is_out(RevocationSubject::Device(*device))? || person(member)?
+            }
+            Actor::Recovery { member, .. } => {
+                let ways = newest_ways(&self.seen, &self.account, member)?;
+                ways.is_some_and(|ways| ways.stand == WaysStand::Closed) || person(member)?
+            }
+            // Neither of them brings a way back.
+            Actor::Delegate(_) | Actor::Payments => false,
+        };
+        Ok(if out {
+            Asked::BySomebodyWhoIsOut
+        } else {
+            Asked::BySomebodyWhoIsIn
+        })
+    }
+
+    /// A key signs for the account, or it does so no more. The log says which ones do. The row is only for those that are out, because the list
+    /// beside the copies is written from it.
+    fn delegate(
+        &mut self,
+        key: &SignerId,
+        delegation: Option<&log::Delegation>,
+        done: &Done,
+    ) -> Result<(), NotTaken> {
+        let half = KeyHalf::from(key);
+        let row = TeamRowKey::Gone(half);
+        match (delegation, gone_by(&self.seen, &self.account, &half)?) {
+            // It was out before the storage came back, and stays so.
+            (_, Some(GoneBy::TheList)) => {}
+            (Some(_), Some(GoneBy::TheLog) | None) => self.drop(row)?,
+            (None, Some(GoneBy::TheLog) | None) => self.fact(TeamFact::Gone(GoneKey {
+                key: half,
+                entry: Some(done.seq.get()),
+                day: self.today(),
+                by: GoneBy::TheLog,
+            })),
         }
         Ok(())
     }
@@ -793,16 +913,17 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
     }
 
     pub(super) fn key(&mut self, key: TeamKey) {
-        self.put(Change::PutTeamRow(TeamRowOf {
-            account: self.account,
-            fact: TeamFact::Key(key),
-        }));
+        self.fact(TeamFact::Key(key));
     }
 
     pub(super) fn note(&mut self, device: DeviceId, note: SealedNote) {
+        self.fact(TeamFact::Note(device, note));
+    }
+
+    fn fact(&mut self, fact: TeamFact) {
         self.put(Change::PutTeamRow(TeamRowOf {
             account: self.account,
-            fact: TeamFact::Note(device, note),
+            fact,
         }));
     }
 
@@ -867,6 +988,7 @@ enum Shows {
 fn what_the_rows_show(order: &Op) -> Shows {
     match order {
         Op::AccountDelete => Shows::Deleting,
+        Op::OrderCarry { order } => what_the_rows_show(&order.says().op),
         Op::Genesis { .. }
         | Op::DeviceAdd { .. }
         | Op::DeviceRemove { .. }

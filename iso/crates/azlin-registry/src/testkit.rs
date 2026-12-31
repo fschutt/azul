@@ -1446,18 +1446,20 @@ pub fn golden_changes() -> Vec<Change> {
         },
     ];
     let anchors = AnchorSet {
-        payments: vec![KeyWindow {
-            public: filler_signer(0xe2),
-            not_before: UnixTime::from_secs(1_700_000_000),
-            not_after: None,
-            revoked_from: None,
-        }],
-        operator: vec![KeyWindow {
-            public: filler_signer(0xe3),
-            not_before: UnixTime::from_secs(1_700_000_000),
-            not_after: Some(UnixTime::from_secs(1_900_000_000)),
-            revoked_from: Some(UnixTime::from_secs(1_850_000_000)),
-        }],
+        payments: vec![
+            KeyWindow {
+                public: filler_signer(0xe2),
+                not_before: UnixTime::from_secs(1_700_000_000),
+                not_after: None,
+                revoked_from: None,
+            },
+            KeyWindow {
+                public: filler_signer(0xe3),
+                not_before: UnixTime::from_secs(1_700_000_000),
+                not_after: Some(UnixTime::from_secs(1_900_000_000)),
+                revoked_from: Some(UnixTime::from_secs(1_850_000_000)),
+            },
+        ],
         identity: vec![(
             MetaGroupId::FIRST,
             KeyWindow {

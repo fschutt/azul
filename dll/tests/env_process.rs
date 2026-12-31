@@ -74,31 +74,26 @@ fn the_real_environment_reaches_the_settings_once() {
     // An environment that asked for things: each variable lands in its field.
     let asked = probe(&[
         ("AZ_BACKEND", "headless"),
-        ("AZ_HEADLESS_SNAPSHOT_PATH", "/tmp/azul-probe.png"),
-        ("AZ_HIT_DEBUG", "1"),
         ("AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER", "1"),
-        ("AZ_NO_DL_PATCH", "1"),
-        ("AZ_DENSE_TEXT", "verify"),
-        ("AZ_TEXT_HINTING", "0"),
-        ("AZ_WR_ATLAS_SIZE", "2048"),
+        ("AZ_DEV", "headless-snapshot-path=/tmp/azul-probe.png hit-debug no-dl-patch dense-text=verify wr-atlas-size=2048"),
     ]);
     assert!(asked.contains("backend=Some(\"headless\")"), "{asked}");
-    // Only a build that a script can drive writes a picture of the window to a file.
-    let scripting = cfg!(any(feature = "debug-server", feature = "e2e-scripting"));
-    assert_eq!(
-        asked.contains("headless_snapshot=Some(\"/tmp/azul-probe.png\")"),
-        scripting,
-        "{asked}"
-    );
-    assert!(asked.contains("hit_debug=true"), "{asked}");
     assert!(asked.contains("exit_after_first_frame=true"), "{asked}");
-    assert!(asked.contains("patching=false"), "AZ_NO_DL_PATCH: {asked}");
-    assert!(
-        asked.contains("dense_text=Verify"),
-        "AZ_DENSE_TEXT: {asked}"
-    );
-    assert!(asked.contains("hinting=false"), "AZ_TEXT_HINTING: {asked}");
-    assert!(asked.contains("atlas=2048"), "AZ_WR_ATLAS_SIZE: {asked}");
+    // The switches of AZ_DEV count in a build that a script can drive. The library that ships keeps its defaults: it writes no picture of
+    // a window into a file that a variable names.
+    let scripted = cfg!(any(feature = "debug-server", feature = "e2e-scripting"));
+    for switched in [
+        "headless_snapshot=Some(\"/tmp/azul-probe.png\")",
+        "hit_debug=true",
+        "patching=false",
+        "dense_text=Verify",
+        "atlas=2048",
+    ] {
+        assert_eq!(asked.contains(switched), scripted, "{switched}: {asked}");
+    }
+    // A switch as a variable of its own has no effect in any build.
+    let old = probe(&[("AZ_HIT_DEBUG", "1"), ("AZ_WR_ATLAS_SIZE", "2048"), ("AZ_NO_DL_PATCH", "1")]);
+    assert!(old.contains("hit_debug=false") && old.contains("atlas=1024") && old.contains("patching=true"), "{old}");
 
     // An empty environment uses all default settings (default shipped behavior).
     let none = probe(&[]);

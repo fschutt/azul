@@ -312,6 +312,9 @@ pub(crate) enum PathRefusal {
     Absolute,
     /// It has a component `..`.
     LeavesTheFolder,
+    /// Windows opens something else than a file with this name: a device (`con.txt`) or a second
+    /// content of another file (`a.txt:x`). Only refused there.
+    NoFileOnWindows,
 }
 
 /// The components of a path below a folder, whichever separator it is written with (empty ones and
@@ -334,10 +337,30 @@ pub(crate) fn components_below(path: &str) -> Result<Vec<&str>, PathRefusal> {
             up if up.starts_with("..") && up.trim_end_matches([' ', '.']).is_empty() => {
                 return Err(PathRefusal::LeavesTheFolder);
             }
+            name if cfg!(windows) && !names_a_file_on_windows(name) => {
+                return Err(PathRefusal::NoFileOnWindows);
+            }
             name => components.push(name),
         }
     }
     Ok(components)
+}
+
+/// Whether Windows makes a file with this name. `NUL`, `con.txt` and `Com1 .log` are devices there,
+/// whatever the folder and the ending; `10:30.txt` is a stream called `30.txt` of a file called `10`.
+pub(crate) fn names_a_file_on_windows(component: &str) -> bool {
+    if component.contains(':') {
+        return false;
+    }
+    let stem = component.split('.').next().unwrap_or(component).trim_end_matches(' ').to_ascii_uppercase();
+    let numbered = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
+    let is_a_port = matches!(
+        numbered,
+        // Windows reads the raised digits as digits
+        Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "\u{b9}" | "\u{b2}" | "\u{b3}")
+    );
+    let is_a_device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$");
+    !is_a_port && !is_a_device
 }
 
 /// Whether a component of a path leads to a drive: `C:` everywhere, `C:x` on Windows, where it leaves the
@@ -1804,10 +1827,17 @@ mod autotest_generated {
             ("..hidden/x", vec!["..hidden", "x"]),
             ("./a//b/", vec!["a", "b"]),
             ("a\\b.txt", vec!["a", "b.txt"]),
-            ("10:30 notes/ab:c", vec!["10:30 notes", "ab:c"]),
             ("", vec![]),
         ] {
             assert_eq!(components_below(path), Ok(components), "{path:?}");
+        }
+        let colons = components_below("10:30 notes/ab:c");
+        if cfg!(windows) {
+            assert_eq!(colons, Err(PathRefusal::NoFileOnWindows));
+            assert_eq!(components_below("a/con.txt"), Err(PathRefusal::NoFileOnWindows));
+        } else {
+            assert_eq!(colons, Ok(vec!["10:30 notes", "ab:c"]));
+            assert_eq!(components_below("a/con.txt"), Ok(vec!["a", "con.txt"]));
         }
         for (path, why) in [
             ("..", PathRefusal::LeavesTheFolder),
@@ -1833,6 +1863,16 @@ mod autotest_generated {
         ] {
             assert_eq!(is_at_a_drive(component, true), windows, "{component:?}");
             assert_eq!(is_at_a_drive(component, false), elsewhere, "{component:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_windows_opens_as_a_device_or_a_stream_is_told_from_a_file() {
+        for name in ["CON", "con.txt", "Nul", "aux.tar.gz", "COM1", "com9 .log", "lpt\u{b2}", "conin$", "a.txt:x", "10:30", "a:$DATA"] {
+            assert!(!names_a_file_on_windows(name), "{name:?}");
+        }
+        for name in ["console.txt", "COM", "com10", "lpt", "null", "a.con", "auxiliary", ".con", "x con"] {
+            assert!(names_a_file_on_windows(name), "{name:?}");
         }
     }
 

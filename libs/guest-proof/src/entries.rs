@@ -28,14 +28,14 @@ use azlin_teamlog::roles::{at_most, is_admin_class};
 use azlin_teamlog::rows::MemberRow;
 use azlin_teamlog::{
     account_number, invite_hash, read_entry, GroupKind, GroupRole, InRole, InviteSecret,
-    MemberThen, NotAnEntry, Op, OpName, RawEntry, Role, SentEntry, Signer, TeamState,
-    NEW_IN_THE_ROLE,
+    MemberThen, NotAnEntry, Op, OpName, PublicKeys, RawEntry, Role, SentEntry, Signer, TeamState,
+    WaySet, NEW_IN_THE_ROLE,
 };
 use azlin_wire::values::Setting;
 use azlin_wire::verbs::TeamEntry;
 
 use crate::account::{
-    Account, Brought, Delegate, Direct, GroupHeld, Invitation, Link, Machine, Person,
+    Account, Brought, Delegate, Direct, GroupHeld, Invitation, Link, Machine, NamedKeys, Person,
 };
 use crate::by_orders::{Asks, At};
 use crate::line::Line;
@@ -95,9 +95,38 @@ pub(crate) fn read(entry: &TeamEntry) -> Result<RawEntry, NotAnEntry> {
 #[derive(Debug)]
 pub(crate) enum RolesBy<'a> {
     /// In the rows of this answer, under the root in the signed head (`member_get`).
-    Rows(BTreeMap<MemberId, MemberRow>),
+    Rows(Rows),
     /// In the orders about him. A proof that a right ended has no rows.
     Orders(Orders<'a>),
+}
+
+/// The members in the rows of an answer, and the orders in its entries that gave somebody a role.
+///
+/// The orders are looked up before the entries are checked. Example: Dave was made an administrator, let Eve in, and is an
+/// employee again. His row says "employee", so whoever checks the entry about Eve has to know that the order which made him
+/// one comes later. An order that is not rightly signed is refused when its turn comes, and the whole answer with it.
+#[derive(Debug)]
+pub(crate) struct Rows {
+    members: BTreeMap<MemberId, MemberRow>,
+    orders: BTreeMap<MemberId, BTreeMap<ChainSeq, Role>>,
+}
+
+impl Rows {
+    pub(crate) fn new(members: BTreeMap<MemberId, MemberRow>, entries: &[RawEntry]) -> Rows {
+        let mut orders: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
+        for entry in entries {
+            if let Op::MemberRole { member, role, .. } = &entry.op {
+                orders.entry(*member).or_default().insert(entry.seq, *role);
+            }
+        }
+        Rows { members, orders }
+    }
+
+    fn role_at(&self, person: &Person, id: &MemberId, place: ChainSeq) -> Option<Role> {
+        let known = || person.row.as_ref().map(|seen| &seen.row);
+        let row = self.members.get(id).or_else(known)?;
+        person.role_after(place, row, self.orders.get(id))
+    }
 }
 
 /// What a device knows beside the entries of a proof that has no rows.
@@ -112,7 +141,13 @@ pub(crate) struct Orders<'a> {
     pub(crate) now: Stamp,
 }
 
-impl Orders<'_> {
+impl<'a> Orders<'a> {
+    /// The ways back in of a member as this device has read them last, and the time of the head with which it did.
+    fn ways_of(&self, member: &MemberId) -> Option<(&'a WaySet, Stamp)> {
+        let (team, _) = self.own?;
+        Some((team.member(member)?.recovery.as_ref()?, self.seen?.signed))
+    }
+
     /// Whether this device has read the entry at this place itself. It has asked every rule of the log about it then, and
     /// the check of the places has compared the hash.
     fn has_read(&self, place: ChainSeq) -> bool {
@@ -180,10 +215,7 @@ impl Check<'_> {
     /// counted before the entry came. `at` is the time at which the entry came.
     pub(crate) fn role_at(&self, person: &Person, id: &MemberId, (place, at): At) -> Option<Role> {
         match &self.roles {
-            RolesBy::Rows(rows) => {
-                let known = || person.row.as_ref().map(|seen| &seen.row);
-                person.role_after(place, rows.get(id).or_else(known)?)
-            }
+            RolesBy::Rows(rows) => rows.role_at(person, id, place),
             RolesBy::Orders(orders) => {
                 let (given, ordered) = person.roles.range(..place).next_back()?;
                 let read = orders
@@ -212,6 +244,17 @@ pub(crate) fn as_read(
     let then = team.at_place(until).ok()?;
     let member = then.member_at(id, at.max(then.stamp()))?;
     Some((until, member))
+}
+
+/// Whether somebody had stopped what this way back in began, when this device read the log last (`signed`). A paper that was
+/// made since then has another key and is good.
+///
+/// The time that the entry gives itself does not end the bar. Example: a thief has a copy of Anna's paper, and an
+/// administrator has stopped him. With the help of a hacked server he orders Anna's laptop to delete everything, and writes
+/// next month into it.
+fn is_barred(read: &WaySet, way: Way, key: &SignerPublic, signed: Stamp) -> bool {
+    let is_the_same = read.ways.get(&way).is_some_and(|keys| keys.sign == *key);
+    is_the_same && read.barred_until(way, signed).is_some()
 }
 
 /// Whether somebody with this role stands above somebody with the role `against`: an owner above an owner, and an owner or an
@@ -278,11 +321,13 @@ impl Account {
             Op::Genesis {
                 owner,
                 device,
+                member_keys,
                 device_keys,
                 random,
                 ..
             } => {
                 self.opened_by(entry, check, *owner, *device, device_keys.signer())?;
+                self.brings_keys(place, *owner, member_keys);
                 if account_number(device_keys.signer(), random) != self.account {
                     return Err(NoProof::AnotherAccount { came: entry.hash });
                 }
@@ -290,9 +335,9 @@ impl Account {
             Op::MemberJoin {
                 member,
                 device,
+                member_keys,
                 device_keys,
                 secret,
-                ..
             } => {
                 let inviter = self.invited(place, *member, *device, secret)?;
                 if entry.signer != Signer::Device(*device) {
@@ -304,6 +349,18 @@ impl Account {
                 let hand = self.let_in_by(entry, check, inviter)?;
                 check.hands.push(hand);
                 self.joined(place, *member, *device, device_keys.signer());
+                self.brings_keys(place, *member, member_keys);
+            }
+            Op::MemberRekey { member, keys } => {
+                // Nobody makes the keys of somebody else, not even the owner of the account: whoever does could open what
+                // others seal to her.
+                match self.signed_by(entry, check)? {
+                    By::Member { member: by, .. } if by == *member => {}
+                    By::Member { .. } | By::Service | By::Way(..) => {
+                        return Err(NoProof::NoRight { place })
+                    }
+                }
+                self.brings_keys(place, *member, &keys.keys);
             }
             Op::MemberInvite {
                 member,
@@ -323,6 +380,7 @@ impl Account {
                     joined: None,
                     roles: [(place, *role)].into(),
                     scopes: BTreeMap::new(),
+                    keys: None,
                     row: None,
                 };
                 if !self.may_bring_into(groups, &who, entry, check) {
@@ -457,7 +515,6 @@ impl Account {
             | Op::MemberResume { .. }
             | Op::MemberRemove { .. }
             | Op::MemberManaged { .. }
-            | Op::MemberRekey { .. }
             | Op::PolicySet { .. }
             | Op::EscrowSet { .. }
             | Op::EscrowOpen { .. }
@@ -522,6 +579,7 @@ impl Account {
                 joined: None,
                 roles: [(place, Role::Owner)].into(),
                 scopes: BTreeMap::new(),
+                keys: None,
                 row: None,
             },
         );
@@ -534,6 +592,19 @@ impl Account {
             person.joined = Some(place);
         }
         self.machine(place, (member, Brought::ByHimself), device, key);
+    }
+
+    /// This entry names the keys of a member. The newest ones stay: nobody seals anything to an older key.
+    fn brings_keys(&mut self, place: ChainSeq, member: MemberId, keys: &PublicKeys) {
+        let Some(person) = self.members.get_mut(&member) else {
+            return;
+        };
+        if person.keys.as_ref().is_none_or(|known| known.place < place) {
+            person.keys = Some(NamedKeys {
+                place,
+                keys: keys.clone(),
+            });
+        }
     }
 
     fn machine(
@@ -616,14 +687,17 @@ impl Account {
             }
             Signer::Recovery { member, way } => {
                 // A new set of ways can wait, and until it counts the one before it is good. Which one was good
-                // the storage has to choose, and the members check it. A set that a newer one had replaced when this
-                // device read the log is good for no later entry.
-                let replaced = match &check.roles {
-                    RolesBy::Orders(orders) if !orders.has_read(place) => {
-                        let read = orders.own.and_then(|(team, _)| team.member(&member));
-                        read.and_then(|read| Some(read.recovery.as_ref()?.log_seq))
-                    }
+                // the storage has to choose, and the members check it. For an entry that this device has not read, the set
+                // that it has read last says more: an older set is good for nothing, and neither is a way that is barred.
+                let read = match &check.roles {
+                    RolesBy::Orders(orders) if !orders.has_read(place) => orders.ways_of(&member),
                     RolesBy::Orders(_) | RolesBy::Rows(_) => None,
+                };
+                let is_stop = matches!(entry.op, Op::Stop { .. });
+                let is_good_for_nothing = |set: ChainSeq, key: &SignerPublic| {
+                    read.is_some_and(|(read, signed)| {
+                        set < read.log_seq || (!is_stop && is_barred(read, way, key, signed))
+                    })
                 };
                 let sets = self.ways.get(&(member, way)).ok_or_else(not_shown)?;
                 let mut sets = sets.range(..place).rev().peekable();
@@ -632,7 +706,7 @@ impl Account {
                 }
                 let mut his = sets.filter(|(_, (key, _))| check.holds(key, entry, &entry.sig));
                 return match his.next() {
-                    Some((set, _)) if replaced.is_some_and(|newer| *set < newer) => {
+                    Some((set, (key, _))) if is_good_for_nothing(*set, key) => {
                         Err(NoProof::NoRight { place })
                     }
                     Some((_, (_, brought))) => Ok(By::Way(member, *brought)),

@@ -162,6 +162,117 @@ fn a_save_is_a_job_that_leaves_the_board_when_its_message_is_answered() {
     assert!(state.engine_jobs.is_empty());
 }
 
+/// The save stayed on its way for ever, and a workbook waits for its save before it closes.
+#[test]
+fn a_save_whose_engine_stopped_is_a_failed_one_and_no_longer_on_its_way() {
+    let _words = crate::l10n::in_english();
+    let (reply, replies) = std::sync::mpsc::channel::<Reply>();
+    drop(reply);
+    assert!(matches!(answer_to(&replies, 7, Post::None), Answer::Lost { seq: 7 }));
+
+    let mut s = AppState::new(std::path::PathBuf::from("data"));
+    s.engine = Some(std::sync::mpsc::channel().0);
+    s.doc.title = "Budget".into();
+    s.pending = HashMap::from([(6, Pending::Other), (7, Pending::Saved), (8, Pending::Kept)]);
+    (s.in_flight, s.saving, s.close_after_save, s.doc.dirty) = (3, 2, true, true);
+    s.answer_lost(7);
+    assert_eq!((s.in_flight, s.saving, s.save_failed, s.close_after_save), (2, 1, true, false));
+    assert!(s.engine.is_none(), "no other message is sent to it");
+    assert!(s.message.contains("Budget"), "it can be one that is not on screen: {}", s.message);
+    s.answer_lost(7);
+    assert_eq!((s.in_flight, s.saving), (2, 1), "one message is counted once");
+    s.answer_lost(8);
+    s.answer_lost(6);
+    assert_eq!((s.in_flight, s.saving, s.doc.dirty), (0, 0, true), "what is not written is still not written");
+}
+
+/// What `close_book` asks at `now` for a workbook with changes that nothing can write.
+fn close_at(s: &mut AppState, id: &str, now: Instant) -> CloseUnsaved {
+    let told = s.still_told(id, now);
+    // the write that is tried says that there is no engine
+    s.message = t("azsheets-engine-not-running");
+    s.close_unsaved(id, told, now)
+}
+
+/// The same, long after everything before it.
+fn close(s: &mut AppState, id: &str) -> CloseUnsaved {
+    let last = s.told_unsaved.as_ref().map_or_else(Instant::now, |told| told.since);
+    close_at(s, id, last + READ_IN * 5)
+}
+
+/// The message says to close the workbook, and the workbook stayed however often the person did.
+#[test]
+fn a_workbook_whose_engine_stopped_closes_when_the_person_closes_it_again() {
+    let _words = crate::l10n::in_english();
+    let mut s = AppState::new(std::path::PathBuf::from("data"));
+    let id = s.doc.id.clone();
+    s.doc.title = "Budget".into();
+    (s.doc.dirty, s.kept, s.last_change) = (true, 3, 5);
+    s.engine = Some(std::sync::mpsc::channel().0);
+    for _ in 0..2 {
+        assert_eq!(close(&mut s, &id), CloseUnsaved::Stays, "its engine can still save it");
+    }
+    s.engine = None;
+    assert_eq!(close(&mut s, &id), CloseUnsaved::Stays);
+    assert!(s.message.contains("Budget"), "{}", s.message);
+    assert_eq!(close(&mut s, &id), CloseUnsaved::Goes);
+}
+
+#[test]
+fn a_second_close_counts_only_while_the_sentence_is_on_screen() {
+    let _words = crate::l10n::in_english();
+    let mut s = AppState::new(std::path::PathBuf::from("data"));
+    let id = s.doc.id.clone();
+    (s.doc.dirty, s.last_change) = (true, 5);
+    for other in ["", "another sentence"] {
+        assert_eq!(close(&mut s, &id), CloseUnsaved::Stays);
+        s.message = other.into();
+        assert_eq!(close(&mut s, &id), CloseUnsaved::Stays, "after {other:?}");
+        s.message.clear();
+    }
+    assert_eq!(close(&mut s, &id), CloseUnsaved::Stays);
+    assert_eq!(close(&mut s, "another one"), CloseUnsaved::Stays);
+    assert_eq!(close(&mut s, &id), CloseUnsaved::Stays, "the last close was for another workbook");
+}
+
+/// A double click on Close, and Enter held on it: the second one came before anybody could read the sentence, and the work was gone.
+#[test]
+fn a_close_that_comes_at_once_is_no_answer_and_a_held_key_never_gets_through() {
+    let _words = crate::l10n::in_english();
+    let mut s = AppState::new(std::path::PathBuf::from("data"));
+    let id = s.doc.id.clone();
+    (s.doc.dirty, s.last_change) = (true, 5);
+    let mut now = Instant::now();
+    for _ in 0..100 {
+        assert_eq!(close_at(&mut s, &id, now), CloseUnsaved::Stays);
+        now += READ_IN / 10;
+    }
+    assert_eq!(close_at(&mut s, &id, now + READ_IN), CloseUnsaved::Goes);
+}
+
+/// It was written by itself, and only the file it was opened from is behind: the sentence about lost changes was not true.
+#[test]
+fn a_workbook_whose_changes_are_in_the_data_folder_closes_at_once() {
+    let _words = crate::l10n::in_english();
+    let mut s = AppState::new(std::path::PathBuf::from("data"));
+    let id = s.doc.id.clone();
+    (s.doc.dirty, s.kept, s.last_change) = (true, 5, 5);
+    assert_eq!(close(&mut s, &id), CloseUnsaved::Goes);
+    assert!(s.told_unsaved.is_none());
+}
+
+#[test]
+fn a_load_whose_engine_stopped_leaves_the_board() {
+    let _words = crate::l10n::in_english();
+    let mut s = AppState::new(std::path::PathBuf::from("data"));
+    let (job, _) = s.board.start_fixed("kit-job-opening", "book");
+    s.opening_jobs.push((job, "book".into()));
+    s.opening = true;
+    s.pending.insert(3, Pending::Opened { id: "book".into(), job: Some(job), note: String::new() });
+    s.answer_lost(3);
+    assert_eq!((s.board.running(), s.opening_jobs.len(), s.opening), (0, 0, false));
+}
+
 #[test]
 fn the_grid_has_the_room_the_window_leaves_and_a_cell_far_down_is_in_view_and_selected() {
     let _words = crate::l10n::in_english();

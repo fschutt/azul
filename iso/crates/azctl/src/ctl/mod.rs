@@ -16,6 +16,7 @@ macro_rules! say {
 pub mod abroad;
 pub mod account_invite;
 pub mod account_order;
+pub mod account_set;
 pub mod acme;
 pub mod alerts;
 pub mod api;
@@ -119,6 +120,7 @@ pub mod schema;
 pub mod sealed_to;
 pub mod secrets;
 pub mod seen;
+pub(crate) mod server_orders;
 pub mod servers;
 pub mod settlement;
 pub mod setup;
@@ -1048,8 +1050,8 @@ pub enum FirewallCmd {
         block: Option<String>,
     },
     /// The node firewall (node.toml `[firewall]`) on or off on running nodes, one after the
-    /// other: each node's admin port takes the change, init applies it within seconds, and the
-    /// next node waits until the node says it is on (or off).
+    /// other. Each gets a signed order, azctl gets in again and says yes. Without that yes the
+    /// node has its settings from before back after ten minutes.
     Set {
         /// This node (`n3` or `3`).
         #[arg(long)]
@@ -1060,16 +1062,6 @@ pub enum FirewallCmd {
         /// `true` or `false`.
         #[arg(long)]
         enabled: Option<bool>,
-        /// Where the admin port answers from while the firewall is on (IPv4 ranges, comma
-        /// separated; "" opens it to anyone, the token still guards it). Without it each node
-        /// keeps its own.
-        #[arg(long, value_delimiter = ',')]
-        admin_from: Option<Vec<String>>,
-        /// Apply an --admin-from that holds no range with this machine's address (as the node
-        /// sees it). A node refuses such a list otherwise: the admin port would close to you and
-        /// only the rescue system would reach the node's settings again.
-        #[arg(long)]
-        lock_out: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -1953,6 +1945,8 @@ pub enum GoliveCmd {
 pub enum AccountCmd {
     /// A plan for somebody who has no account yet: a link that opens one account. A new cluster takes nobody without it.
     Invite(account_invite::InviteArgs),
+    /// Another plan for an account that is there: more space, more seats, another end or none. Only what is named changes.
+    Set(account_set::SetArgs),
     #[command(flatten)]
     Order(account_order::OrderCmd),
 }
@@ -3310,6 +3304,9 @@ pub enum ServerCmd {
         #[arg(long, default_value = map::DEFAULT_CLUSTER)]
         cluster: String,
     },
+    /// One server gets the new lists of the databases by hand, and the others ask it for them:
+    /// after `db token rotate --stolen ctl` no server can read them in the control database.
+    Papers(server_orders::papers::PapersArgs),
 }
 
 #[derive(Subcommand, Debug)]
@@ -6901,8 +6898,6 @@ async fn run(
                     node,
                     block,
                     enabled,
-                    admin_from,
-                    lock_out,
                     dry_run,
                 },
         } => {
@@ -6913,8 +6908,6 @@ async fn run(
                 node,
                 block,
                 enabled,
-                admin_from,
-                lock_out,
                 dry_run,
                 yes,
             };
@@ -9070,6 +9063,10 @@ async fn run(
                         )
                     })?;
                 }
+                ServerCmd::Papers(args) => {
+                    let d = server_orders::papers::give(&ctl, &e, &args).await?;
+                    out::emit(&d, server_orders::papers::text)?;
+                }
                 ServerCmd::List { cluster } => {
                     let v = servers::list(&ctl, &e, &cluster).await?;
                     out::emit(&v, |v| {
@@ -9550,6 +9547,10 @@ async fn run(
                 AccountCmd::Invite(args) => {
                     let invited = account_invite::invite(&ctl, &e, &args).await?;
                     out::emit(&invited, account_invite::text)?;
+                }
+                AccountCmd::Set(args) => {
+                    let done = account_set::set(&ctl, &e, &args).await?;
+                    out::emit(&done, |done| account_set::text(done, azinit::util::now()))?;
                 }
                 AccountCmd::Order(cmd) => {
                     live_guard_unless(&cfg, cmd.dry_run(), &e, yes).await?;

@@ -139,7 +139,7 @@ fn what_belongs_to_another_user_is_no_place_for_a_secret() {
 fn a_file_and_a_folder_of_another_user_are_refused_and_no_key_is_left_there() {
     use crate::tools::{
         keys::write_pair,
-        perm::{check_file, make_private_dir_of, Others},
+        perm::{check_mode, make_private_dir_of, Others},
     };
     use std::os::unix::fs::{chown, MetadataExt};
     let dir = TempDir::new("perm-owner");
@@ -155,8 +155,8 @@ fn a_file_and_a_folder_of_another_user_are_refused_and_no_key_is_left_there() {
     }
     let owner = fs::metadata(&file).unwrap().uid();
     for others in [Others::Read, Others::Write] {
-        assert!(check_file(&file, owner, others, |_| String::new()).is_ok());
-        assert_eq!(check_file(&file, owner + 1, others, |_| String::new()).unwrap_err().code, "other-owner");
+        assert!(check_mode(&file, fs::metadata(&file), owner, others, |_| String::new()).is_ok());
+        assert_eq!(check_mode(&file, fs::metadata(&file), owner + 1, others, |_| String::new()).unwrap_err().code, "other-owner");
     }
     assert!(make_private_dir_of(&folder, owner).is_ok());
     assert_eq!(make_private_dir_of(&folder, owner + 1).unwrap_err().code, "other-owner");

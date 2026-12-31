@@ -10,12 +10,12 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 HARNESS="$(cd "$HERE/.." && pwd)"
-CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/azlin/sync-chaos"
+# shellcheck source=guest-image.sh
+. "$HERE/guest-image.sh"
 OUT="${SYNCCHAOS_VM_OUT:-$HARNESS/../target/sync-chaos/vm}"
 after=3
 [ "${1:-}" = --after ] && after="$2"
-img="$CACHE/debian-12-genericcloud-amd64.qcow2"
-[ -f "$img" ] || { echo "run vm/run-vm.sh linux once first (it fetches and checks the image)" >&2; exit 2; }
+img="$(guest_image x86_64)"
 mkdir -p "$OUT"
 run="$(mktemp -d "$OUT/power.XXXXXX")"
 trap 'rm -rf "$run"' EXIT

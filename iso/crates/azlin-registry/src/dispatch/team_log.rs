@@ -38,7 +38,7 @@ pub mod state;
 use std::sync::Arc;
 
 use azlin_regbase::{AccountId, Again, LeaderTime, MemberId};
-use azlin_seams::{ChainSeq, Hash48};
+use azlin_seams::{ChainSeq, Epoch, Hash48};
 use azlin_teamlog as log;
 use azlin_teamlog::{
     admit, apply, check_change, next_end, verify_signatures, EntryCodec, Op, RawEntry, Signer,
@@ -216,17 +216,23 @@ impl TeamLogCmd {
     /// Caller: the server that somebody sends the message to.
     #[must_use]
     pub fn takes_somebody_out(&self) -> bool {
-        read(self.change()).is_ok_and(|sent| sent.iter().any(|one| takes_out(&one.raw.op)))
+        read(self.change())
+            .is_ok_and(|sent| sent.iter().any(|one| takes_out(one.raw.order_in_it().op)))
     }
 }
 
-const fn takes_out(op: &Op) -> bool {
+fn takes_out(op: &Op) -> bool {
     match op {
         Op::DeviceRemove { .. }
         | Op::DeviceRefuse { .. }
         | Op::MemberRemove { .. }
         // it can stop a new device that waits
         | Op::Stop { .. } => true,
+        // A second set of ways back: the paper of the first one opens nothing any more.
+        Op::RecoverySet { number, .. } => *number > Epoch::FIRST,
+        // Without an order in it the key is out.
+        Op::Delegate { ops, .. } => ops.is_empty(),
+        Op::OrderCarry { order } => takes_out(&order.says().op),
         // The files of an erased account go two weeks later, and its line is written then.
         Op::AccountDelete
         | Op::Genesis { .. }
@@ -245,7 +251,6 @@ const fn takes_out(op: &Op) -> bool {
         | Op::AuditKeySet { .. }
         | Op::AdminQuorumSet { .. }
         | Op::EscrowOpen { .. }
-        | Op::Delegate { .. }
         | Op::Entitlement { .. }
         | Op::App { .. }
         | Op::GroupKind { .. }
@@ -254,8 +259,7 @@ const fn takes_out(op: &Op) -> bool {
         | Op::GroupRole { .. }
         | Op::MemberRekey { .. }
         | Op::GroupRekey { .. }
-        | Op::PasskeysSet { .. }
-        | Op::RecoverySet { .. } => false,
+        | Op::PasskeysSet { .. } => false,
     }
 }
 
@@ -292,6 +296,7 @@ fn needs_of(op: &Op) -> AccountNeeds {
         | Op::RecoverySet { .. } => AccountNeeds::Open,
         // With an empty list the key loses its rights.
         Op::Delegate { ops, .. } if ops.is_empty() => AccountNeeds::Open,
+        Op::OrderCarry { order } => needs_of(&order.says().op),
         Op::Genesis { .. }
         | Op::MemberInvite { .. }
         | Op::MemberJoin { .. }
@@ -420,7 +425,7 @@ fn says_what_it_is(cmd: &TeamLogCmd, sent: &[Sent]) -> Result<(), NotAdded> {
     let is_so = match cmd {
         TeamLogCmd::Append(change) => signed_by_whom_it_says(&change.by, sent)?,
         TeamLogCmd::DeviceRemove(change) => {
-            let ops: Vec<&Op> = sent.iter().map(|one| &one.raw.op).collect();
+            let ops: Vec<&Op> = sent.iter().map(|one| one.raw.order_in_it().op).collect();
             takes_out_only(&ops) && signed_by_whom_it_says(&change.by, sent)?
         }
     };
@@ -590,7 +595,7 @@ fn append(
         Stands::Already(added) => return Ok(Applied::nothing(TeamLogReply::Added(added))),
     }
     for one in &sent {
-        account_takes(view, &account, needs_of(&one.raw.op), clock)?;
+        account_takes(view, &account, needs_of(one.raw.order_in_it().op), clock)?;
     }
 
     if let Some(row) = view.account(&account)? {
@@ -630,7 +635,9 @@ fn append(
         }
         let cause = Cause::Entry {
             seq: raw.seq,
-            by: raw.signer,
+            // Bob's laptop can carry the order that Anna signed first. The tables and the notices say "Anna".
+            by: raw.order_in_it().signer,
+            restore: raw.epoch,
         };
         let waits = state.waiting().any(|waiting| waiting.place.seq == raw.seq);
         if waits || !state::since_when_above(&state).is_subset(&roles) {
@@ -656,7 +663,7 @@ fn append(
     };
 
     let sealer = outside::who_seals(&raw);
-    let ops: Vec<Op> = raw.into_iter().map(|raw| raw.op).collect();
+    let ops: Vec<Op> = raw.iter().map(|raw| raw.order_in_it().op.clone()).collect();
     keys::take(&mut rows, &change.change, &ops, sealer, &state, now)?;
     if let Some((device, note)) = keys::note(&change.change, &ops).map_err(NotAdded::Key)? {
         rows.note(device, note);

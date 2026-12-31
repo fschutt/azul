@@ -1,4 +1,4 @@
-//! The list beside the copies: which accounts were erased, and who was taken out of an account.
+//! The list beside the copies: which accounts were erased, who was taken out of an account, and which printed codes open nothing any more.
 //!
 //! A snapshot is up to a day old when the servers burn. Whoever threw out a stolen phone in the hours before would have it back with the
 //! snapshot. So each such line leaves this server on its own:
@@ -21,7 +21,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
-use azlin_erasure::{Erased, Journal, Out};
+use azlin_erasure::{Erased, Journal, Out, Ways};
 use azlin_proto::outcome::Read;
 use azlin_proto::units::{ByteSize, Secs, UnixSecs};
 use azlin_regbase::AccountId;
@@ -125,6 +125,11 @@ fn files(all: &Journal, from: u64) -> Vec<(String, Vec<u8>)> {
         let part = parts.entry((day(line.day), line.account)).or_default();
         part.add_out(*line);
     }
+    for line in all.ways() {
+        let line: &Ways = line;
+        let part = parts.entry((day(line.day), line.account)).or_default();
+        part.add_ways(*line);
+    }
     let from = parts.split_off(&(from, AccountId::from_bytes([0; 16])));
     let files = from.into_iter().map(|((day, _), part)| {
         let bytes = part.to_bytes();
@@ -158,11 +163,7 @@ pub async fn tell(node: &Node, account: AccountId) -> Result<(), NodeError> {
         };
     };
     let lines = look::look(&node.sm, move |rows| of_account(rows, &account));
-    let lines = lines.await.map_err(|why| not_beside(&why.to_string()))?;
-    let mut all = Journal::default();
-    for line in lines {
-        all.add_out(line);
-    }
+    let all = lines.await.map_err(|why| not_beside(&why.to_string()))?;
     let today = day_of(UnixSecs::new(crate::util::now()));
     let mut files = files(&all, today.saturating_sub(DAYS_BACK));
     files.retain(|(path, _)| !node.offsite.journal.has(path));
