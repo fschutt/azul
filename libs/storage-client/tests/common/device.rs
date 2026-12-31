@@ -40,7 +40,7 @@ use super::{
 };
 
 /// The account from which the guests come.
-const GUESTS: u8 = 60;
+pub const GUESTS: u8 = 60;
 
 /// The names of the files in a space.
 pub type Files = BTreeSet<String>;
