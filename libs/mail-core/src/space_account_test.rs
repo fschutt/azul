@@ -70,6 +70,7 @@ fn an_account_that_somebody_has_begun_here_stays() {
         assert_eq!(Coming::begin(&state, &keys, PROGRAM).unwrap_err(), Fault::HasAccount, "{stage}");
         for if_closed in [IfClosed::Ask, IfClosed::RemoveAnyway] {
             assert!(leave(&state, &keys, PROGRAM, if_closed).is_err(), "{stage}, {if_closed:?}");
+            assert!(leaves_if_out(&state, &keys, PROGRAM).is_err(), "{stage}");
         }
         assert_eq!(record(&dir), an_account(stage));
     }
@@ -87,6 +88,7 @@ fn a_program_that_waits_shows_no_other_code_and_can_be_taken_out() {
     let free = || here(&PROGRAM.folder(&state, &keys)).unwrap();
     assert_eq!(free(), Here::Nobody);
     assert_eq!(leave(&state, &keys, PROGRAM, IfClosed::Ask), Ok(Left::Nothing), "there is no account any more");
+    assert_eq!(leaves_if_out(&state, &keys, PROGRAM), Ok(Stand::Out));
     assert!(Coming::begin(&state, &keys, PROGRAM).is_ok());
 }
 

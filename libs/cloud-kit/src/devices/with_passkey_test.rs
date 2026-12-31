@@ -9,7 +9,7 @@ use azlin_client::{
 };
 use azlin_keys::strong::recovery::WayForm;
 use azlin_regbase::Place;
-use azlin_seams::{AccountKind, ChainSeq, Hash48, RestoreEpoch};
+use azlin_seams::{AccountKind, ChainSeq, RestoreEpoch};
 use azlin_spaces::{GrantTo, Payer};
 use azlin_teamlog::{PasskeyParty, TrustedKeys};
 use azlin_wire::verbs::TeamRow;
@@ -148,14 +148,13 @@ fn an_order_that_counts_is_not_taken_for_an_older_one_that_waits() {
         (order.hash(), order.change(inside).unwrap())
     });
     anna.takes(Some(&change), now);
-    let log = anna.log.at(now);
-    let waits = Decided::Waits {
-        until: at(10 + DAY),
-    };
-    assert_eq!(became(&log, |waiting| waiting.place.hash == hash), waits);
-    let of_today = Hash48::from_bytes([3; 48]);
-    let stands = became(&log, |waiting| waiting.place.hash == of_today);
-    assert_eq!(stands, Decided::Counts);
+    let until = at(10 + DAY);
+    let stands = |hash: &Hash48, now| became_of(&anna.log, hash, now);
+    assert_eq!(stands(&hash, now), Some(Decided::Waits { until }));
+    // The first entry of the account counts, while the other one waits. One that is not in the log is not "done".
+    let opened = anna.log.at(now).genesis_hash().unwrap();
+    assert_eq!(stands(&opened, now), Some(Decided::Counts));
+    assert_eq!(stands(&Hash48::from_bytes([3; 48]), now), None);
 }
 
 /// Anna takes a passkey out because her key ring was stolen. That counts at once, and nobody asks her for the passkey that she does not have.

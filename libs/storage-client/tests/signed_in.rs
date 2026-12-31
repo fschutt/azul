@@ -1395,9 +1395,9 @@ impl AfterFriday {
 /// something, or when what was given on Friday still counts.
 #[tokio::test(flavor = "multi_thread")]
 async fn after_a_restore_every_device_reads_its_lists_again() {
-    let storage = Storage::start(1);
     let folder = Room::new("client");
     let (mut after, friday) = AfterFriday::new();
+    let storage = Storage::start_for(1, friday.new.account());
     let phone = client(&storage, &folder).await;
     shows_the_log(&storage, &friday, 0..friday.team.len(), at(300));
     let mut team = reads_the_log(&phone, &friday).await.unwrap();
@@ -1457,6 +1457,84 @@ async fn a_restore_that_the_operator_has_not_signed_takes_nothing_back() {
     phone.stop().await;
 }
 
+/// The hostile act. The copy of Thursday has the order that makes those who lead managers of the space, and the operator has signed that the list
+/// goes that far. Somebody has broken into the servers. He leaves this order out, and signs a head for what is before it. RED when the phone takes that
+/// which has read the list on Friday, or a phone that has never read it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_that_ends_before_the_cut_is_an_alarm_for_a_new_phone_too() {
+    let mut in_the_copy = Anna::new();
+    let storage = Storage::start_for(1, in_the_copy.new.account());
+    in_the_copy.orders(group(LEADS), at(70));
+    in_the_copy.laptop_makes_the_space(at(100));
+    in_the_copy.laptop_grants(LEADS, at(120));
+    let cut = AfterFriday::after(in_the_copy.list().place().unwrap());
+    let mut friday = in_the_copy.clone();
+    friday.orders(group(OTHERS), at(150));
+    friday.laptop_grants(OTHERS, at(200));
+
+    let seen_folder = Room::new("client");
+    let seen = client(&storage, &seen_folder).await;
+    shows_the_log(&storage, &friday, 0..friday.team.len(), at(300));
+    let mut team = reads_the_log(&seen, &friday).await.unwrap();
+    let mut list = MemberList::new(SPACE, &team);
+    shows_the_list(&storage, &friday, 0..friday.space.len(), at(300));
+    read_space(&seen, &mut list, &mut team).await.unwrap();
+    let new_folder = Room::new("client");
+    let new = client(&storage, &new_folder).await;
+    let nothing = TeamLog::new(friday.new.account(), TrustedKeys::none());
+    let empty = MemberList::new(SPACE, &nothing);
+
+    let mut shows = AfterFriday {
+        in_the_copy,
+        written: Vec::new(),
+    };
+    shows.is_announced(&storage);
+    shows.in_the_copy.space.pop();
+    let why = BadList::EndsBefore {
+        known: cut,
+        shown: shows.in_the_copy.space.last().map(|row| row.seq),
+    };
+    assert!(why.is_alarm());
+    for (phone, mut team, mut list) in [(seen, team, list), (new, nothing, empty)] {
+        (0..2).for_each(|_| shows.shows_the_log(&storage, at(500)));
+        read_team(&phone, &mut team, Reading::Member).await.unwrap();
+        // The first answer names the restore. Then the list is asked for three times, because one server can be a moment behind the others.
+        (0..4).for_each(|_| shows.shows_the_list(&storage, at(500)));
+        let read = read_space(&phone, &mut list, &mut team).await;
+        let of = List::Space(SPACE);
+        let why = why.clone();
+        assert_eq!(read, Err(NotRead::List { list: of, why }));
+        phone.stop().await;
+    }
+}
+
+/// Carol is a guest. She has seen entry 10 of the list, and the storage was set back to a copy that ends before it. Then she is invited again, and the
+/// invitation names entry 7 of the list as it is now. RED when her phone goes on with entry 10: a server could show her the list without entry 7.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invitation_after_a_restore_names_a_later_place() {
+    let storage = Storage::start(1);
+    let folder = Room::new("client");
+    let phone = client(&storage, &folder).await;
+    let named = |seq, restores| Place {
+        restores: RestoreEpoch::new(restores),
+        ..place(seq)
+    };
+    let steps = [
+        (named(10, 0), named(10, 0)),
+        (named(7, 0), named(10, 0)),
+        (named(7, 1), named(7, 1)),
+        (named(12, 0), named(7, 1)),
+        (named(8, 1), named(8, 1)),
+    ];
+    for (invited, remembers) in steps {
+        let done = Remembered::invited(&phone, SPACE, &invited).await;
+        done.unwrap();
+        let seen = Remembered::members(&phone, SPACE).await.unwrap();
+        assert_eq!(seen.map(|head| head.place), Some(remembers), "{invited:?}");
+    }
+    phone.stop().await;
+}
+
 /// Bob opens an account on Saturday. His computer has read no log yet, so it asks for the newest restore and names it. Nothing of his log was in
 /// the copy, and the record says that with no word about him. RED when his first entry names no restore, or when his computer then takes its own
 /// log for one that somebody has cut.
@@ -1490,10 +1568,14 @@ async fn after_a_restore_of_the_storage_a_new_account_is_opened_by_a_device() {
     let state = without.at(at(500)).rows().unwrap().root();
 
     let rows = opens(newest);
+    let hash = |row: &TeamRow| azlin_teamlog::entry_hash(row.entry.entry.as_bytes());
+    let times = rows.iter().fold(None, |before, row| {
+        Some(list_times(before.as_ref(), row.seq, &hash(row), row.time))
+    });
     let last = rows.last().unwrap();
     let place = Place {
         seq: last.seq,
-        hash: azlin_teamlog::entry_hash(last.entry.entry.as_bytes()),
+        hash: hash(last),
         restores: THURSDAY,
     };
     for _ in 0..2 {
@@ -1502,6 +1584,7 @@ async fn after_a_restore_of_the_storage_a_new_account_is_opened_by_a_device() {
             account: bob.account(),
             place,
             state,
+            times: times.unwrap(),
             signed: at(500),
         });
         let answer = TeamLogGetAnswer {

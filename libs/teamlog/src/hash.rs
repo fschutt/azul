@@ -30,7 +30,7 @@ use crate::carry::{Row, What, Whom};
 use crate::devices::{Device, DeviceState, PublicKeys};
 use crate::groups::{Group, Groups};
 use crate::members::{AppSpec, Away, InRole, Invite, KeyStands, LogMoment, Member, WaySet};
-use crate::ops::{Names, NextGroupKey, WayKeys};
+use crate::ops::{NameOf, Names, NextGroupKey, WayKeys};
 use crate::state::{Delegation, EntitlementFacts, Life, PendingOpen, RefusedKey, TeamState};
 use crate::waiting::Waiting;
 
@@ -626,6 +626,14 @@ fn whom(enc: &mut Enc, value: &Whom) {
         Whom::Order(asked) => {
             enc.u8(8);
             enc.u64(asked.get());
+        }
+        Whom::Name(NameOf::Member { member }) => {
+            enc.u8(9);
+            enc.raw(member.as_bytes());
+        }
+        Whom::Name(NameOf::Device { device }) => {
+            enc.u8(10);
+            enc.raw(device.as_bytes());
         }
     }
 }

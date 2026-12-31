@@ -12,7 +12,7 @@ use azlin_client::{
 use azlin_cluster_map::prices::SignedPrices;
 use azlin_content::{pack::pack_name, PackId, PackName};
 use azlin_contract::native::Verb;
-use azlin_regbase::{LeaderTime, LogName, MemberId, RecordNumber, RecordPlace};
+use azlin_regbase::{LeaderTime, LogName, MemberId, Place, RecordNumber, RecordPlace};
 use azlin_seams::{ChainSeq, Epoch, Hash48, KeyId, RestoreEpoch, SpaceId, Span};
 use azlin_spaces::TableName;
 use azlin_sync_node::{HoldOn, LockKind, Order};
@@ -30,15 +30,15 @@ use azlin_wire::{
     verbs::{
         Adding, CalledDamaged, DeviceEnrollBegin, DeviceEnrollBeginAnswer, DropReceipts, Dropped,
         EnrollWay, Enrolled, Enrollment, EntitlementPutAnswer, EntitlementTaken, EntryAdded,
-        Evidence, EvidenceKind, HeadListAnswer, Heads, Healths, HeldThing, HoldSetAnswer,
-        KeptHeads, KeyOf, KeysAddAnswer, KeysOf, LinkEnded, LinkRevoke, LinkRevokeAnswer,
-        LockGetAnswer, LockSetAnswer, LogGetAnswer, LogPage, MayLose, MissingWrap, MissingWraps,
-        NewWraps, ObjectHealth, ObjectVerifyAnswer, ObjectVerifyBody, Ordered, Outcomes, PastHead,
-        Pieces, PriceListAnswer, PriceTable, PushRegister, PushRegisterAnswer, Reach,
-        RequestUpload, RequestUploadAnswer, Rest, RestoreAsOf, RestoreAsOfAnswer, RestoreOf,
-        RestoreSigned, Restored, RestoredRow, Restoring, RightProof, SignUp, SignedRestore,
-        SpaceKeyGetAnswer, Survived, TeamChange, TeamEntry, TeamLogAppend, WrapAdded, WrapKind,
-        WrappedKey, WrappedKeys, WrapsAdded, Writer,
+        Evidence, EvidenceKind, GuestPlace, GuestPlaces, HeadListAnswer, Heads, Healths, HeldThing,
+        HoldSetAnswer, KeptHeads, KeyOf, KeysAddAnswer, KeysOf, LinkEnded, LinkRevoke,
+        LinkRevokeAnswer, LockGetAnswer, LockSetAnswer, LogGetAnswer, LogPage, MayLose,
+        MissingWrap, MissingWraps, NewWraps, ObjectHealth, ObjectVerifyAnswer, ObjectVerifyBody,
+        Ordered, Outcomes, PastHead, Pieces, PriceListAnswer, PriceTable, PushRegister,
+        PushRegisterAnswer, Reach, RequestUpload, RequestUploadAnswer, Rest, RestoreAsOf,
+        RestoreAsOfAnswer, RestoreOf, RestoreSigned, Restored, RestoredRow, Restoring, RightProof,
+        SignUp, SignedRestore, SpaceKeyGetAnswer, Survived, TeamChange, TeamEntry, TeamLogAppend,
+        WrapAdded, WrapKind, WrappedKey, WrappedKeys, WrapsAdded, Writer,
     },
 };
 use azul_testroom::Room;
@@ -791,6 +791,43 @@ async fn the_ends_of_a_key_from_january_are_read_in_march() {
     let shorter = (0..9).map(|_| says(&shorter));
     app.hears(Verb::LogGet, [hidden].into_iter().chain(shorter));
     let told = app.client.log_ends_of_key(SPACE, key, &named).await;
+    assert_eq!(told, Ok(None));
+    app.client.stop().await;
+}
+
+/// Nobody but the author of a key has signed how far he had read the logs of the guests' accounts: the entry of the key names the hash. A server
+/// that shows an older table is left for the next one.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_places_of_the_guests_have_to_be_those_that_the_key_names() {
+    let app = App::beside(2).await;
+    let table = |last| {
+        let place = Place {
+            seq: ChainSeq::new(last),
+            hash: Hash48::from_bytes([3; 48]),
+            restores: RestoreEpoch::ZERO,
+        };
+        let account = ACCOUNT;
+        let places = List::new(vec![GuestPlace { account, place }]).unwrap();
+        GuestPlaces { places }
+    };
+    let says = |table: &GuestPlaces| {
+        let page = LogPage::Guests;
+        Fate::says_with(LogGetAnswer { page }, &table.write().unwrap())
+    };
+    let (right, older) = (table(40), table(38));
+    let named = TableName::of(&right.write().unwrap());
+    let key = Epoch::new(2).unwrap();
+    app.hears(Verb::LogGet, [says(&older), says(&right)]);
+    let told = app.client.log_guests_of_key(SPACE, key, &named).await;
+    assert_eq!(told, Ok(Some(right)));
+    let asked = app.asked(Verb::LogGet);
+    assert_ne!(asked[0], asked[1]);
+
+    let page = LogPage::NoGuests;
+    let hidden = Fate::says(LogGetAnswer { page });
+    let older = (0..9).map(|_| says(&older));
+    app.hears(Verb::LogGet, [hidden].into_iter().chain(older));
+    let told = app.client.log_guests_of_key(SPACE, key, &named).await;
     assert_eq!(told, Ok(None));
     app.client.stop().await;
 }

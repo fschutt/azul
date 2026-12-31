@@ -49,11 +49,11 @@ fn back_to(number: u64, before: u64, end: u64) -> VerifiedRestore {
     signed(number, &rows_of([RestoreRow::Chain { head, before }]))
 }
 
-fn rows_of(rows: impl IntoIterator<Item = RestoreRow>) -> RestoreRows {
+pub(in crate::signed_in) fn rows_of(rows: impl IntoIterator<Item = RestoreRow>) -> RestoreRows {
     RestoreRows::new(rows).unwrap()
 }
 
-fn signed(number: u64, rows: &RestoreRows) -> VerifiedRestore {
+pub(in crate::signed_in) fn signed(number: u64, rows: &RestoreRows) -> VerifiedRestore {
     let at = Stamp::from_secs(1_800_000_000);
     let mut record = rows.record(RestoreEpoch::new(number), at).unwrap();
     record.signatures = vec![RestoreSig {
@@ -69,7 +69,9 @@ fn signed(number: u64, rows: &RestoreRows) -> VerifiedRestore {
     .unwrap()
 }
 
-fn read(records: impl IntoIterator<Item = VerifiedRestore>) -> Arc<Restores> {
+pub(in crate::signed_in) fn read(
+    records: impl IntoIterator<Item = VerifiedRestore>,
+) -> Arc<Restores> {
     let mut restores = Restores::new();
     for record in records {
         restores.add(record).unwrap();
@@ -358,4 +360,36 @@ fn an_entry_that_burned_and_one_of_a_restore_that_never_was_count_for_nothing() 
     never.pop();
     never.push(burned.first_after(THURSDAY));
     refused(&mut knows_nothing, &never);
+}
+
+/// The hostile act. The order that took somebody out is the last one in the copy. A server leaves it out, and signs a head that
+/// ends before it and names the restore. RED when a laptop that has read the log on Friday takes that, or one that is new.
+#[test]
+fn a_log_that_ends_before_the_cut_leaves_something_out() {
+    let burned = Burned::new();
+    let mut fewer = rows(&burned.in_the_copy);
+    fewer.pop();
+    let laptop = burned.laptop();
+    let mut log = laptop.by(burned.announced()).unwrap();
+    log.take(&fewer, burned.on_friday.now()).unwrap();
+    let last = log.place().unwrap();
+    for seen in [laptop.place(), None] {
+        let refused = log.check_end(&last, seen.as_ref()).unwrap_err();
+        let known = Place {
+            restores: RestoreEpoch::new(THURSDAY),
+            ..burned.in_the_copy.place()
+        };
+        let shown = Some(last.seq);
+        assert_eq!(refused, BadList::EndsBefore { known, shown });
+        assert!(refused.is_alarm());
+    }
+
+    // With the last entry of the copy it is all that is left.
+    log.take(
+        &rows(&burned.in_the_copy)[fewer.len()..],
+        burned.on_friday.now(),
+    )
+    .unwrap();
+    let last = log.place().unwrap();
+    assert_eq!(log.check_end(&last, laptop.place().as_ref()), Ok(()));
 }

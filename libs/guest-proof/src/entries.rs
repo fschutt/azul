@@ -530,6 +530,7 @@ impl Account {
             | Op::Entitlement { .. }
             | Op::App { .. }
             | Op::GroupRename { .. }
+            | Op::Rename { .. }
             | Op::GroupRekey { .. }
             | Op::DeviceRefuse { .. }
             | Op::PasskeysSet { .. }

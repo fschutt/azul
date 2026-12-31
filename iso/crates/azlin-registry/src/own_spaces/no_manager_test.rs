@@ -1,10 +1,10 @@
 //! Which spaces of Alice's company nobody takes care of, with the logs of two companies as their servers keep them.
 
 use azlin_creds::{Scope, Scopes};
-use azlin_guest_proof::testkit::{group, member, Company};
+use azlin_guest_proof::testkit::{group, invitation, member, Company};
 use azlin_seams::ChainSeq;
 use azlin_spaces::{Deletes, GrantRole, GrantState, Payer, Source};
-use azlin_teamlog::Op;
+use azlin_teamlog::{AppName, AppSpec, Op, Role};
 use azlin_wire::limits::SPACES_MOST;
 use azlin_wire::verbs::SpaceIs;
 
@@ -138,6 +138,54 @@ fn a_guest_can_open_a_space_and_does_not_take_care_of_it() {
     theirs.adds(ALICE, &[], Op::MemberRemove { member });
     bed.reads(&theirs);
     assert_eq!(without_bob(&bed), [(PHOTOS, Others::Nobody)]);
+}
+
+/// A program that sorts the photos manages them beside Bob, and it reads the diary too. Nobody can ask a program to let somebody in, and it opens
+/// a file for nobody. So Alice hears of both folders as if it were not there.
+#[test]
+fn a_program_takes_care_of_nothing_and_opens_nothing_for_anybody() {
+    const SORTER: u8 = 9;
+    let (mut ours, theirs) = (alices(), doras());
+    let program = AppSpec {
+        scopes: [AppName::new("photos").expect("a short name")].into(),
+        expires_at: None,
+    };
+    let Op::MemberInvite {
+        member: its_number,
+        role,
+        invite_hash,
+        groups,
+        ..
+    } = invitation(SORTER, Role::Member, [].into())
+    else {
+        panic!("an invitation");
+    };
+    let invitation = Op::MemberInvite {
+        member: its_number,
+        kind: MemberKind::App,
+        role,
+        invite_hash,
+        groups,
+        app: Some(program),
+    };
+    ours.adds(ALICE, &[], invitation);
+    ours.adds(SORTER, &[ALICE], ours.join(SORTER, SORTER));
+    let mut bed = folders(&ours, &theirs);
+    let sorter = Grantee::Member(its_number);
+    let active = GrantState::Active;
+    gives(
+        &mut bed,
+        &ours,
+        (PHOTOS, sorter),
+        GrantRole::Manager,
+        active,
+    );
+    gives(&mut bed, &ours, (DIARY, sorter), GrantRole::Viewer, active);
+
+    let photos = (PHOTOS, Others::SomebodyIsIn);
+    let diary = (DIARY, Others::Nobody);
+    assert_eq!(alice_hears(&bed, &ours, Some(BOB)), [photos]);
+    assert_eq!(alice_hears(&bed, &ours, Some(ERIN)), [diary]);
 }
 
 /// Bob takes care of the photos and is no administrator. The list says something about the whole company, so he does not hear it.

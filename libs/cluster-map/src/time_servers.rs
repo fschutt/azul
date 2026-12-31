@@ -23,6 +23,9 @@ use crate::names::HostName;
 pub const MAX_SERVERS: usize = 32;
 /// A list has servers of so many operators at least: when one of three lies, the other two agree against it.
 pub const MIN_OPERATORS: usize = 3;
+/// The longest host. A server keeps `host:5319` as one short text of 64 characters. A map with a longer host would leave all servers of the
+/// cluster without a time at once, so the operator hears it when he signs.
+pub const HOST_MAX: usize = 59;
 /// The most characters of an operator's name.
 const OPERATOR_MAX: usize = 64;
 
@@ -70,7 +73,7 @@ pub enum ListFault {
     TooFewOperators(usize),
     #[error("{0:?} does not name who runs a time server: 1 to {OPERATOR_MAX} characters in small letters, without a space at an end")]
     Operator(String),
-    #[error("{0:?} is no time server: it is a name such as time.example.com or an address, without a port")]
+    #[error("{0:?} is no time server: it is a name such as time.example.com or an address, without a port, {HOST_MAX} characters at most")]
     Host(String),
     #[error("the key of the time server {0} is no public key")]
     NoKey(String),
@@ -135,6 +138,9 @@ fn operator_ok(name: &str) -> bool {
 }
 
 fn host_ok(host: &str) -> bool {
+    if host.len() > HOST_MAX {
+        return false;
+    }
     match host.parse::<IpAddr>() {
         Ok(ip) => !ip.is_unspecified() && !ip.is_multicast(),
         Err(_) => HostName::parse(host).is_ok(),
