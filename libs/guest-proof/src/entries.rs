@@ -528,6 +528,8 @@ impl Account {
             | Op::PasskeysSet { .. }
             | Op::Stop { .. }
             | Op::AccountDelete => return Ok(Use::NotNeeded),
+            // Whoever puts an order in is not the one who gave it, and only one of the two is checked so far.
+            Op::OrderCarry { .. } => return Err(NoProof::NoRight { place }),
         }
         Ok(Use::Used)
     }
