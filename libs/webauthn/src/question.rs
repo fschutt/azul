@@ -84,3 +84,18 @@ pub enum NotConfirmed {
     #[error("the system could not ask for a passkey: {0}")]
     Failed(String),
 }
+
+/// Why a passkey that has answered is good for nothing any more. The program says it to the person before it asks her once more, and it never asks twice
+/// by itself: a person who sees the same dialog three times confirms the fourth one too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskAgain {
+    /// Since the order was signed, somebody else has changed what it is about: the one whom it names, one of those who signed, or the rules. It is
+    /// made again behind that change, and it can mean something else now. So the program shows it again too.
+    SomebodyElse,
+    /// It was signed more than a day ago. Nobody knows whether she still wants it.
+    TooOld,
+    /// The storage came back from a copy since it was signed. An entry that was lost with that may have counted already, so everybody signs again.
+    CameBack,
+    /// The program last read the log more than ten minutes ago, and somebody could have been taken out since then. It reads the log again.
+    TooLate,
+}

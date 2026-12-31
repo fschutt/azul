@@ -1013,6 +1013,7 @@ dependencies = [
  "azlin-spell",
  "azlin-storage",
  "azlin-storage-azul",
+ "azlin-webauthn",
  "azul-dll",
  "chrono",
  "csv",

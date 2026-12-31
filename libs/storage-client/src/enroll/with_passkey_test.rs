@@ -10,7 +10,7 @@ use azlin_teamlog::{PasskeyRefusal, Refusal, Role, A_DAY};
 use azlin_webauthn::{PasskeyAnswer, PasskeyQuestion, WebauthnError};
 use azlin_wire::verbs::TeamChange;
 
-use super::{AskAgain, ToAsk};
+use super::{ask_again_after, AskAgain, ToAsk};
 use crate::enroll::{
     company_test::{at, drawn, Company, Passkey, ANNAS, A_STRANGERS, BOBS, DAY, LATER},
     delete_account, person_key, set_audit_key, set_role, suspend_member, AdminOrder, DeviceNote,
@@ -179,7 +179,7 @@ fn when_somebody_changed_carol_the_answer_is_worth_nothing_and_the_reason_says_s
     let refused = company.on_the_phone(later, |inside| {
         order.answered(inside, finger(ANNAS, &order)).unwrap_err()
     });
-    assert_eq!(AskAgain::why(&why(refused)), Some(AskAgain::SomebodyElse));
+    assert_eq!(ask_again_after(&why(refused)), Some(AskAgain::SomebodyElse));
 }
 
 /// Two days later nobody knows whether Anna still wants it, and she hears that and not that somebody else was there.
@@ -192,9 +192,9 @@ fn an_answer_for_an_order_of_the_day_before_yesterday_is_too_late() {
     });
     assert_eq!(why(refused), Refusal::OrderTooOld.into());
     let too_old = NoEntry::from(Refusal::OrderTooOld);
-    assert_eq!(AskAgain::why(&too_old), Some(AskAgain::TooOld));
+    assert_eq!(ask_again_after(&too_old), Some(AskAgain::TooOld));
     let after_a_restore = NoEntry::from(Refusal::NotOfThisLog);
-    assert_eq!(AskAgain::why(&after_a_restore), Some(AskAgain::CameBack));
+    assert_eq!(ask_again_after(&after_a_restore), Some(AskAgain::CameBack));
 }
 
 /// The end of the log is eleven minutes old when Anna has found her key. Somebody could be out since then, so nothing is sent. The device
@@ -208,7 +208,7 @@ fn an_answer_after_eleven_minutes_needs_the_log_read_again() {
     let inside = Inside::of(&old, company.phone(), later).unwrap();
     let refused = order.answered(&inside, finger(ANNAS, &order)).unwrap_err();
     assert_eq!(why(refused), NoEntry::LogOld);
-    assert_eq!(AskAgain::why(&NoEntry::LogOld), Some(AskAgain::TooLate));
+    assert_eq!(ask_again_after(&NoEntry::LogOld), Some(AskAgain::TooLate));
 
     let confirmed = company.on_the_phone(later, |inside| {
         order.answered(inside, finger(ANNAS, &order)).unwrap()

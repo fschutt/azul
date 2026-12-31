@@ -20,7 +20,7 @@
 
 mod question;
 
-pub use question::{NewPasskeyAnswer, NewPasskeyQuestion, NotConfirmed, PasskeyAnswer, PasskeyQuestion};
+pub use question::{AskAgain, NewPasskeyAnswer, NewPasskeyQuestion, NotConfirmed, PasskeyAnswer, PasskeyQuestion};
 
 use azul_crypto::compat::{es256_verify_der, sha256, Rs256Key};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};

@@ -55,6 +55,8 @@ azlin-office-core = { path = "../office-core", optional = true }
 azlin-pim = { path = "../pim", optional = true }
 # The On-device AI page (ai_page.rs, feature `azul`): the model store and its page model. Plain Rust, no azul types.
 azlin-localai = { path = "../localai", optional = true }
+# What a person is asked for a passkey, and what comes back (passkey.rs, feature `azul`). Plain Rust, no azul types.
+azlin-webauthn = { path = "../webauthn", optional = true }
 # Spelling (spelling.rs, feature `azul`): the dictionaries, the check, the personal words. Plain Rust, no azul types, no dictionary in it.
 azlin-spell = { path = "../spell", optional = true }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"], optional = true }
@@ -80,7 +82,7 @@ app = ["dep:azlin-office-core", "dep:azlin-pim", "dep:csv", "dep:chrono", "dep:f
 look = ["app", "dep:azul"]
 # The shared UI (settings page, title row, --shot, file jobs on a Thread).
 # The apps turn it on; the unit tests of the plain modules need no libazul.
-azul = ["look", "azul/link-dynamic", "dep:azlin-app-identity", "azlin-icons-haiku?/azul", "dep:azlin-localai", "dep:azlin-spell", "dep:azlin-storage-azul", "dep:sysinfo", "dep:azlin-fonts-calmet"]
+azul = ["look", "azul/link-dynamic", "dep:azlin-app-identity", "azlin-icons-haiku?/azul", "dep:azlin-localai", "dep:azlin-spell", "dep:azlin-storage-azul", "dep:azlin-webauthn", "dep:sysinfo", "dep:azlin-fonts-calmet"]
 # Haiku's icons under the flora theme, before the Material ones. This builds in the 83 files, their
 # registration (`ui::add_kit_icons`) and their About credit. Off by default: every theme draws
 # Material icons.

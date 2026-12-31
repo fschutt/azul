@@ -113,6 +113,8 @@
 //! - `ribbon` (feature `azul`): the office apps' ribbon buttons, columns,
 //!   rows and groups (one builder; the app's command type implements
 //!   `RibbonCommand`).
+//! - `passkey` (feature `azul`): a person confirms an order with a passkey. The line that says what she confirms, the dialog of the system, and the
+//!   words for each way in which it can end.
 //! - `phone` (feature `azul`): whether a window is a phone's (a touch platform, a narrow or short
 //!   window), as every app asks it.
 //! - `ui` (feature `azul`): the settings page in the shape of Outlook 2010's
@@ -240,6 +242,8 @@ pub mod notice;
 pub mod own_version;
 #[cfg(feature = "azul")]
 pub mod pages_view;
+#[cfg(feature = "azul")]
+pub mod passkey;
 #[cfg(feature = "azul")]
 pub mod phone;
 /// Writes that never replace what another device wrote, and exports that never replace each other.

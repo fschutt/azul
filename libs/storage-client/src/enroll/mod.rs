@@ -79,8 +79,7 @@ pub use invite::{
 pub use invited::{NewPerson, NotComing, PersonStands};
 pub use join::{NewDevice, NotLetIn, OtherAccount, SeenCode, Standing, TooOld, Vouched, CODE_LIFE};
 pub use members::{
-    delete_account, make_private, remove_member, resume_member, set_role, suspend_member,
-    GivenRole,
+    delete_account, make_private, remove_member, resume_member, set_role, suspend_member, GivenRole,
 };
 pub use new_account::NewAccount;
 pub use new_set::{NewSet, NoNewSet, SetCounts, SetSooner};
@@ -98,9 +97,9 @@ pub use rules::{
 pub use stop::{refuse, stop, NoStop};
 pub use take_out::{lock_without_new_key, NoLock, SignOut, TakeOut, Whom};
 pub use way_back::{OldDevices, WayBack, WayStanding};
+pub use with_passkey::{ask_again_after, ToAsk};
 pub(crate) use with_passkey::{proof_of, question_about};
-pub use with_passkey::{AskAgain, ToAsk};
 // What goes between an order and the window that asks for the passkey.
 pub use azlin_webauthn::{
-    NewPasskeyAnswer, NewPasskeyQuestion, NotConfirmed, PasskeyAnswer, PasskeyQuestion,
+    AskAgain, NewPasskeyAnswer, NewPasskeyQuestion, NotConfirmed, PasskeyAnswer, PasskeyQuestion,
 };

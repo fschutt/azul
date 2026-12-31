@@ -25,9 +25,9 @@ use std::collections::BTreeSet;
 
 use azlin_client::{
     enroll::{
-        delete_account, remove_member, resume_member, set_role, suspend_member, AdminOrder,
-        AskAgain, GivenRole, Inside, Needs, NewPasskey, NoEntry, Passkey, PasskeyAnswer,
-        PasskeyQuestion, Passkeys, ToAsk, ToSend, Vouched, WithKey,
+        ask_again_after, delete_account, remove_member, resume_member, set_role, suspend_member,
+        AdminOrder, AskAgain, GivenRole, Inside, Needs, NewPasskey, NoEntry, Passkey,
+        PasskeyAnswer, PasskeyQuestion, Passkeys, ToAsk, ToSend, Vouched, WithKey,
     },
     signed_in::{
         orders::NoOrder, RightChange, RightStands, RightToConfirm, SharedAs, SharedWith, TeamLog,
@@ -545,7 +545,7 @@ fn answered_wrong(why: Fault) -> Result<Answered, Fault> {
     if let NoEntry::Refused(Refusal::Passkey(PasskeyRefusal::NotListed)) = entry {
         return Ok(Answered::AnotherPasskey);
     }
-    AskAgain::why(entry).map(Answered::AskAgain).ok_or(why)
+    ask_again_after(entry).map(Answered::AskAgain).ok_or(why)
 }
 
 /// It does not happen with the orders above.

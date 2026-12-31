@@ -25,7 +25,7 @@
 use azlin_regbase::{CosignedBy, PasskeyDocument, PasskeyId, PasskeyProof, PasskeySignature};
 use azlin_seams::{Entropy, Hash48, MemberId};
 use azlin_teamlog::{Op, PasskeyParty, PasskeyRefusal, Refusal, TeamState};
-use azlin_webauthn::{PasskeyAnswer, PasskeyQuestion, WebauthnError};
+use azlin_webauthn::{AskAgain, PasskeyAnswer, PasskeyQuestion, WebauthnError};
 use azlin_wire::verbs::TeamEntry;
 
 use super::{
@@ -50,51 +50,34 @@ pub enum ToAsk {
     Nobody,
 }
 
-/// Why the answer of a passkey is good for nothing any more. The program says it to the person before it asks her once more.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AskAgain {
-    /// Since the order was signed, somebody else has changed what it is about: Carol, one of those who signed, or the rules. It is
-    /// made again behind that change, and it can mean something else now. So the program shows it again too.
-    SomebodyElse,
-    /// It was signed more than a day ago. Nobody knows whether she still wants it.
-    TooOld,
-    /// The storage came back from a copy since it was signed. An entry that was lost with that may have counted already, so
-    /// everybody signs again.
-    CameBack,
-    /// The end of the log was read more than ten minutes ago, and somebody could have been taken out since then. The program reads
-    /// the log again.
-    TooLate,
-}
-
-impl AskAgain {
-    /// `None`: it failed for another reason, and to ask again would not help.
-    ///
-    /// The caller looks for [`AdminOrder::hash`] in the log first ([`TeamLog::has`](crate::signed_in::TeamLog::has)). When only the answer
-    /// of the servers got lost, the order itself is what stands behind the place for which it was signed. Without that look she would hear
-    /// that somebody has changed the account, and put her finger on the sensor once more for the same thing.
-    #[must_use]
-    pub const fn why(why: &NoEntry) -> Option<AskAgain> {
-        match why {
-            // What somebody else wrote and is about something else ends no order: its device carries it ([`AdminOrder::to_send`]).
-            // A set of ways back is not carried, so it ends with every entry.
-            NoEntry::Refused(Refusal::Chain(_) | Refusal::ChangedSince { .. }) => {
-                Some(AskAgain::SomebodyElse)
-            }
-            NoEntry::Refused(Refusal::OrderTooOld) => Some(AskAgain::TooOld),
-            NoEntry::Refused(Refusal::NotOfThisLog | Refusal::EpochNotAnnounced { .. }) => {
-                Some(AskAgain::CameBack)
-            }
-            NoEntry::LogOld => Some(AskAgain::TooLate),
-            NoEntry::Refused(_)
-            | NoEntry::Empty
-            | NoEntry::Full
-            | NoEntry::NotIn
-            | NoEntry::NoWayBack
-            | NoEntry::NoChange(_)
-            | NoEntry::TooLong(_)
-            | NoEntry::Keys(_)
-            | NoEntry::Names(_) => None,
+/// Whether it helps to ask the person again after an order was refused, and what the program says to her first. `None`: it failed for another reason, and to
+/// ask again would not help.
+///
+/// The caller looks for [`AdminOrder::hash`] in the log first ([`TeamLog::entry_with`](crate::signed_in::TeamLog::entry_with)). When only the answer of
+/// the servers got lost, the order itself is what stands behind the place for which it was signed. Without that look she would hear that somebody has
+/// changed the account, and put her finger on the sensor once more for the same thing.
+#[must_use]
+pub const fn ask_again_after(why: &NoEntry) -> Option<AskAgain> {
+    match why {
+        // What somebody else wrote and is about something else ends no order: its device carries it ([`AdminOrder::to_send`]).
+        // A set of ways back is not carried, so it ends with every entry.
+        NoEntry::Refused(Refusal::Chain(_) | Refusal::ChangedSince { .. }) => {
+            Some(AskAgain::SomebodyElse)
         }
+        NoEntry::Refused(Refusal::OrderTooOld) => Some(AskAgain::TooOld),
+        NoEntry::Refused(Refusal::NotOfThisLog | Refusal::EpochNotAnnounced { .. }) => {
+            Some(AskAgain::CameBack)
+        }
+        NoEntry::LogOld => Some(AskAgain::TooLate),
+        NoEntry::Refused(_)
+        | NoEntry::Empty
+        | NoEntry::Full
+        | NoEntry::NotIn
+        | NoEntry::NoWayBack
+        | NoEntry::NoChange(_)
+        | NoEntry::TooLong(_)
+        | NoEntry::Keys(_)
+        | NoEntry::Names(_) => None,
     }
 }
 
@@ -166,7 +149,7 @@ impl AdminOrder {
     ///
     /// # Errors
     ///
-    /// [`AskAgain::why`] says whether the answer came too late. Otherwise the passkey stands in the list of nobody who has signed,
+    /// [`ask_again_after`] says whether the answer came too late. Otherwise the passkey stands in the list of nobody who has signed,
     /// or it has answered to something else ([`Refusal::Passkey`]).
     pub fn answered(
         &self,
