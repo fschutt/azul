@@ -125,6 +125,10 @@ fn old_in(line: &str) -> Vec<String> {
                 } else {
                     after(old.command, rest)
                 };
+                // `cert set --cert FILE` is the new spelling
+                if old.flag == "--cert" && flags.and_then(|f| f.first()) == Some(&"set") {
+                    continue;
+                }
                 if flags.is_some_and(|flags| {
                     flags.iter().any(|t| t.split('=').next() == Some(old.flag))
                 }) {
@@ -377,6 +381,7 @@ fn a_command_of_today_and_a_sentence_are_left_alone() {
         "azproxy deploy --key -",
         "printf %s \"$KEY\" | azproxy deploy public --key -",
         "azctl map key rotate",
+        "azproxy cert set example.org --cert chain.pem",
         "azctl map payments-key set --file key.pem",
         "azctl map group-key revoke",
         "azctl node add web --token -",
