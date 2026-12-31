@@ -23,6 +23,7 @@ use azul_crypto::sig::sig_public_len;
 use crate::account::{account_number, AccountRandom};
 use crate::apply::{apply, Actor, Admitted, EntryMeta, Seen};
 use crate::authority::Gives;
+use crate::carry::CarriedOrder;
 use crate::devices::PublicKeys;
 use crate::effects::Effects;
 use crate::members::AppSpec;
@@ -213,6 +214,13 @@ pub(crate) fn device_add_op(member_n: u8, device_n: u8) -> Op {
     }
 }
 
+/// The `order_carry` with these signed bytes of an order in it.
+pub(crate) fn carry_op(order: &[u8]) -> Op {
+    Op::OrderCarry {
+        order: CarriedOrder::read(order).expect("an order that can be carried"),
+    }
+}
+
 /// `device_remove` of one device, which keeps its files.
 pub(crate) fn device_remove_op(device_n: u8) -> Op {
     Op::DeviceRemove {
@@ -342,6 +350,7 @@ impl Kit {
             hash: entry_hash,
             epoch: RestoreEpoch::ZERO,
             at: self.next_stamp(),
+            order: entry_hash,
         };
         self.now += 10;
         let helpers: Vec<CosignedBy> = Vec::new();
@@ -362,16 +371,18 @@ impl Kit {
 
     /// The next entry's meta, for a test that makes an `Admitted` by hand.
     pub(crate) fn next_meta(&self) -> EntryMeta {
+        let hash = hash48(
+            "azlin-teamlog-test-entry",
+            &[&self.seq.to_be_bytes(), b"by hand"],
+        );
         EntryMeta {
             account: account(),
             seq: ChainSeq::new(self.seq),
             prev: self.prev,
-            hash: hash48(
-                "azlin-teamlog-test-entry",
-                &[&self.seq.to_be_bytes(), b"by hand"],
-            ),
+            hash,
             epoch: RestoreEpoch::ZERO,
             at: self.next_stamp(),
+            order: hash,
         }
     }
 

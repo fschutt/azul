@@ -20,6 +20,7 @@ use super::kit::{
     names_key, passkey_id, passkey_key, random, rich_business, seal_key, secret_hash, way_keys,
 };
 use crate::apply::{apply, Actor, Admitted, EntryMeta};
+use crate::carry::{LastDay, Row, What, Whom};
 use crate::codec::{entry_bytes, EntryCodec};
 use crate::decode::{canonical_of, DecodedEntry, EntryDecoder, NotAnEntry};
 use crate::devices::{Device, DeviceState, EnrolledBy};
@@ -59,8 +60,9 @@ fn state_hash_independent_of_insertion_order() {
         state.refused_keys = rich.refused_keys.clone();
         state.names_key = rich.names_key;
         state.entitlement = rich.entitlement.clone();
-        // The past is a history. It has one order, that of the entries.
+        // The past and the last day are a history. It has one order, that of the entries.
         state.past = rich.past.clone();
+        state.last_day = rich.last_day.clone();
     }
     let members: Vec<&Member> = rich.members.values().collect();
     let devices: Vec<&Device> = rich.devices.values().collect();
@@ -209,6 +211,7 @@ fn genesis_state_pins_genesis_hash() {
         hash: hash(7),
         epoch: RestoreEpoch::new(2),
         at: at(500),
+        order: hash(7),
     };
     let effects = apply(
         &mut via_apply,
@@ -1036,7 +1039,33 @@ fn cases() -> Vec<Case> {
                 value.signers.push(member(3));
             }
         }),
+        // ---- Row --------------------------------------------------------------------------------
+        case("last_day", |s| s.last_day = LastDay::default()),
+        case("last_day.place.seq", |s| {
+            newest_row(s).place.seq = ChainSeq::new(900);
+        }),
+        case("last_day.place.hash", |s| {
+            newest_row(s).place.hash = hash(0x90);
+        }),
+        case("last_day.place.restores", |s| {
+            newest_row(s).place.restores = RestoreEpoch::new(9);
+        }),
+        case("last_day.at", |s| newest_row(s).at = at(1)),
+        case("last_day.what order", |s| {
+            newest_row(s).what = What::Entry { order: hash(0x90) };
+        }),
+        case("last_day.what", |s| newest_row(s).what = What::WaitOver),
+        case("last_day.about none", |s| newest_row(s).about.clear()),
+        case("last_day.about", |s| {
+            newest_row(s)
+                .about
+                .insert(Whom::Order(ChainSeq::new(900)));
+        }),
     ]
+}
+
+fn newest_row(state: &mut TeamState) -> &mut Row {
+    state.last_day.newest().expect("an entry of today")
 }
 
 #[test]
@@ -1061,9 +1090,9 @@ fn state_hash_changes_with_every_registry_field() {
 }
 
 /// The number of fields of the structures the hash covers: `TeamState`, `Member`, `Device`, `Group`, `Delegation`,
-/// `EntitlementFacts`, `PendingOpen`, `Invite`, `AppSpec`, `WaySet`, `WayKeys`, `RefusedKey` and `Waiting`. The
+/// `EntitlementFacts`, `PendingOpen`, `Invite`, `AppSpec`, `WaySet`, `WayKeys`, `RefusedKey`, `Waiting` and `Row`. The
 /// policy's 30 leaves have their own test.
-const FIELD_COUNT: usize = 20 + 25 + 11 + 4 + 6 + 5 + 6 + 2 + 2 + 5 + 2 + 5 + 6;
+const FIELD_COUNT: usize = 21 + 25 + 11 + 4 + 6 + 5 + 6 + 2 + 2 + 5 + 2 + 5 + 6 + 4;
 
 // The functions below name EVERY field of one structure the hash covers, with no `..`: a field that is
 // added to a structure makes its function stop compiling, so it cannot be added without the author
@@ -1091,6 +1120,7 @@ fn fields_of_team_state(state: &TeamState) {
         group_keys: _,
         refused_keys: _,
         waiting: _,
+        last_day: _,
         // Not hashed, and not counted in `FIELD_COUNT`: it is a table for looking up who could do what at
         // an earlier place of the log, and it follows from the same entries as all the rest. A device that
         // began at a checkpoint has a shorter one than a device that read from the first entry, and both
@@ -1161,6 +1191,15 @@ fn fields_of_waiting(value: &Waiting) {
         asked_at: _,
         counts_from: _,
         names: _,
+    } = value;
+}
+
+fn fields_of_row(value: &Row) {
+    let Row {
+        place: _,
+        at: _,
+        what: _,
+        about: _,
     } = value;
 }
 
@@ -1263,6 +1302,7 @@ fn every_field_of_every_structure_is_named_in_the_hash_tests() {
         .for_each(fields_of_pending_open);
     state.refused_keys.values().for_each(fields_of_refused_key);
     state.waiting.values().for_each(fields_of_waiting);
+    state.last_day.rows().for_each(fields_of_row);
 }
 
 #[test]

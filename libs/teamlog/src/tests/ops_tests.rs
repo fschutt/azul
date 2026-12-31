@@ -8,18 +8,21 @@ use azlin_regbase::{Place, Way};
 use azlin_seams::{AccountKind, ByteCount, ChainSeq, Epoch, MemberKind, RestoreEpoch};
 
 use super::kit::{
-    at, delegate_key, device, device_add_op, device_remove_op, genesis_op, group, hash, key, keys,
+    account, at, carry_op, delegate_key, device, device_add_op, device_remove_op, genesis_op, group, hash, key, keys,
     member, passkeys_op, rekey_op, seal_key, secret_hash, ways_op,
 };
+use crate::codec::entry_bytes;
+use crate::decode::DecodedEntry;
 use crate::ops::{
     About, AppName, EntitlementState, EntitlementVersion, EscrowReason, GroupKind, GroupRole,
     GroupState, InviteSecret, NextGroupKey, Op, OpName, PolicyScope, UnknownOp, APP_NAME_MAX_LEN,
 };
+use crate::proposal::Signer;
 use crate::roles::Role;
 
-/// The words of the 30 fixed ops of the table of planning/architecture.md section 5.9, typed here
+/// The words of the 32 fixed ops of the table of planning/architecture.md section 5.9, typed here
 /// from the plan and not from `OpName::as_str`.
-const TABLE_WORDS: [&str; 31] = [
+const TABLE_WORDS: [&str; 32] = [
     "genesis",
     "device_add",
     "device_remove",
@@ -51,6 +54,7 @@ const TABLE_WORDS: [&str; 31] = [
     "stop",
     "account_delete",
     "member_resume",
+    "order_carry",
 ];
 
 #[test]
@@ -59,10 +63,10 @@ fn every_word_of_the_table_is_an_op_and_only_those() {
         let op = OpName::from_wire(word).expect("a word of the table");
         assert_eq!(op.as_str(), word);
     }
-    // 31 fixed words and `app`: the 32 ops.
-    assert_eq!(OpName::ALL.len(), 32);
+    // 32 fixed words and `app`: the 33 ops.
+    assert_eq!(OpName::ALL.len(), 33);
     let words: BTreeSet<&str> = OpName::ALL.iter().map(|op| op.as_str()).collect();
-    assert_eq!(words.len(), 32, "no two ops share a word");
+    assert_eq!(words.len(), 33, "no two ops share a word");
     for word in TABLE_WORDS {
         assert!(words.contains(word));
     }
@@ -250,7 +254,22 @@ pub(crate) fn one_of_every_op() -> Vec<Op> {
         },
         Op::AccountDelete,
         Op::MemberResume { member: member(2) },
+        carry_op(&entry_bytes(&a_suspension()).expect("a short entry")),
     ]
+}
+
+/// The order that [`one_of_every_op`] carries: the device 1 suspends the member 2.
+fn a_suspension() -> DecodedEntry {
+    DecodedEntry {
+        account: account(),
+        seq: ChainSeq::new(5),
+        prev: hash(9),
+        at: at(1_000),
+        epoch: RestoreEpoch::ZERO,
+        signer: Signer::Device(device(1)),
+        op: Op::MemberSuspend { member: member(2) },
+        names: None,
+    }
 }
 
 #[test]
