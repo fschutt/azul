@@ -57,6 +57,15 @@ pub(super) fn rows(rows: &mut Rows) {
             },
         },
     );
+    rows.ask_too(
+        " for the places of the guests",
+        LogGet {
+            space: space(),
+            what: LogWanted::GuestsOfKey {
+                key_epoch: Epoch::new(3).unwrap(),
+            },
+        },
+    );
     rows.answer::<LogGet>(
         "",
         &LogGetAnswer {
@@ -92,4 +101,5 @@ pub(super) fn rows(rows: &mut Rows) {
         },
     );
     rows.add("log_get", "body with the ends", &papers::signed_ends());
+    rows.add("log_get", "body with the guests", &chain::guest_places());
 }

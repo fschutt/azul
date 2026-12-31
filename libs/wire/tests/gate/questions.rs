@@ -6,6 +6,7 @@ use azlin_contract::native::{
     RESPONSE_PREFIX_BYTES, SPACES_PER_WATCH,
 };
 use azlin_known::{Read, Why};
+use azlin_links::PublicLinkId;
 use azlin_seams::RestoreEpoch;
 use azlin_wire::{
     bad::{Bad, NotWritten},
@@ -368,6 +369,27 @@ fn a_list_goes_on_after_an_object_of_its_own_class() {
         read(list(repository("log/1"))),
         Err(Bad::NotAllowed { field: "after" })
     );
+}
+
+/// Whoever asks for one link and goes on behind it would get an empty answer, and that says "there is no such link".
+#[test]
+fn a_question_for_one_link_has_no_second_part() {
+    let link = PublicLinkId::from_bytes([0, 0, 0, 0, 0, 0, 1, 0]).unwrap();
+    let read = |of, after| {
+        let list = LinkList {
+            of,
+            after,
+            most: Count::new(1).unwrap(),
+        };
+        Question::decode(Verb::LinkList, &list.encode().unwrap()).map(|_| ())
+    };
+    let behind = AfterLink::Link { link };
+    assert_eq!(read(LinksOf::One { link }, AfterLink::Start), Ok(()));
+    let wrong = Err(Bad::NotAllowed { field: "after" });
+    assert_eq!(read(LinksOf::One { link }, behind), wrong);
+    for of in [LinksOf::Everything, LinksOf::Space { space: space() }] {
+        assert_eq!(read(of, behind), Ok(()));
+    }
 }
 
 /// The sample with this verb.
