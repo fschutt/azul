@@ -48,12 +48,14 @@ mod note;
 mod opens;
 mod own_keys;
 mod paper;
+mod passkeys;
 mod person;
 mod renew;
 mod rules;
 mod stop;
 mod take_out;
 mod way_back;
+mod with_passkey;
 
 #[cfg(test)]
 pub(crate) mod company_test;
@@ -87,6 +89,7 @@ pub(crate) use opens::wraps_of;
 pub use opens::{person_key, NoPersonKey};
 pub use own_keys::{NoKeys, OwnDevice};
 pub use paper::{paper_text, NoPaper, Paper};
+pub use passkeys::{NewPasskey, NoPasskey, Passkey, Passkeys, PasskeysWait};
 pub use renew::{missing_wraps, new_ways, ways_with, NewWays, Renewed};
 pub use rules::{
     delegate, end_delegation, open_escrow, set_admin_quorum, set_audit_key, set_escrow, set_rules,
@@ -95,3 +98,9 @@ pub use rules::{
 pub use stop::{refuse, stop, NoStop};
 pub use take_out::{lock_without_new_key, NoLock, SignOut, TakeOut, Whom};
 pub use way_back::{OldDevices, WayBack, WayStanding};
+pub(crate) use with_passkey::{proof_of, question_about};
+pub use with_passkey::{AskAgain, ToAsk};
+// What goes between an order and the window that asks for the passkey.
+pub use azlin_webauthn::{
+    NewPasskeyAnswer, NewPasskeyQuestion, NotConfirmed, PasskeyAnswer, PasskeyQuestion,
+};

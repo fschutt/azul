@@ -23,8 +23,8 @@ use azlin_regbase::{
     SealPublic, SignatureSet, SignerPublic, StrongColumns,
 };
 use azlin_seams::{
-    hash48, AccountId, AccountKind, ChainSeq, DeviceId, Domain, Entropy, EntropyError, GroupId,
-    Hash48, KeyId, MemberId, MemberKind, RestoreEpoch, SetVerifier, SpaceId, Span, Stamp,
+    hash48, AccountId, AccountKind, ChainSeq, DeviceId, Domain, Entropy, EntropyError, Epoch,
+    GroupId, Hash48, KeyId, MemberId, MemberKind, RestoreEpoch, SetVerifier, SpaceId, Span, Stamp,
 };
 use azlin_spaces::{
     apply_stored, write_entry, Actor, Authority, EntryText, HistoryMode, Judged, SpaceKind,
@@ -33,8 +33,8 @@ use azlin_spaces::{
 use azlin_teamlog::rows::{Row, RowId, RowWay, Shown, TeamRows};
 use azlin_teamlog::{
     account_number, entry_bytes, invite_hash, names_hash, replay, settle, AccountRandom,
-    DecodedEntry, EntryCodec, InviteSecret, Op, PublicKeys, RawEntry, Role, Signer, TeamState,
-    TrustedKeys, Which, Wipe, TEAM_LOG_DOMAIN,
+    DecodedEntry, EntryCodec, InviteSecret, NextMemberKeys, Op, PublicKeys, RawEntry, Role, Signer,
+    TeamState, TrustedKeys, Which, Wipe, TEAM_LOG_DOMAIN,
 };
 use azlin_wire::values::{
     List, SealedNames, Setting, Signatures, SpaceEntryBytes, TeamEntryBytes, TeamStateRow,
@@ -208,7 +208,7 @@ impl Company {
         let genesis = Op::Genesis {
             owner: member(1),
             device: device(1),
-            member_keys: company.keys_of(&device(201)),
+            member_keys: company.member_keys(1, Epoch::FIRST),
             device_keys: company.keys_of(&device(1)),
             random,
             policy: Policy::defaults(AccountKind::Team),
@@ -276,10 +276,29 @@ impl Company {
     }
 
     fn keys_of(&self, device: &DeviceId) -> PublicKeys {
-        let signer = self.signer(device);
-        let (sealing, _) = kem_keygen_from_seed(SUITE_STRONG_1024, &[7; 32]).expect("a key");
-        let columns = StrongColumns::new(signer.suite(), sealing.bytes, signer.keys().to_vec());
-        PublicKeys::from_columns(columns.expect("the lengths of the suite")).expect("a key")
+        let of = [b"device".as_slice(), &[self.number], device.as_bytes()];
+        with_a_seal_key(&self.signer(device), &of)
+    }
+
+    /// The keys of member `n` with this number. The ones with which he joins have the first number.
+    pub fn member_keys(&self, n: u8, number: Epoch) -> PublicKeys {
+        let number = number.get().to_be_bytes();
+        let of = [b"member".as_slice(), &[self.number], &[n], &number];
+        let signer = DocumentKey::generate(&mut Drawn::new(&of)).expect("a key");
+        with_a_seal_key(signer.public(), &of)
+    }
+
+    /// The order with which a device of member `n` gives him his next keys.
+    pub fn member_rekey(&self, n: u8) -> Op {
+        let epoch = self.state.next_member_key_number(&member(n));
+        let epoch = epoch.expect("a member with a key");
+        Op::MemberRekey {
+            member: member(n),
+            keys: NextMemberKeys {
+                epoch,
+                keys: self.member_keys(n, epoch),
+            },
+        }
     }
 
     /// The next entry of the log, signed by device `by` and confirmed by the devices `along`.
@@ -383,7 +402,7 @@ impl Company {
         Op::MemberJoin {
             member: member(n),
             device: device(with),
-            member_keys: self.keys_of(&device(200)),
+            member_keys: self.member_keys(n, Epoch::FIRST),
             device_keys: self.keys_of(&device(with)),
             secret: InviteSecret([n; 32]),
         }
@@ -479,6 +498,7 @@ impl Company {
             account: self.account,
             place: self.place(),
             state,
+            times: self.state.tip().times().expect("a first entry"),
             signed: self.now,
         }
     }
@@ -638,6 +658,7 @@ impl Space {
     /// The head that honest servers sign now.
     pub fn head(&self, company: &Company, servers: &Servers) -> Signed<SpaceHead> {
         let newest = self.state().chain_head().expect("a first entry");
+        let times = self.state().chain().tip().times();
         servers.sign(SpaceHead {
             account: company.account(),
             space: self.id(),
@@ -646,6 +667,7 @@ impl Space {
                 hash: newest.hash,
                 restores: RestoreEpoch::new(0),
             },
+            times: times.expect("a first entry"),
             log: SpaceLog::Never {
                 restores: RestoreEpoch::new(0),
             },
@@ -677,6 +699,16 @@ pub fn invitation(n: u8, role: Role, groups: BTreeSet<GroupId>) -> Op {
         groups,
         app: None,
     }
+}
+
+/// These keys that sign, with one to which others seal. Everybody has another one.
+fn with_a_seal_key(signer: &SignerPublic, of: &[&[u8]]) -> PublicKeys {
+    let mut seed = [0; 32];
+    let drawn = Drawn::new(&[b"sealing", &of.concat()]).fill(&mut seed);
+    drawn.expect("bytes");
+    let (sealing, _) = kem_keygen_from_seed(SUITE_STRONG_1024, &seed).expect("a key");
+    let columns = StrongColumns::new(signer.suite(), sealing.bytes, signer.keys().to_vec());
+    PublicKeys::from_columns(columns.expect("the lengths of the suite")).expect("a key")
 }
 
 fn device_key(company: u8, device: &DeviceId) -> DocumentKey {

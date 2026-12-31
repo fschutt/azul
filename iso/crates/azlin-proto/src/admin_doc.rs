@@ -1495,6 +1495,10 @@ pub struct FirewallStatus {
 #[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
 pub struct VswitchStatus {
     pub state: VlanState,
+    /// The section of node.toml that init made it from. A change of the network has arrived when its own section stands here.
+    /// *Example:* the operator only moves the network to another card. Number and address were right before too.
+    #[serde(default)]
+    pub made_from: Option<crate::node_toml::Vswitch>,
     #[serde(default)]
     pub iface: Option<String>,
     #[serde(default)]
@@ -2164,63 +2168,15 @@ pub struct BurnInAborting {
 // ---------------------------------------------------------------------------------------------
 //
 // Eight routes of the node's admin API parsed `serde_json::Value` by hand and read a body that did
-// not parse as the defaults: `{"bucket": 5}` was the bucket "" and `{"vswitch": ...}` without its
-// key REMOVED the vSwitch (REVIEW28 B2-11). A body here is a type: what it does not have is a
-// 400, a field that is not there is an error and never a default, and only [`Patch`] says
-// "leave it as it is". azctl sends these types too, so a field one side renames does not compile
+// not parse as the defaults: `{"bucket": 5}` was the bucket "". A body here is a type: what it does
+// not have is a 400, and a field that is not there is an error and never a default.
+// azctl sends these types too, so a field one side renames does not compile
 // on the other. A newer azctl's extra key is passed over by a shipped node (the `strict-docs`
 // feature and the tests refuse it, as for the documents above).
 
-/// A change to one setting of a request: leave it, set it, or clear it. ABSENCE NEVER MEANS CLEAR:
-/// a body that does not name the field leaves it alone, and only an explicit `null` clears it.
-/// Read a field of this type with `#[serde(default)]`, written with `skip_serializing_if =
-/// "Patch::is_unchanged"`.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum Patch<T> {
-    /// The key is not in the body.
-    #[default]
-    Unchanged,
-    /// The key has a value.
-    Set(T),
-    /// The key is `null`.
-    Clear,
-}
-
-impl<T> Patch<T> {
-    /// Whether the body does not name the field.
-    pub fn is_unchanged(&self) -> bool {
-        matches!(self, Patch::Unchanged)
-    }
-}
-
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for Patch<T> {
-    /// Only called for a key that is in the body (an absent one takes `Default`): `null` clears.
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(match Option::<T>::deserialize(d)? {
-            Some(v) => Patch::Set(v),
-            None => Patch::Clear,
-        })
-    }
-}
-
-impl<T: Serialize> Serialize for Patch<T> {
-    /// `Unchanged` is never written (`skip_serializing_if`): writing it as `null` would turn "leave
-    /// it" into "clear it", so a field without the skip fails here.
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        match self {
-            Patch::Unchanged => Err(serde::ser::Error::custom(
-                "a Patch::Unchanged field needs skip_serializing_if = \"Patch::is_unchanged\"",
-            )),
-            Patch::Set(v) => v.serialize(s),
-            Patch::Clear => s.serialize_none(),
-        }
-    }
-}
-
 /// A POST body of the admin API as its typed request: a JSON OBJECT, read as `T`. serde reads a
 /// struct from an array as well, field by field in order, so the object-shaped types of this module
-/// took `[null]` for `{"vswitch": null}` (which removed the vSwitch: the explicit-null rule of
-/// [`Patch`] held for the object form only), `[true]` for `{"enabled": true}` and `["d-x", true]` for
+/// took `[true]` for `{"all": true}` and `["d-x", true]` for
 /// a bucket and `early` (X-DELTA-NODE-DATA-17). A body whose first byte, after JSON's whitespace, is
 /// not `{` is refused with the words "the body must be a JSON object"; a body that is an object is
 /// `serde_json::from_slice`'s. Every route that reads a typed body reads it through this (the
@@ -2279,10 +2235,6 @@ routes! {
     Logs = "GET" "/admin/logs";
     /// `POST /admin/admin-token`: a rotation, or a renewal the token master signed ([`AdminTokenRequest`], [`RenewRequest`]).
     AdminToken = "POST" "/admin/admin-token";
-    /// `POST /admin/firewall`: node.toml's `[firewall]` ([`FirewallRequest`]).
-    Firewall = "POST" "/admin/firewall";
-    /// `POST /admin/vswitch`: node.toml's `[vswitch]` ([`VswitchRequest`]).
-    Vswitch = "POST" "/admin/vswitch";
     /// `POST /admin/master-keys`: the token-master anchors ([`MasterKeysRequest`]).
     MasterKeys = "POST" "/admin/master-keys";
     /// `POST /admin/control-token`: a Turso token the operator signed.
@@ -2414,31 +2366,6 @@ pub struct RestoreBeginAnswer {
     pub left_out: u64,
     /// The erased accounts, and the devices and people who stay out although the snapshot is older.
     pub stay_out: u64,
-}
-
-/// `POST /admin/vswitch`: `{"vswitch": {..}}` sets node.toml's `[vswitch]`, `{"vswitch": null}`
-/// removes it. A body that names no `vswitch` is [`Patch::Unchanged`], and the route answers 400
-/// (it used to remove the section: B2-11).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
-pub struct VswitchRequest {
-    #[serde(default, skip_serializing_if = "Patch::is_unchanged")]
-    pub vswitch: Patch<crate::node_toml::Vswitch>,
-}
-
-/// `POST /admin/firewall`: node.toml's `[firewall]` changed. `enabled` is needed (a firewall is
-/// neither on nor off by omission); `admin_from` replaces the ranges the admin port is open to
-/// (absent or `null` keeps the node's own; read as [`crate::netops::AdminFrom`] for the node's
-/// build); `lock_out` says the operator means a list that holds no range with the address of the
-/// request (`azctl firewall set --lock-out`; the GUI never sends it).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
-pub struct FirewallRequest {
-    pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub admin_from: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub lock_out: bool,
 }
 
 /// `POST /admin/purge-moved`: the old copy of a moved bucket is purged through Raft by the

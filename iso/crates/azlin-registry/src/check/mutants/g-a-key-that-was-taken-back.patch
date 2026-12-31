@@ -4,7 +4,7 @@
 diff --git a/iso/crates/azlin-registry/src/check/rights.rs b/iso/crates/azlin-registry/src/check/rights.rs
 --- a/iso/crates/azlin-registry/src/check/rights.rs
 +++ b/iso/crates/azlin-registry/src/check/rights.rs
-@@ -402,9 +402,7 @@
+@@ -447,9 +447,7 @@
          // get their next credential from the new key.
          let SignedWith { group, epoch } = known.signed_with;
          let key = RevocationSubject::KeyEpoch(group, epoch);

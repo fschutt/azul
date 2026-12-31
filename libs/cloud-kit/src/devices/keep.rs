@@ -17,7 +17,6 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
-use azlin_chain::Restores;
 use azlin_client::{
     enroll::{NewWays, NoEntry, NoPersonKey, Renewed},
     new_keys::{
@@ -57,22 +56,13 @@ pub enum KeysNow {
 pub enum SpaceKeyNow {
     /// Only people who are in the space have it.
     Good,
-    /// Somebody who is out has it as well, and this computer cannot make the next one. The servers give him nothing, so a program writes on with
-    /// the key that is there and says it.
-    OthersHaveIt(NextKeyBy),
+    /// Somebody who is out has it as well, and this person may not make the next one. A computer of somebody who manages the space makes it as soon
+    /// as it is awake. The servers give him nothing until then, so a program writes on with the key that is there and says it.
+    OthersHaveIt,
     /// As [`KeysNow::NoSignedTime`]. Whether a new key is due, nobody can say now. A program writes on and says it.
     NoSignedTime,
     /// The space belongs to another account, and this person is a guest there. The devices of that account make the keys. A program writes on.
     OfAnotherAccount,
-}
-
-/// Who makes the next key of a space.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NextKeyBy {
-    /// A computer of somebody who manages the space, as soon as it is awake.
-    AManager,
-    /// Nobody, as long as somebody of another account is in the space: his keys cannot be read here yet.
-    NobodyWithAGuest,
 }
 
 impl ThisDevice {
@@ -159,7 +149,10 @@ impl ThisDevice {
             if seen.list.account() != seen.team.account() {
                 return Ok(SpaceKeyNow::OfAnotherAccount);
             }
-            let restores = Arc::new(Restores::new());
+            // The keys of guests stand in the logs of their own accounts, and the servers show them. Whoever is not shown now gets the key of the
+            // space from a later round, and nobody waits for him.
+            let seen = self.guest_keys(&seen).unwrap_or(seen);
+            let restores = Arc::clone(seen.list.restores());
             let now = self.now()?;
             let lists = JustRead::of(&seen.team, &seen.list, restores, self.own(), now);
             let lists = lists.map_err(Fault::NoNewKey)?;
@@ -180,14 +173,11 @@ impl ThisDevice {
                     // key after they were read once more, it is the first.
                     let epoch = seen.list.state().key_epoch();
                     if refused_for == Some(epoch) {
-                        return Ok(SpaceKeyNow::OthersHaveIt(NextKeyBy::AManager));
+                        return Ok(SpaceKeyNow::OthersHaveIt);
                     }
                     refused_for = Some(epoch);
                 }
                 Ok(Round::ReadAgain) => {}
-                Err(NotKept::Key(NoNewKey::GuestNotRead { .. })) => {
-                    return Ok(SpaceKeyNow::OthersHaveIt(NextKeyBy::NobodyWithAGuest))
-                }
                 Err(NotKept::Asked(why)) if may_be_there(&why) => {}
                 Err(why) => return Err(why.into()),
             }

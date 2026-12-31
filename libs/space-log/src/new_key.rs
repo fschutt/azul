@@ -38,7 +38,7 @@ use std::collections::BTreeMap;
 use azlin_known::Read;
 use azlin_seams::UnixTime;
 
-use crate::body::Author;
+use crate::body::{Author, Position};
 use crate::check::{check_named, read_ours, Checked, NotTaken, Unknown};
 use crate::names::{EntryNumber, EntryRef, LogPoint, UpTo};
 use crate::space::{KeyChange, Space};
@@ -54,6 +54,13 @@ pub enum MayWrite {
         /// Since when, by the time that the server gave to the entry that says so.
         since: UnixTime,
     },
+    /// Yes, but since the newest key there was a time in which he was out, and the entry that somebody asks about names a place from before
+    /// he came back. Example: Bob's laptop was gone for two days, so he was suspended, and since this morning he may write again. A server
+    /// that somebody has broken into has a change that the thief made in between. It names a place from last week, when Bob was still in.
+    WasOut {
+        /// Since when he was out.
+        since: UnixTime,
+    },
 }
 
 /// What a new key names, and what the managers get to see with it.
@@ -61,7 +68,8 @@ pub enum MayWrite {
 pub struct ToName {
     /// The entry that the key names: the newest one.
     pub after: UpTo,
-    /// Entries of people who may not write any more, and which this program saw only after it knew that. The oldest comes first.
+    /// Entries of people who may not write any more or were out for a while ([`MayWrite::WasOut`]), and which this program saw only after it
+    /// knew that. The oldest comes first.
     pub seen_late: Vec<SeenLate>,
     /// Whether every such entry is in the list.
     pub looked_back: LookedBack,
@@ -78,7 +86,7 @@ pub enum LookedBack {
     NotTo(EntryNumber),
 }
 
-/// An entry of somebody who may not write any more, seen only after he had lost the right.
+/// An entry of somebody who may not write any more or was out for a while, seen only after he had lost the right.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SeenLate {
     /// The entry. It says who made it, and the entry before it has the files as they were.
@@ -108,7 +116,7 @@ struct Open {
 ///
 /// `taken` is what the program wrote down about the last entry that it took before it read of the removal; `None` when it had taken none.
 /// With an older one the list gets longer and nothing is missing in it. `newest` is the entry of the head now. `still` says whether an
-/// author may write now (`azlin_spaces::Writers::still`).
+/// author may write now, for an entry of his that names this place (`azlin_spaces::Writers::still_at`).
 ///
 /// It reads every entry since `taken`, also those in the list of a checkpoint. Otherwise one of Bob's could hide there: Anna, who has not
 /// heard of the removal, makes a checkpoint after it, and with her entry nothing is wrong.
@@ -122,7 +130,7 @@ pub fn to_name(
     space: Space<'_>,
     taken: Option<&Remembered>,
     newest: &Checked,
-    still: impl Fn(&Author) -> Read<MayWrite>,
+    still: impl Fn(&Author, &Position) -> Read<MayWrite>,
     entries: &dyn Entries,
 ) -> Result<ToName, NotTaken> {
     let mut seen_late = Vec::new();
@@ -195,15 +203,15 @@ pub fn to_name(
     })
 }
 
-/// The entry, when its author may not write any more.
+/// The entry, when its author may not write any more, or was out and names a place from before he came back.
 fn late(
     entry: Checked,
-    still: &impl Fn(&Author) -> Read<MayWrite>,
+    still: &impl Fn(&Author, &Position) -> Read<MayWrite>,
 ) -> Result<Option<SeenLate>, Unknown> {
     let author = &entry.body().author;
-    match still(author) {
+    match still(author, &entry.body().position) {
         Read::Known(MayWrite::Still) => Ok(None),
-        Read::Known(MayWrite::NoMore { since }) => {
+        Read::Known(MayWrite::NoMore { since } | MayWrite::WasOut { since }) => {
             let dated = if entry.body().made_at > since {
                 Dated::AfterTheRemoval
             } else {

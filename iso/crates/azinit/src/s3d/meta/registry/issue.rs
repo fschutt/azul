@@ -46,11 +46,9 @@ use crate::s3d::{Node, NodeError};
 
 /// Signs what the leader gives out.
 ///
-/// The key lies with the keyholder ([`crate::s3d::keyholder`]). It gets the facts of a paper as typed values and writes
-/// the paper itself. A call "sign these bytes" does not exist, and it checks the time in the facts with its own clock.
-///
-/// It runs in the process that asks. So whoever takes that process over can read the key in its memory. The callers use
-/// this trait alone, and they stay as they are when the keyholder becomes a program of its own.
+/// The key lies with the keyholder ([`crate::s3d::keyholder`]), on a server in a program of its own. It gets the facts of
+/// a paper as typed values and writes the paper itself. A call "sign these bytes" does not exist, and it checks the time
+/// in the facts with its own clock.
 pub trait Signs: Send + Sync {
     /// Opens the credential key that is active in this server's rows now, if it is not open yet, and says which one it
     /// is.
@@ -72,7 +70,8 @@ pub trait Signs: Send + Sync {
 }
 
 /// Why nothing was signed.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum NotSigned {
     /// This server has no key to sign with: it is no voter, or the group has no active key yet.
     #[error("this server has no credential key")]

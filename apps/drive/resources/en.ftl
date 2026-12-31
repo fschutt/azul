@@ -1368,6 +1368,7 @@ azdrive-devices-ask-remove = Remove “{ $name }”? It can no longer open the d
 azdrive-devices-ask-others = Remove every other computer? None of them can open the drives of this account any more. Files that are on them already stay there.
 azdrive-devices-code = Code of the new computer
 azdrive-devices-code-how = On the new computer, open Add drive, then Other storage, and choose “I have an account”. Copy its code into this field.
+azdrive-devices-needs-passkey = This needs your passkey, and it was not asked for.
 azdrive-devices-no-code = This is not the code of a computer. Copy it again.
 azdrive-devices-compare = Next
 azdrive-devices-words-how = Does the new computer show the same six words?

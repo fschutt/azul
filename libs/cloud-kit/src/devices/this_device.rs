@@ -7,14 +7,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azlin_chain::Restores;
 use azlin_client::{
     enroll::{NoEntry, NoKeys, NoPersonKey, OwnDevice},
     first::{AccountAddress, Way},
     new_keys::read_groups,
     signed_in::{
-        read_keys, read_person, read_space, read_team, List, MemberList, OpensWith, SpaceKeys,
-        TeamLog, Who,
+        read_guest_keys, read_guests, read_keys, read_person, read_space, read_team, List,
+        MemberList, OpensWith, SpaceKeys, TeamLog, Who,
     },
     Client, ClientVersion, NoLink, NoTime, NotDone,
 };
@@ -22,7 +21,8 @@ use azlin_contract::native::Status;
 use azlin_keys::strong::KeyBundle;
 use azlin_regbase::DocumentKey;
 use azlin_seams::{AccountId, DeviceId, MemberId, SpaceId, Stamp};
-use azlin_teamlog::{TeamState, TrustedKeys};
+use azlin_space_log::{Author, Position};
+use azlin_teamlog::{PasskeyParty, TeamState, TrustedKeys};
 use azlin_wire::verbs::Reading;
 use azul_storage::{runtime::block_on, DriveError};
 
@@ -36,7 +36,7 @@ use super::{
 use crate::space::{self, SpaceDrive, SpaceParts};
 
 /// So long the lists of a space count without another question. An entry by somebody whom the lists do not know yet makes them old at once.
-const LISTS_LAST: Duration = Duration::from_secs(5 * 60);
+pub(super) const LISTS_LAST: Duration = Duration::from_secs(5 * 60);
 /// Lists that were read so long ago are not asked for again. A thousand objects can name one key that is not there.
 const JUST_READ: Duration = Duration::from_secs(3);
 
@@ -66,7 +66,7 @@ struct Lists {
 pub struct SpaceSeen {
     pub team: TeamLog,
     pub list: MemberList,
-    pub keys: SpaceKeys,
+    pub keys: Arc<SpaceKeys>,
     at: Instant,
 }
 
@@ -82,8 +82,7 @@ impl SpaceSeen {
 }
 
 pub(super) fn who(team: &TeamLog, list: &MemberList, now: Stamp) -> Result<Who, Fault> {
-    // The restores are not read yet, so an entry after one has a writer who is not known.
-    Who::new(team, list, Arc::new(Restores::new()), now).map_err(|why| Fault::BadList {
+    Who::new(team, list, Arc::clone(list.restores()), now).map_err(|why| Fault::BadList {
         list: List::Space(list.space()),
         why,
     })
@@ -171,6 +170,8 @@ impl ThisDevice {
         let account = AccountId::from_bytes(*address.account.bytes());
         let voice = Arc::new(Voice::new(folder, account, &own, version)?);
         client.sign_in(Arc::clone(&voice) as Arc<dyn azlin_client::Account>);
+        // Without this the log ends for this computer at the first order that somebody confirmed with a passkey.
+        let trusted = TrustedKeys::none().with_passkeys_of(PasskeyParty::of_our_apps());
         Ok(ThisDevice(Arc::new(Inner {
             folder: folder.clone(),
             address,
@@ -178,7 +179,7 @@ impl ThisDevice {
             voice,
             own,
             lists: Mutex::new(Lists {
-                team: TeamLog::new(account, TrustedKeys::none()),
+                team: TeamLog::new(account, trusted),
                 spaces: BTreeMap::new(),
             }),
         })))
@@ -444,11 +445,63 @@ impl ThisDevice {
         let seen = Arc::new(SpaceSeen {
             team: lists.team.clone(),
             list,
-            keys,
+            keys: Arc::new(keys),
             at: Instant::now(),
         });
         lists.spaces.insert(space, Arc::clone(&seen));
         Ok(seen)
+    }
+
+    /// Asks the servers about these authors of another account, and gives the lists that know what was shown of them.
+    ///
+    /// # Errors
+    ///
+    /// No server answers, one of them shows what cannot be right, or this computer was taken out. What was shown before that stays known.
+    pub(super) fn guests(
+        &self,
+        seen: &Arc<SpaceSeen>,
+        authors: &[(Author, Position)],
+    ) -> Result<Arc<SpaceSeen>, Fault> {
+        let (client, now) = (&self.0.client, self.now()?);
+        self.hears_of_guests(seen, |team, list| {
+            let mut who = who(team, list, now)?;
+            Ok(block_on(read_guests(client, list, &mut who, authors))??)
+        })
+    }
+
+    /// Asks the servers for the newest keys of the guests of this space, before somebody makes the next key of it. The lists that it gives say to
+    /// which key something may be sealed for each of them (`Who::key_of_guest`).
+    ///
+    /// # Errors
+    ///
+    /// As for every question about guests: no server answers, one of them shows what cannot be right, or this computer was taken out.
+    pub fn guest_keys(&self, seen: &Arc<SpaceSeen>) -> Result<Arc<SpaceSeen>, Fault> {
+        let (client, now) = (&self.0.client, self.now()?);
+        self.hears_of_guests(seen, |_, list| {
+            Ok(block_on(read_guest_keys(client, list, now))??)
+        })
+    }
+
+    /// Does something that asks the servers about guests, and keeps what they have shown, also when a later question had no answer.
+    fn hears_of_guests(
+        &self,
+        seen: &Arc<SpaceSeen>,
+        mut ask: impl FnMut(&TeamLog, &mut MemberList) -> Result<(), Fault>,
+    ) -> Result<Arc<SpaceSeen>, Fault> {
+        let space = seen.list.space();
+        let mut lists = self.lists();
+        // Another part of the program may have read them once more since.
+        let before = Arc::clone(lists.spaces.get(&space).unwrap_or(seen));
+        let mut list = before.list.clone();
+        let asked = self.asked(|| ask(&before.team, &mut list));
+        let seen = Arc::new(SpaceSeen {
+            team: before.team.clone(),
+            list,
+            keys: Arc::clone(&before.keys),
+            at: before.at,
+        });
+        lists.spaces.insert(space, Arc::clone(&seen));
+        asked.map(|()| seen)
     }
 }
 

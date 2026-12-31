@@ -51,7 +51,14 @@ fn too_long(what: &str, bytes: usize, most: usize) -> io::Error {
 pub async fn put<T: Serialize>(to: &mut (impl AsyncWrite + Unpin), message: &T) -> io::Result<()> {
     // a message can hold a token
     let text = Secret::new(serde_json::to_vec(message)?);
-    let text = text.expose();
+    put_text(to, text.expose()).await
+}
+
+/// Sends a message that is written already: `text` is its JSON.
+///
+/// # Errors
+/// As [`put`].
+pub async fn put_text(to: &mut (impl AsyncWrite + Unpin), text: &[u8]) -> io::Result<()> {
     let length =
         u32::try_from(text.len()).map_err(|_| too_long("a message", text.len(), PIECE_MAX))?;
     to.write_all(&length.to_be_bytes()).await?;

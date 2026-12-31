@@ -1824,12 +1824,13 @@ const PARALLEL_TRANSFORMS: usize = 2;
 static TRANSFORMS_RUNNING: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
 static TRANSFORM_DONE: std::sync::Condvar = std::sync::Condvar::new();
 
-/// One of the [`PARALLEL_TRANSFORMS`] slots, given back when dropped.
-struct TransformSlot;
+/// One of the [`PARALLEL_TRANSFORMS`] slots, given back when dropped. Only [`TransformSlot::take`] makes one. Whoever has one must not wait for a second one:
+/// two threads that did so would wait for each other for ever.
+pub(crate) struct TransformSlot(());
 
 impl TransformSlot {
     /// Waits for a free slot.
-    fn take() -> TransformSlot {
+    pub(crate) fn take() -> TransformSlot {
         let mut running = TRANSFORMS_RUNNING
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1839,7 +1840,7 @@ impl TransformSlot {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
         *running += 1;
-        TransformSlot
+        TransformSlot(())
     }
 }
 
@@ -1854,7 +1855,7 @@ impl Drop for TransformSlot {
 }
 
 /// The threads Lepton may use to decode a JPEG: the computer's, at most four.
-fn decode_threads() -> usize {
+pub(crate) fn decode_threads() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get().min(4))
 }
 

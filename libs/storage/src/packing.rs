@@ -1061,7 +1061,7 @@ impl Committed {
 }
 
 /// Whether the bucket refused an object for want of room: a smaller one may still fit.
-fn drive_full(e: &DriveError) -> bool {
+pub(crate) fn drive_full(e: &DriveError) -> bool {
     matches!(
         e,
         DriveError::Service(s)
@@ -1380,6 +1380,9 @@ impl<D: Drive> EncryptedDrive<D> {
     /// [`crate::Drive::put_many`]: small files into packs of their own, one index change per
     /// pack; folders, big files, and every file of a drive that does not pack, one at a time.
     pub(crate) fn write_many(&self, items: &[BatchPut<'_>]) -> Vec<Result<Option<String>, DriveError>> {
+        if let Some(store) = self.writes_chunks() {
+            return self.write_many_as_chunks(store, items);
+        }
         let mut results: Vec<Option<Result<Option<String>, DriveError>>> =
             (0..items.len()).map(|_| None).collect();
         let mut small: Vec<(usize, Member)> = Vec::new();

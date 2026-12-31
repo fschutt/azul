@@ -1,11 +1,7 @@
 use super::*;
 
 fn native(address: ListenAddress, port: u16) -> NativeToml {
-    NativeToml {
-        address,
-        port,
-        anchors: Default::default(),
-    }
+    NativeToml { address, port }
 }
 
 fn ports(all: &[UdpSocket]) -> Vec<u16> {

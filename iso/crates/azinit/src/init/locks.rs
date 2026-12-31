@@ -31,6 +31,7 @@ use crate::contract::started::{
     read_settings, DoorSettings, Handed, LineName, Lines, Locks, LogSettings, Settings, Started,
     StoreSettings, ToInit, LOCKED, SOCKETS_MAX,
 };
+use crate::s3d::keyholder::program::KeysSettings;
 use crate::s3d::node_rows::RowsSettings;
 use crate::s3d::offsite::program::CopySettings;
 use crate::util::http::port_of;
@@ -82,7 +83,7 @@ impl Locked for StoreSettings {
             places,
             tcp: Tcp {
                 listens: ports_opened(node),
-                connects: Connects::To(ports_asked(node)?),
+                connects: Connects::To(ports_asked(node, &self.beside)?),
             },
             udp: Udp {
                 // the socket of `[native]` comes from init
@@ -173,6 +174,25 @@ impl Locked for CopySettings {
     }
 }
 
+/// The program with the keys reaches its own folders, and no port. Its lines come from init.
+impl Locked for KeysSettings {
+    const PROGRAM: Node = Node::Keys;
+
+    fn reach(&self) -> Result<Reach, String> {
+        Ok(Reach {
+            places: self.folders.iter().map(writes).collect(),
+            tcp: Tcp {
+                listens: vec![],
+                connects: Connects::To(vec![]),
+            },
+            udp: Udp {
+                listens: vec![],
+                sends: Sends::To(vec![]),
+            },
+        })
+    }
+}
+
 /// What a program reaches that asks one server on the internet for the store: this server, and the resolvers for its name. It writes no
 /// file, and no folder of the node is open to it.
 fn asks_one_address(port: Option<u16>, dns: &[String], dns_fallback: &[String]) -> Reach {
@@ -251,21 +271,22 @@ fn iroh_port(node: &NodeToml) -> Vec<u16> {
 /// The TCP ports the store connects to: the other servers, whose ports are the same as its own (S3
 /// too: a copy to another block, and the test of its own door), the control database, the off-site
 /// copy, certificates and relays (443), and the resolvers. A local VM finds the other nodes at ports
-/// of its host (`[dev] peer_ports`).
-fn ports_asked(node: &NodeToml) -> Result<Vec<u16>, String> {
+/// of its host (`[dev] peer_ports`). The control database and the off-site copy have a port here only when the store asks them itself, and
+/// no program `beside` it does.
+fn ports_asked(node: &NodeToml, beside: &[LineName]) -> Result<Vec<u16>, String> {
     let mut ports = vec![HTTPS, DOT, DNS, node.ports.cluster, node.ports.s3];
     if node.tls.enabled {
         ports.extend(node.tls.plain_port);
     }
     let control_url = crate::s3d::control_url(crate::s3d::BUILD, node.control_url.as_deref());
     let mut addresses: Vec<(&str, &str)> = Vec::new();
-    addresses.extend(control_url.as_deref().map(|url| ("control_url", url)));
-    addresses.extend(
-        node.offsite
-            .url
-            .as_deref()
-            .map(|url| ("[offsite] url", url)),
-    );
+    if !beside.contains(&LineName::Rows) {
+        addresses.extend(control_url.as_deref().map(|url| ("control_url", url)));
+    }
+    if !beside.contains(&LineName::Copies) {
+        let url = node.offsite.url.as_deref();
+        addresses.extend(url.map(|url| ("[offsite] url", url)));
+    }
     addresses.extend(
         node.iroh
             .relays

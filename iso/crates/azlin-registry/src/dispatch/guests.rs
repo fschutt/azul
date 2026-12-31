@@ -84,7 +84,12 @@ impl<'a, R: RegistryRead + ?Sized> OtherAccounts<'a, R> {
         Read::NotKnown(Why::Unreadable)
     }
 
-    fn team(&self, account: AccountId) -> Read<Arc<TeamState>> {
+    /// The team of this account at the time of the entry.
+    ///
+    /// Whoever checks a new key of the space asks it for the newest key of a guest, with the same functions as for the people of the own account
+    /// (`TeamState::keys_now`). The device that has made the key goes by the log of his company as well, so an account that is closed or locked for
+    /// another reason changes no answer about a key.
+    pub(crate) fn team(&self, account: AccountId) -> Read<Arc<TeamState>> {
         match team_now(self.rows, self.teams, &account, self.now) {
             Ok(team) => Read::Known(team),
             // Nobody has such an account, or another metadata group keeps it.
@@ -413,7 +418,8 @@ pub struct TeamToSign {
 }
 
 impl TeamToSign {
-    /// The head that the metadata group signs. `state` is the root of the tree over the team (`TeamRows::root`). `None`: the log has no entry.
+    /// The head that the metadata group signs. `state` is the root of the tree over the team (`TeamRows::root`). `None`: the log has no entry, or
+    /// this state of the team does not know at which times its entries came. A head without them is not signed.
     #[must_use]
     pub fn head(&self, state: Hash48) -> Option<TeamHead> {
         let newest = self.team.head()?;
@@ -425,6 +431,7 @@ impl TeamToSign {
                 restores: self.team.tip().epoch(),
             },
             state,
+            times: self.team.tip().times()?,
             signed: self.at,
         })
     }

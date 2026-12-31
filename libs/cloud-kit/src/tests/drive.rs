@@ -785,6 +785,7 @@ fn gate_parts(
                 cache_root: None,
                 lazy: false,
                 packing: false,
+                new_files: azul_storage::content::NewFiles::Objects,
                 restore,
                 reclaim: ReclaimOptions::shadow(),
             }))

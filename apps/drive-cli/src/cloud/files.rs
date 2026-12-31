@@ -218,6 +218,7 @@ pub(super) fn index_provider(
             cache_root: Some(state.path().join("drive-index")),
             lazy: false,
             packing: true,
+            new_files: azul_storage::content::NewFiles::Chunks,
             restore,
             // As AzDrive's own profile: the days are counted and listed, and nothing is deleted yet.
             reclaim: azul_storage::meta::ReclaimOptions::mark(),

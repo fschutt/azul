@@ -90,6 +90,10 @@ pub(crate) fn may_replace(
     there: &TeamKey,
     now: LeaderTime,
 ) -> Result<Room, StoreError> {
+    // Nobody called it damaged. That is the case for nearly every wrap of a list, so nothing is decoded for it.
+    if !there.called.is_missing() {
+        return Ok(Room::Taken);
+    }
     let Some(brings) = on_now(team, by, now) else {
         return Ok(Room::Taken);
     };
@@ -219,9 +223,11 @@ fn lies_there(
     match row.map(|row| row.fact) {
         None => Ok(None),
         Some(TeamFact::Key(key)) => Ok(Some(key)),
-        Some(TeamFact::Note(..) | TeamFact::Way(_)) => Err(StoreError::Corrupt(
-            "a row of the team under the key of another one",
-        )),
+        Some(TeamFact::Note(..) | TeamFact::Way(_) | TeamFact::Newest(_) | TeamFact::Gone(_)) => {
+            Err(StoreError::Corrupt(
+                "a row of the team under the key of another one",
+            ))
+        }
     }
 }
 

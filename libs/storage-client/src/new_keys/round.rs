@@ -119,6 +119,9 @@ async fn group_for_others(
 /// before it writes into the space. The daily round is for spaces that nobody opens. Example: Carol lost every device and has a
 /// new key since. She gets the key of the archive of 2019 from the first colleague whose computer goes round.
 ///
+/// In a space with guests the program first asks which keys are theirs ([`read_guest_keys`](crate::signed_in::read_guest_keys)),
+/// and makes `lists` from the list that knows it then. A guest who was not shown gets the key in a later round.
+///
 /// Nobody waits for the new key. Example: Bob is out, and only Anna manages "Plans". Ben may not make the key, so he writes on
 /// with the newest one that the list names until Anna's laptop is awake. The servers have refused Bob since the first moment.
 ///

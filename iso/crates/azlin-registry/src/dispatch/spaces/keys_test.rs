@@ -1,6 +1,6 @@
 //! Which keys a change has to bring.
 
-use azlin_seams::Hash48;
+use azlin_seams::Hash32;
 use azlin_space_log::UpTo;
 use azlin_spaces::{GrantRole, GrantTo, HistoryMode, Payer, RekeyReason, SpaceOp};
 use azlin_wire::verbs::WhyUnsound;
@@ -58,9 +58,9 @@ fn a_new_key_comes_for_everybody_who_stays() {
 fn a_space_with_a_link_gets_a_new_key() {
     let mut bed = Bed::new(HistoryMode::Full);
     bed.lets_in(person(BOB), GrantRole::Editor);
-    let link = Grantee::Capability(Hash48::from_bytes([0x11; 48]));
+    let link = Grantee::Capability(Hash32::from_bytes([0x11; 32]));
     let to_the_link = SpaceOp::Grant {
-        to: GrantTo::Capability(Hash48::from_bytes([0x11; 48])),
+        to: GrantTo::Capability(Hash32::from_bytes([0x11; 32])),
         role: GrantRole::Viewer,
         cap_bytes: None,
         payer: Payer::Owner,

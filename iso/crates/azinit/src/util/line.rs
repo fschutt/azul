@@ -17,6 +17,7 @@
 use std::io::{self, IoSlice, IoSliceMut};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::net::UnixStream;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{ready, Context, Poll};
@@ -162,7 +163,20 @@ impl Line {
         Ok(ours)
     }
 
-    /// The next wire that the other side has opened with [`Line::open`].
+    /// As [`Line::open`], for a thread that waits for the answer itself: each read and each write gives up after `within`. The other side
+    /// cannot take that away, because the limits belong to our end and it never has that one.
+    ///
+    /// # Errors
+    /// As [`Line::give`].
+    pub fn open_waiting(&self, within: Duration) -> io::Result<UnixStream> {
+        let (ours, theirs) = UnixStream::pair()?;
+        ours.set_read_timeout(Some(within))?;
+        ours.set_write_timeout(Some(within))?;
+        self.give(&A_WIRE, &theirs)?;
+        Ok(ours)
+    }
+
+    /// The next wire that the other side has opened with [`Line::open`] or [`Line::open_waiting`].
     ///
     /// # Errors
     /// As [`Line::receive`].
