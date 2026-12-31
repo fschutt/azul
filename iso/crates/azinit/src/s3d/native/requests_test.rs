@@ -5,12 +5,14 @@ use std::num::NonZeroU32;
 
 use azlin_creds::{GrantClaims, Scope, Scopes};
 use azlin_guest_proof::testkit::{member, Company};
+use azlin_proto::contract4::native::Status;
 use azlin_regbase::{
-    AccountKind, AccountRole, DropId, LeaderTime, MemberKind, PolicyEpoch, RequestId, SpaceId,
+    AccountKind, AccountRole, DayStart, DropId, LeaderTime, MemberKind, PolicyEpoch, RequestId,
+    SpaceId,
 };
 use azlin_registry::dispatch::requests::{RequestsCmd, RequestsReply};
 use azlin_registry::dispatch::{Answer as Said, Command};
-use azlin_registry::rows::{AppFacts, AppScopes, MemberState};
+use azlin_registry::rows::{AccountRow, AppFacts, AppScopes, MemberState};
 use azlin_registry::share_rows::{Gone, Here, RequestNow, ShareFact, ShareRowOf};
 use azlin_registry::space_rows::{SpaceFact, SpaceRowOf};
 use azlin_registry::testkit::{filler_seal_key, Fixture};
@@ -21,8 +23,11 @@ use azlin_spaces::{Actor, FileRequest, GrantRole, GrantState, Grantee, RequestRo
 use azlin_teamlog::Role;
 use azlin_wire::body::Body as _;
 use azlin_wire::refuse::{NotFound, Refusal, WhyForbidden, WhyWait};
-use azlin_wire::values::{InboxCount, ObjectLength};
-use azlin_wire::verbs::{AfterDrop, Rest};
+use azlin_wire::values::{Count, InboxCount, ObjectLength, ReadBytes, ReadLength};
+use azlin_wire::verbs::{
+    After, AfterDrop, HowMuch, ObjectClass, ObjectGet, ObjectGetAnswer, ObjectList,
+    ObjectListAnswer, Objects, Rest, Wanted, WhichObjects,
+};
 
 use super::super::allowed::{May, Yes};
 use super::super::guests::tests::{folder, log_of, ALICE, DORA, PHOTOS};
@@ -462,6 +467,68 @@ async fn a_lost_answer_of_the_leader_is_looked_up() {
     let got = office.stranger_sends(2, &file).await;
     assert_eq!(heard(&got), (Dropped::Now { pieces: SAFE }, 0));
     assert_eq!(office.stored(2), Some(file.len() as u64));
+}
+
+/// The program of the landlord fetches the picture. RED when it gets other bytes, or when it still gets them after the days of a ban are over: whoever
+/// changes a space looks at what is there also then, and the bytes are for nobody.
+#[tokio::test]
+async fn whoever_changes_the_folder_gets_the_file_until_the_account_is_closed() {
+    let office = Office::new().await;
+    office.leader_says(RequestsReply::Taken);
+    let file = sealed(5_000);
+    let got = office.stranger_sends(1, &file).await;
+    assert_eq!(heard(&got).0, Dropped::Now { pieces: SAFE });
+
+    let get = |from, much| ObjectGet {
+        space: PHOTOS,
+        object: Wanted::Drop {
+            request: METERS,
+            drop: id(1),
+        },
+        from: ReadBytes::new(from).expect("a place in a short file"),
+        much,
+    };
+    let list = || ObjectList {
+        space: PHOTOS,
+        class: ObjectClass::Drop,
+        which: WhichObjects::There,
+        after: After::Start,
+        most: Count::new(10).expect("a small number"),
+    };
+    let ten = HowMuch::Bytes {
+        count: ReadLength::new(10).expect("a short part"),
+    };
+    let parts = [
+        (0, HowMuch::ToTheEnd, &file[..]),
+        (100, ten, &file[100..110]),
+        (file.len() as u64, HowMuch::ToTheEnd, &file[..0]),
+    ];
+    for (from, much, part) in parts {
+        let ask = get(from, much);
+        let got = office.bed.ask(&office.program, ask, b"").await;
+        let told = got.done::<ObjectGetAnswer>();
+        assert_eq!(told.whole.get(), file.len() as u64);
+        assert!(got.whole && got.body == part, "{from}");
+    }
+    let got = office.bed.ask(&office.program, list(), b"").await;
+    assert_eq!(got.done::<ObjectListAnswer>().rest, Rest::End);
+    let objects = Objects::read(&got.body).expect("a list").objects;
+    let name = ObjectName::Drop {
+        request: METERS,
+        drop: id(1),
+    };
+    let names = objects.as_slice().iter().map(|object| &object.name);
+    assert_eq!(names.collect::<Vec<_>>(), [&name]);
+
+    let over = DayStart::of(at(NOW - 48 * HOUR));
+    let account = office.company.account();
+    let close = |row: &mut AccountRow| row.ban_until = Some(over);
+    office.bed.desk.change(&account, close);
+    let whole = get(0, HowMuch::ToTheEnd);
+    let got = office.bed.ask(&office.program, whole, b"").await;
+    assert_eq!((got.status(), got.body.len()), (Status::Revoked, 0));
+    let got = office.bed.ask(&office.program, list(), b"").await;
+    assert_eq!((got.status(), got.body.len()), (Status::Revoked, 0));
 }
 
 // ---- the list ----
