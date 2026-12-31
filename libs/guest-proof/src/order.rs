@@ -78,7 +78,8 @@ pub(crate) fn order_of(entry: &RawEntry) -> Result<Order<'_>, NoProof> {
         | Signer::Recovery { .. } => return Err(NoProof::DoesNotFit { place }),
     };
     // Under the entry stands the signature of the device that carries the order. So the first one stands among the others.
-    let first = signs_beside(&says.signer).ok_or(NoProof::DoesNotFit { place })?;
+    // A key of a service has no device, so nobody can carry its order.
+    let first = order.signed_first().ok_or(NoProof::DoesNotFit { place })?;
     let at = beside.iter().position(|(by, _)| *by == first);
     let (_, first) = beside.remove(at.ok_or(NoProof::BadSignature { place })?);
     Ok(Order {
@@ -89,19 +90,6 @@ pub(crate) fn order_of(entry: &RawEntry) -> Result<Order<'_>, NoProof> {
         beside,
         comes: Comes::Carried { by, says },
     })
-}
-
-/// How the first signer of a carried order stands beside the entry. `None`: a key of a service gave it. No device belongs to
-/// that one, so nobody can carry its order.
-pub(crate) const fn signs_beside(first: &Signer) -> Option<CosignedBy> {
-    match first {
-        Signer::Device(device) => Some(CosignedBy::Device { device: *device }),
-        Signer::Recovery { member, way } => Some(CosignedBy::Recovery {
-            member: *member,
-            way: *way,
-        }),
-        Signer::DelegateKey(_) | Signer::PaymentsKey => None,
-    }
 }
 
 /// Whether an order that was signed at `signed` was too old when the entry that carries it came. The servers take it for a day,
