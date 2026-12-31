@@ -77,14 +77,15 @@ where
         }
     }
     let until = Instant::now() + patience.most;
+    let mut yes = Yes::Missing;
     loop {
-        let not_yet = match say_yes(desk, change, number).await {
+        let not_yet = match say_yes(desk, change, number, &mut yes).await {
             Next::Stays(net) => return Ok(Changed::Stays(net)),
             Next::Over(why) => return Err(gone(desk.name(), why)),
             Next::Again(why) => why,
         };
         if Instant::now() >= until {
-            return Err(gave_up(desk.name(), &not_yet));
+            return Err(gave_up(desk.name(), &not_yet, yes));
         }
         tokio::time::sleep(patience.pause).await;
     }
@@ -108,20 +109,34 @@ enum Over {
     },
 }
 
+/// Whether the server has the yes. It counts over all tries: one that arrived counts, also when azctl never gets in again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Yes {
+    /// No yes arrived, so the change goes back by itself.
+    Missing,
+    /// One went out and its answer got lost, or the server says that no change waits any more.
+    PerhapsThere,
+}
+
 enum NotYet {
     NoWayIn(String),
     /// The server answers, and does not have the change.
     NotThere,
 }
 
-async fn say_yes<W>(desk: &mut AtDesk<W>, change: &NetChange, number: Number) -> Next
+async fn say_yes<W>(desk: &mut AtDesk<W>, change: &NetChange, number: Number, yes: &mut Yes) -> Next
 where
     W: Way<Error = NotDone> + Clone + Send + 'static,
 {
-    let yes = frame::Order::Keep { of: number };
-    let no = match desk.frame::<MachineOrder>(yes).await {
+    let keep = frame::Order::Keep { of: number };
+    let no = match desk.frame::<MachineOrder>(keep).await {
         Ok(Ended::Done(frame::Done::Kept)) => return Next::Stays(look(desk).await),
-        Ok(other) => why_no_yes(other),
+        Ok(other) => {
+            if matches!(other, Ended::NotKnown(_)) {
+                *yes = Yes::PerhapsThere;
+            }
+            why_no_yes(other)
+        }
         Err(why) => why.to_string(),
     };
     // The yes may have arrived and only its answer got lost, or the change was never there. So the server says how it is.
@@ -130,14 +145,21 @@ where
         Ok(_) | Err(_) => return Next::Again(NotYet::NoWayIn(no)),
     };
     match undo {
-        Undo::Waits { of } if of == number => Next::Again(NotYet::NoWayIn(no)),
+        Undo::Waits { of } if of == number => {
+            // so no yes from before arrived either
+            *yes = Yes::Missing;
+            Next::Again(NotYet::NoWayIn(no))
+        }
         Undo::Waits { of } => Next::Over(Over::Another { of }),
         Undo::CameBack { of } if of == number => Next::Over(Over::CameBack),
         Undo::Fails { of } if of == number => Next::Over(Over::Stuck),
         Undo::Quiet | Undo::CameBack { .. } | Undo::Fails { .. } => match look(desk).await {
             Some(net) if change.is_seen_in(&net) => Next::Stays(Some(net)),
             Some(_) => Next::Again(NotYet::NotThere),
-            None => Next::Again(NotYet::NoWayIn(no)),
+            None => {
+                *yes = Yes::PerhapsThere;
+                Next::Again(NotYet::NoWayIn(no))
+            }
         },
     }
 }
@@ -201,14 +223,17 @@ fn gone(server: &str, why: Over) -> anyhow::Error {
     )
 }
 
-fn gave_up(server: &str, not_yet: &NotYet) -> anyhow::Error {
+fn gave_up(server: &str, not_yet: &NotYet, yes: Yes) -> anyhow::Error {
     out::err(
         out::UNREACHABLE,
-        match not_yet {
-            NotYet::NoWayIn(why) => format!(
+        match (not_yet, yes) {
+            (NotYet::NoWayIn(why), Yes::Missing) => format!(
                 "{server}: azctl did not get in again after the change ({why}). Nobody has to do anything: ten minutes after the change the server puts the settings from before back"
             ),
-            NotYet::NotThere => format!(
+            (NotYet::NoWayIn(why), Yes::PerhapsThere) => format!(
+                "{server}: azctl gets no answer any more ({why}). Its yes to the change may have arrived, and then the change stays. Look at the server in ten minutes with `azctl firewall status` and `azctl vswitch status`. When azctl still does not get in then, the settings can only be changed over the console of the provider"
+            ),
+            (NotYet::NotThere, _) => format!(
                 "{server}: the change is not there. The order did not arrive, or the server put its settings from before back"
             ),
         },

@@ -1,0 +1,15 @@
+# row: C1
+# why: a member brings a file under the name of a request, so it is not counted and stands in no list
+# killers: azinit:s3d::native::packs::tests::a_file_of_a_request_comes_only_through_the_request
+# replay: iso/scripts/mutants.sh --patch iso/mutants/file-of-a-request-as-a-pack.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/native/packs.rs
++++ b/iso/crates/azinit/src/s3d/native/packs.rs
+@@ -97,7 +97,7 @@
+     match ask.class {
+         ObjectClass::Pack | ObjectClass::Records | ObjectClass::Repository => {}
+         // only `request_upload` brings one. Under a name that came this way nobody could send the file of the request any more
+-        ObjectClass::Drop => return Err(Refused::Bad(Bad::NotAllowed { field: "class" })),
++        ObjectClass::Drop => {}
+     }
+     let length = ask.length.get();
+     let who = allowed.who().ok_or(Refused::Stranger)?;

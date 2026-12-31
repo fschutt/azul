@@ -546,7 +546,7 @@ fn service(env: &Env) -> Result<Rc<Service<WorkerHttp>>> {
         _ => None,
     };
     let prices = azlin_token::PriceConfig {
-        map_root: azlin_token::MapRoot::read(&var(env, "MAP_ROOT").unwrap_or_default()),
+        map_root: var(env, "MAP_ROOT").map_or(azlin_token::MapRoot::NotNamed, |name| azlin_token::MapRoot::read(&name)),
         cluster: var(env, "CLUSTER").unwrap_or_default(),
     };
     let svc = Rc::new(

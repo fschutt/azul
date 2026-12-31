@@ -12,6 +12,7 @@ use bytes::Bytes;
 
 use super::way::node;
 use crate::{
+    chart::Listed,
     client::{unwritable, Client, NoStart},
     disk::{Name, Trouble},
     fault::{Lost, NoLink, NotDone},
@@ -218,7 +219,7 @@ impl Client {
             MapBody::Map | MapBody::Same => return Err(NotDone::NoAnswer(Lost::Odd)),
         }
         let check = self.chart.seeds_opener();
-        let checking = move || check(&signed).map(|list| (list, signed));
+        let checking = move || check(&signed).map(|listed| (listed.list, signed));
         let checked = self.tasks.blocking(checking).await;
         let (list, signed) = checked
             .map_err(|_| NotDone::Stopped)?
@@ -267,9 +268,9 @@ impl Client {
 
     /// Goes by a list that was checked. The servers of the text are asked no more, unless they stand in it: one that was taken out
     /// of the storage since then gets nothing. An operator who names no seeds leaves us with those that we have.
-    fn know(&self, list: &SeedList) {
-        self.chart.meets(list);
-        let nodes = nodes_of(list);
+    fn know(&self, listed: &Listed) {
+        self.chart.meets(listed);
+        let nodes = nodes_of(&listed.list);
         if !nodes.is_empty() {
             self.nodes.set_mapped(nodes);
         }

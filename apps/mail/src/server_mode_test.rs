@@ -76,3 +76,19 @@ fn a_mode_b_account_keeps_the_submission_route_and_no_other_azlin_account_has_it
     let imap = SendSettings { route: SendRoute::Submission, ..SendSettings::default() };
     assert_eq!(settings_for_account(&account(false), imap.clone()), imap);
 }
+
+/// The password was typed for the server that the window showed. When the team names another one, it goes there only after she has typed it again.
+#[test]
+fn a_password_that_was_typed_for_one_server_goes_to_no_other_one() {
+    use azul_storage::keyring::{KeyringStore, MemoryKeyring};
+    let keyring = MemoryKeyring::new();
+    let before = account(true);
+    let entry = crate::send::relay_keyring_key(&before.id);
+    keyring.set(&entry, "typed for mail.example.org").unwrap();
+    let with = |host: &str, port: u16| Account { smtp: Server { host: host.to_string(), port }, ..before.clone() };
+
+    crate::forget_other_password(&keyring, &before, &with("Mail.example.org", 587)).unwrap();
+    assert!(keyring.get(&entry).unwrap().is_some(), "the same server at another door");
+    crate::forget_other_password(&keyring, &before, &with("mx2.example.org", 465)).unwrap();
+    assert!(keyring.get(&entry).unwrap().is_none());
+}

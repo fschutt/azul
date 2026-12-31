@@ -73,6 +73,7 @@ fn index_provider(restore: RestoreSource) -> Option<Arc<dyn IndexProvider>> {
             cache_root: root,
             lazy: false,
             packing: false,
+            new_files: azul_storage::content::NewFiles::Objects,
             restore,
             reclaim: azul_storage::meta::ReclaimOptions::shadow(),
         },
@@ -262,8 +263,7 @@ impl Filed {
 /// the newest key and the file of the one before it), or damaged - is no error of the drive: no
 /// drop is opened this round, the mail waits in the bucket and the answer says why
 /// ([`Filed::waiting`]); the sync of the folders goes on, and the drops are filed once the file is
-/// the key's (X-DELTA-KEYS4-1). The writers of the drop key (`enable_drop`, `disable_drop`) still
-/// refuse such a file with their typed error: a drop key is never written over what nobody can read.
+/// the key's (X-DELTA-KEYS4-1). No program of ours writes a drop key any more.
 #[cfg(feature = "encryption")]
 pub fn file_drops(
     bucket: &dyn Drive,

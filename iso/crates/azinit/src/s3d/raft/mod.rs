@@ -802,7 +802,7 @@ pub fn bootstrap_decision(
 pub const SNAPSHOT_ENTRIES_KEY: &str = "raft_snapshot_every_entries";
 /// The default of [`SNAPSHOT_ENTRIES_KEY`]: the cadence the node has always had. A snapshot copies
 /// meta.db, so it is not cheap; at a quiet cluster's traffic it is weeks, which is why the off-site
-/// copier asks for a snapshot of its own once a day (offsite.rs `SNAPSHOT_EVERY`).
+/// copier asks for a snapshot of its own each hour (offsite.rs `SNAPSHOT_EVERY`).
 pub const SNAPSHOT_ENTRIES: u64 = 50_000;
 /// The fewest entries the knob accepts: a snapshot every few entries would copy meta.db all day.
 pub const SNAPSHOT_ENTRIES_MIN: u64 = 1_000;

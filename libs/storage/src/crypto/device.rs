@@ -1270,7 +1270,7 @@ pub fn wraps_permit(
 }
 
 /// The permit of turning incoming mail on or off for a drive whose key this device holds (`DropKey`,
-/// [`crate::crypto::drops::enable_drop`] and `disable_drop`): the key permit's cell asked on the keyring's four
+/// [`crate::crypto::hybrid_drop::enable`] and `disable`): the key permit's cell asked on the keyring's four
 /// entries, its protection, and what the bucket's drop key file is to `drive_key` (the key this device will
 /// seal a new drop key under). A drop key file sealed under another drive key refuses it: this device's key
 /// was replaced, and what it would write goes over the key the newer key sealed (X-DELTA-KEYS3-2).

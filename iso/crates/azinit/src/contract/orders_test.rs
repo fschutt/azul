@@ -101,6 +101,28 @@ fn a_change_of_the_network_goes_back_to_what_was_there() {
     }
 }
 
+/// Only the card changes. Number, address and MTU were right before too, so they alone would say "it is there" before init has done anything.
+#[test]
+fn a_move_to_another_card_is_not_seen_in_the_network_from_before() {
+    let on = |card: Option<&str>| Vswitch {
+        vlan_id: 4000,
+        address: "10.42.0.11/24".to_string(),
+        mtu: 1400,
+        iface: card.map(String::from),
+    };
+    let mut net = NetStatus::default();
+    net.vswitch.state = VlanState::Up;
+    net.vswitch.vlan_id = Some(4000);
+    net.vswitch.address = Some("10.42.0.11/24".to_string());
+    net.vswitch.mtu = Some(1400);
+    net.vswitch.made_from = Some(on(Some("eth1")));
+    let to = |card| NetChange::Vswitch(PrivateNet::Is(on(card)));
+    assert!(to(Some("eth1")).is_seen_in(&net));
+    assert!(!to(None).is_seen_in(&net));
+    net.vswitch.state = VlanState::Failed;
+    assert!(!to(Some("eth1")).is_seen_in(&net));
+}
+
 #[test]
 fn a_private_network_that_no_server_can_have_is_not_written() {
     let net = Vswitch {

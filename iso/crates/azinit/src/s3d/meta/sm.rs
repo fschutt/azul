@@ -69,7 +69,7 @@ pub struct StateMachine {
     mirror_lock: Arc<Mutex<()>>,
     /// What keeps one entry from stopping this server for ever ([`Stops`]); none in tools and tests.
     stops: Option<Arc<Stops>>,
-    /// The numbers of the metadata group's keys, in a file beside meta.db ([`Pins`]): raised on the disk before an entry
+    /// The numbers of the metadata group's keys, on the disks of the server ([`Remembers`]): raised there before an entry
     /// or a snapshot that raises them counts here; none in tools and tests.
     pins: Option<Arc<dyn Remembers>>,
     /// What the orders of the registry are checked with. Every connection to meta.db has this one, so

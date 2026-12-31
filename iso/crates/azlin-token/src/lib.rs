@@ -69,6 +69,7 @@ pub mod shares;
 pub mod tax;
 pub mod tax_settings;
 pub mod tiers;
+mod unfetched;
 pub mod upkeep;
 
 pub use tiers::{MapRoot, PriceConfig};

@@ -33,7 +33,7 @@ use super::{
     reads::SpaceReads,
     voice::{renew, Renews, Voice},
 };
-use crate::space::{self, SpaceDrive, SpaceParts};
+use crate::space::{self, SpaceDrive, SpaceParts, WeakDrive};
 
 /// So long the lists of a space count without another question. An entry by somebody whom the lists do not know yet makes them old at once.
 pub(super) const LISTS_LAST: Duration = Duration::from_secs(5 * 60);
@@ -54,7 +54,11 @@ struct Inner {
     own: OwnDevice,
     /// Held while the lists are read, so two parts of a program do not ask for the same thing at once.
     lists: Mutex<Lists>,
+    drives: Mutex<OpenDrives>,
 }
+
+/// The drives that somebody uses now, each by its space and its folder.
+type OpenDrives = BTreeMap<(SpaceId, PathBuf), WeakDrive>;
 
 struct Lists {
     team: TeamLog,
@@ -182,6 +186,7 @@ impl ThisDevice {
                 team: TeamLog::new(account, trusted),
                 spaces: BTreeMap::new(),
             }),
+            drives: Mutex::default(),
         })))
     }
 
@@ -257,10 +262,32 @@ impl ThisDevice {
     /// Opens the drive of a space. `device_name` stands in the names of conflict copies, and `folder` is a folder for this space alone
     /// ([`ThisDevice::folder_of`]); without one everything is read anew, for a program that reads one file and ends.
     ///
+    /// While somebody uses the drive of a folder, the next caller gets the same one. Two of them would write their notes over each other.
+    ///
     /// # Errors
     ///
     /// The lists or the keys of the space could not be read.
     pub fn drive(
+        &self,
+        space: SpaceId,
+        device_name: &str,
+        folder: Option<PathBuf>,
+    ) -> Result<SpaceDrive, DriveError> {
+        let Some(folder) = folder else {
+            return self.new_drive(space, device_name, None);
+        };
+        let place = (space, folder.clone());
+        // Held while it opens, so no other thread opens it too. An entry is written in one step, so all are good after a panic.
+        let mut open = (self.0.drives.lock()).unwrap_or_else(PoisonError::into_inner);
+        if let Some(drive) = open.get(&place).and_then(WeakDrive::upgrade) {
+            return Ok(drive);
+        }
+        let drive = self.new_drive(space, device_name, Some(folder))?;
+        open.insert(place, drive.weak());
+        Ok(drive)
+    }
+
+    fn new_drive(
         &self,
         space: SpaceId,
         device_name: &str,
