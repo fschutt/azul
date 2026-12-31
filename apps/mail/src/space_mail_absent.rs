@@ -1,11 +1,12 @@
 //! Accounts on Azlin servers ([`crate::space_mail`] of a build with the encryption), in a build that has none: their drives are always
 //! encrypted, so this build opens none of them and says why.
 
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use azul_storage::{keyring::KeyringStore, Drive, DriveError};
 
 use crate::{
+    migrate::ForTeam,
     store::{DriveFolder, MailStore},
     sync::{Progress, SyncError, SyncReport},
     ui_space::{Counts, IfClosed, NotBegun, NotConnected},
@@ -43,6 +44,9 @@ pub(crate) fn sync(
 ) -> Result<SyncReport, SyncError> {
     Err(SyncError::Auth(String::from(NO_ENCRYPTION)))
 }
+
+/// Nothing comes after a [`sync`] that refuses.
+pub(crate) fn apps_of_the_team(_mailboxes: &Mailboxes, _place: &Place, _folder: &Path, _given: &[ForTeam], _report: &mut SyncReport) {}
 
 /// The code of a device that comes into an account. This build makes none.
 pub(crate) enum Coming {}

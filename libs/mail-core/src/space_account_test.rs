@@ -175,3 +175,14 @@ fn the_mailbox_of_a_colleague_sends_through_the_server_of_the_team() {
     let newer = AddressIs::NotReadable(azcloud_kit::devices::BadAddress::Newer { format: 2 });
     assert!(settings_from(newer, &bob.email).is_err());
 }
+
+/// "Use for the whole team": the ID of a colleague stays until the person says "Replace".
+#[test]
+fn what_a_colleague_has_left_for_the_team_stays_unless_the_person_replaces_it() {
+    let (stays, goes) = (|_: &[u8]| true, |_: &[u8]| false);
+    assert_eq!(becomes(None, b"mine", &stays), SettingsPut::Written);
+    assert_eq!(becomes(Some(b"theirs"), b"mine", &stays), SettingsPut::Kept);
+    assert_eq!(becomes(Some(b"theirs"), b"mine", &goes), SettingsPut::Written);
+    // An entry stays in the log for good, so the same one is not written twice.
+    assert_eq!(becomes(Some(b"mine"), b"mine", &goes), SettingsPut::Same);
+}

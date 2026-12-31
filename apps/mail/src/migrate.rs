@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use azmail_core::mail_drive::SettingsPut;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -111,12 +112,19 @@ impl Provider {
     pub fn file(self) -> String {
         format!("{SETTINGS_DIR}/{}.json", self.word())
     }
+
+    /// The name under which the log of a team has it.
+    #[must_use]
+    pub fn note(self) -> String {
+        format!("mail-app-{}", self.word())
+    }
 }
 
 /// Where the settings of an account's drive are, below the drive's folder: `<drive>/.azlin/mail/settings/`.
 /// AzWorkspace, the program that manages the drives, puts an OAuth app's ID into the drive folders it manages;
 /// AzMail reads it from there and writes there only when the person pastes an ID and chooses to keep it for the
-/// drive ([`app_file`]).
+/// drive ([`app_file`]). An account on Azlin servers has the same bytes in the signed log of its team
+/// ([`Provider::note`]).
 pub const SETTINGS_DIR: &str = ".azlin/mail/settings";
 
 /// An OAuth app of ours at a provider (Microsoft Entra, Google), as its settings file says.
@@ -248,6 +256,37 @@ pub enum Shared {
     Other(String),
     /// Why it could not be written.
     Failed(String),
+}
+
+/// Gives the ID to everybody. `put` writes the bytes to the place where the others read them, unless the function that it gets says of the other
+/// bytes there that they stay.
+pub fn share(app: &ForTeam, put: impl FnOnce(&[u8], &dyn Fn(&[u8]) -> bool) -> Result<SettingsPut, String>) -> Shared {
+    let there = std::cell::RefCell::new(None);
+    // The same ID stays too: the file can say more than the ID.
+    let keep = |file: &[u8]| {
+        there.replace(app_id_in(file, app.provider));
+        !app.replace && there.borrow().is_some()
+    };
+    let put = app_file(app.provider, &app.id).and_then(|bytes| put(&bytes, &keep));
+    match (put, there.take()) {
+        (Err(why), _) => Shared::Failed(why),
+        (Ok(SettingsPut::Kept), Some(id)) if id != app.id => Shared::Other(id),
+        (Ok(SettingsPut::Kept | SettingsPut::Same | SettingsPut::Written), _) => Shared::There,
+    }
+}
+
+/// Copies the app IDs of the team into the account's folder here ([`mirror_app`]). `read` brings the file of one provider. The answer says whether
+/// all of them were read; of one that was not, the copy stays.
+pub fn mirror_apps(folder: &std::path::Path, read: impl Fn(Provider) -> Result<Option<Vec<u8>>, String>) -> bool {
+    let mut all = true;
+    for provider in [Provider::Google, Provider::Microsoft] {
+        let kept = read(provider).and_then(|file| mirror_app(folder, provider, file.as_deref()).map_err(|e| e.to_string()));
+        if let Err(why) = kept {
+            eprintln!("[azmail] the app ID of {} was not read: {why}", provider.word());
+            all = false;
+        }
+    }
+    all
 }
 
 /// Asks for `id` to go into the drive of `account`: the second press, after the drive had another one, replaces that.

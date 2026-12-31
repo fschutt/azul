@@ -530,7 +530,6 @@ pub fn read_settings_file(
 }
 
 /// What became of a settings file.
-#[cfg(feature = "encryption")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsPut {
     /// The drive has the same bytes already.
@@ -548,7 +547,6 @@ pub enum SettingsPut {
 ///
 /// As [`read_settings_file`]; a file over the size that is read; the storage's refusal, which a caller tells apart from a
 /// sign-in that ended.
-#[cfg(feature = "encryption")]
 pub fn write_settings_file(
     session: &AzlinSession,
     endpoint_override: Option<&str>,
@@ -557,7 +555,15 @@ pub fn write_settings_file(
     bytes: &[u8],
     keep: &dyn Fn(&[u8]) -> bool,
 ) -> Result<SettingsPut, DriveError> {
-    write_settings(&session.open_bucket(endpoint_override, transport)?, file, bytes, keep)
+    #[cfg(feature = "encryption")]
+    {
+        write_settings(&session.open_bucket(endpoint_override, transport)?, file, bytes, keep)
+    }
+    #[cfg(not(feature = "encryption"))]
+    {
+        let _ = (session, endpoint_override, transport, file, bytes, keep);
+        Err(NoEncryption::refused())
+    }
 }
 
 #[cfg(feature = "encryption")]

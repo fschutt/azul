@@ -383,11 +383,11 @@ azmail-space-still-sends = { $count ->
     [one] 1 file of this device is still on its way to the server. Send and receive first.
    *[other] { $count } files of this device are still on their way to the server. Send and receive first.
 }
-azmail-keys-alarm = The storage showed something that cannot be right: { $why }. AzMail does not go by it.
-azmail-keys-hers = No device of yours has the key of your account. You can find it with your paper on a computer that is in the account: azdrive cloud new-key --paper FILE --yes
-azmail-keys-failed = The keys of the account could not be brought up to date: { $why }. AzMail tries again.
-azmail-keys-no-time = The storage does not say what time it is, so nobody can make new keys. AzMail tries again.
-azmail-keys-manager = Somebody who was taken out still has the key of this drive. It changes when a computer of somebody who manages the drive is on.
+azmail-keys-alarm = The storage says something that cannot be right: { $why }. Ask the people who run the storage.
+azmail-keys-hers = This computer does not have your key, and no other computer of yours can give it. It is on your paper.
+azmail-keys-failed = The keys of this account could not be renewed: { $why }. Until then, whoever was removed can have the key to new mail. AzMail tries again.
+azmail-keys-no-time = The storage does not know the time now. The keys of this account are renewed later.
+azmail-keys-manager = Whoever was removed from this drive still has the key to new mail. The next key comes when a computer of somebody who manages the drive is on.
 azmail-space-false-key = { $count ->
     [one] 1 new mail is sealed with a key that is not from your account. Somebody may be reading your new mails. Check the mail server.
    *[other] { $count } new mails are sealed with a key that is not from your account. Somebody may be reading your new mails. Check the mail server.
@@ -851,9 +851,9 @@ azmail-app-id-problem = The team's app ID cannot be used: { $why }
 azmail-app-id-share = Use for the whole team
 azmail-app-id-share-of = Use for the team of { $account }
 azmail-app-id-replace = Replace the team's app ID
-azmail-app-id-other = The team's drive has another app ID for { $provider }: { $id }
-azmail-app-id-waits = It goes into the team's drive with the next Send / Receive.
-azmail-app-id-shared = The app ID for { $provider } is in the team's drive.
+azmail-app-id-other = The team has another app ID for { $provider }: { $id }
+azmail-app-id-waits = The team gets it with the next Send / Receive.
+azmail-app-id-shared = The team has the app ID for { $provider }.
 azmail-app-id-not-shared = The app ID could not be shared: { $why }
 azmail-app-id-own = Own app ID
 azmail-migrate-start = Start moving
