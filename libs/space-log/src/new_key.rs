@@ -40,7 +40,7 @@ use azlin_seams::UnixTime;
 
 use crate::body::{Author, Position};
 use crate::check::{read_ours, Checked, NotTaken, Unknown};
-use crate::links::{all_aside, each_before, only_as_a_state, read_named, Link, OnTheWay};
+use crate::links::{all_aside, each_before, one_more, only_as_a_state, read_named, Link, OnTheWay};
 use crate::names::{EntryNumber, EntryRef, LogPoint, UpTo};
 use crate::space::{KeyChange, Space};
 use crate::walk::{Entries, Remembered, MOST_OPENED};
@@ -222,7 +222,7 @@ pub fn to_name(
             let earlier = open
                 .entry(earlier.point)
                 .or_insert_with(|| Open::at(earlier));
-            earlier.links.push(link);
+            one_more(&mut earlier.entry, &mut earlier.links, link);
         }
         if !is_aside {
             seen_late.extend(late(entry, &still)?);

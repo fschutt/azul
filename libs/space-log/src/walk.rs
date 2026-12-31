@@ -30,10 +30,10 @@ pub use crate::guests::{MOST_GUESTS, MOST_PLACES};
 use crate::history::History;
 pub use crate::history::KEPT_IN_A_ROW;
 use crate::links::{
-    ahead, all_aside, all_fit, as_before, named_by, only_as_a_state, read_named, Facts, LeftOut,
-    Link, OnTheWay,
+    ahead, all_aside, all_fit, as_before, is_another, named_by, one_more, only_as_a_state,
+    read_named, Facts, LeftOut, Link, OnTheWay,
 };
-use crate::names::{EntryNumber, EntryRef, LogPoint, UpTo};
+use crate::names::{EntryNumber, EntryRef, LogPoint, Replaced, UpTo};
 use crate::places::{is_there, WhichList};
 use crate::space::{Place, Space};
 
@@ -185,6 +185,16 @@ pub trait Entries {
     /// the same question has another answer once the key is there. The number of the key stands beside the seal, and nobody has signed it
     /// there. Example: Bob stores an object with key 4,000,000,000 and leaves. A program that waited for this key would wait for ever.
     fn opened(&self, entry: &EntryRef) -> Read<Vec<u8>>;
+
+    /// The entry of the head that this one has replaced ([`EntryRef::replaced`]), out of the older heads that the storage still has. It is
+    /// compared with the hash, so the storage cannot give another one.
+    ///
+    /// Only [`crate::last_good`] asks this, for a bad entry that does not say itself what was before it. A program that has no older heads
+    /// at hand leaves it as it is.
+    fn replaced_by(&self, entry: &EntryRef) -> Read<EntryRef> {
+        let _ = entry;
+        Read::NotThere
+    }
 }
 
 /// Whether `to` goes on from the last entry that this device took.
@@ -575,30 +585,37 @@ impl<'a> Walk<'a> {
 
     /// An entry that sets the files back to one that is not in the log before it, as far as this device can say that.
     ///
-    /// The way from it down to that entry has been read when nothing on it was left out. For an entry that lies before ours the note of the
-    /// device says it.
+    /// The way from it down to that entry has been read when nothing on it was left out. One that was left out still says which head it has
+    /// replaced. For an entry that lies before ours the note of the device says it.
     fn names_a_stranger(&self) -> Option<Refusal> {
-        let is_said = |point: &LogPoint| {
+        let is_said = |named: &EntryRef| {
             self.way.iter().any(|entry| {
                 let mut before = entry.body().before.entries();
-                before.any(|it| it.point == *point) || entry.lists(point)
+                before.any(|it| it == named) || entry.lists(&named.point)
             })
+        };
+        // What was directly before a bad entry is known, and what lies further back is not.
+        let can_be_behind = |to: &EntryRef, bad: &EntryRef| {
+            to.number().next() != Some(bad.number())
+                || bad.replaced == Replaced::Head(to.value_hash())
         };
         self.in_the_log().find_map(|entry| {
             let Kind::SetBack { to, .. } = &entry.body().kind else {
                 return None;
             };
-            let (number, to) = (entry.entry().number(), to.point);
-            let in_between = |it: &LeftOut| (to.number..number).contains(&it.entry.number());
-            let is_known = if to.number > self.from.entry.number() {
-                is_said(&to) || self.left_out.iter().any(in_between)
+            let number = entry.entry().number();
+            let in_between = |it: &LeftOut| {
+                (to.number()..number).contains(&it.entry.number()) && can_be_behind(to, &it.entry)
+            };
+            let is_known = if to.number() > self.from.entry.number() {
+                is_said(to) || self.left_out.iter().any(in_between)
             } else {
                 let history = &self.from.history;
-                history.has(&to.hash) || !history.would_have(to.number)
+                history.has_come_past(to) || !history.would_have(to.number())
             };
             (!is_known).then_some(Refusal::NotInItsHistory {
                 number,
-                to: to.number,
+                to: to.number(),
             })
         })
     }
@@ -634,6 +651,11 @@ impl<'a> Walk<'a> {
             Err(NotTaken::NotKnown(Unknown::NotRead(why))) if !stays_unread(&why) => {
                 Err(Unknown::NotRead(why).into())
             }
+            Err(why) if is_another(&why) => Err(Refusal::NotInItsHistory {
+                number: state.says,
+                to: state.of.number(),
+            }
+            .into()),
             Err(_) => Ok(()),
         }
     }
@@ -668,7 +690,7 @@ impl<'a> Walk<'a> {
                 let mut links: Vec<Link> = named.into_iter().map(|(_, link)| link).collect();
                 let mut before = entry.body().before.entries();
                 if before.any(|at| at.point == ours.point) {
-                    links.push(as_before(&entry, &self.space, links_of_it));
+                    links.push(as_before(&entry, &ours, &self.space, links_of_it));
                 }
                 self.meet(&ours, &links)?;
             } else {
@@ -715,7 +737,7 @@ impl<'a> Walk<'a> {
                 entry,
                 links: Vec::new(),
             });
-            wanted.links.push(link);
+            one_more(&mut wanted.entry, &mut wanted.links, link);
         }
     }
 
@@ -723,7 +745,7 @@ impl<'a> Walk<'a> {
     fn meet(&mut self, ours: &EntryRef, links: &[Link]) -> Result<(), Refusal> {
         let from = &self.from;
         let facts = Facts::noted(
-            from.entry.number(),
+            &from.entry,
             &from.author,
             from.position,
             from.restore_epoch,

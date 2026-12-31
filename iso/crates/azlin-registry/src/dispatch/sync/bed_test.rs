@@ -12,7 +12,7 @@ use azlin_regbase::{
 };
 use azlin_seams::{ByteCount, ChainSeq, Epoch, Hash48, RestoreEpoch, Span};
 use azlin_space_log::{
-    Author as EntryAuthor, EntryName, EntryNumber, EntryRef, Home as EntryHome, LogPoint,
+    Author as EntryAuthor, EntryName, EntryNumber, EntryRef, Home as EntryHome, LogPoint, Replaced,
 };
 use azlin_spaces::{
     role_caps, Caps, HistoryDays, HistoryMode, LockRule, SpaceKind, SpaceRole, SpaceRow,
@@ -372,6 +372,7 @@ impl Bed {
                 hash: Hash48::from_bytes(hash),
             },
             name: EntryName::from_bytes(name),
+            replaced: Replaced::Nothing,
         };
         let object = Named {
             name: ObjectName::Repository {

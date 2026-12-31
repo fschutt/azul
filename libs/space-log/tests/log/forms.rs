@@ -6,7 +6,7 @@ use azlin_space_log::body::{MOST_LISTED, MOST_PACKS};
 use azlin_space_log::testkit::{at, Person};
 use azlin_space_log::{
     Before, Body, EntryName, EntryRef, Flaw, Kind, LogPoint, Losses, MakeError, NotTaken, Pack,
-    Remembered, Sealed, Unknown,
+    Remembered, Replaced, Sealed, Unknown,
 };
 
 use crate::world::{number, World};
@@ -144,6 +144,7 @@ fn an_entry_at(at: u64, hash: u8) -> EntryRef {
             hash: Hash48::from_bytes([hash; 48]),
         },
         name: EntryName::from_bytes([hash; 16]),
+        replaced: Replaced::Head(Hash48::from_bytes([hash; 48])),
     }
 }
 

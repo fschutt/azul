@@ -11,7 +11,7 @@ use azlin_space_log::versions::{MOST_ROWS, MOST_VERSIONS};
 use azlin_space_log::{
     goes_on, Author, Checked, Doubt, Entries, EntryName, EntryRef, FileVersion, GoesOn, Kind,
     ListFault, Lists, LogPoint, NewTable, NoAuthor, NoTable, NotReadOn, NotTaken, Origins,
-    PathHash, Refusal, Remembered, Row, RowList, Sealed, Unknown, VersionId,
+    PathHash, Refusal, Remembered, Replaced, Row, RowList, Sealed, Unknown, VersionId,
 };
 
 use crate::world::{number, World};
@@ -621,12 +621,14 @@ fn the_table_says_the_same_as_the_lists() {
 fn an_entry(at: u64) -> EntryRef {
     let mut name = [0; EntryName::LEN];
     name[..8].copy_from_slice(&at.to_be_bytes());
+    let hash = *VersionId::of(&name).hash();
     EntryRef {
         point: LogPoint {
             number: number(at),
-            hash: *VersionId::of(&name).hash(),
+            hash,
         },
         name: EntryName::from_bytes(name),
+        replaced: Replaced::Head(hash),
     }
 }
 
