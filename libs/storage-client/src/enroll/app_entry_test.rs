@@ -1,6 +1,7 @@
 //! Every entry here is a real one. Carol is a member like everybody else, so the servers take what she writes.
 
 use azlin_seams::{AccountKind, MemberId, Stamp};
+use azlin_teamlog::Which;
 
 use super::*;
 use crate::enroll::company_test::{at, drawn, Company, DAY, LATER};
@@ -91,4 +92,35 @@ fn an_admin_is_heard_for_what_he_wrote_as_an_admin() {
     let carol = company.carol.first_device();
     company.servers.order(carol, says(""), later);
     assert_eq!(heard(&company, later).as_deref(), Some(""));
+}
+
+/// Anna writes on her laptop and somebody writes on her phone. Then she takes the phone out. The answer is what counts afterwards.
+fn after_her_phone_is_out(wipe: Wipe) -> Option<String> {
+    let mut company = Company::of(AccountKind::Team);
+    let now = at(LATER);
+    company.servers.order(&company.laptop, says("hers"), now);
+    let phone = company.anna.first_device();
+    company.servers.order(phone, says("on the phone"), now);
+    assert_eq!(heard(&company, now).as_deref(), Some("on the phone"));
+
+    let which = Which::One { device: phone.id() };
+    let out = vec![Op::DeviceRemove { which, wipe }];
+    company.servers.order(&company.laptop, out, now);
+    heard(&company, now)
+}
+
+#[test]
+fn what_was_written_on_a_stolen_phone_is_not_read_once_it_is_taken_out() {
+    assert_eq!(
+        after_her_phone_is_out(Wipe::Erase).as_deref(),
+        Some("hers")
+    );
+}
+
+#[test]
+fn what_was_written_on_a_phone_goes_on_counting_when_it_is_replaced() {
+    assert_eq!(
+        after_her_phone_is_out(Wipe::Keep).as_deref(),
+        Some("on the phone")
+    );
 }

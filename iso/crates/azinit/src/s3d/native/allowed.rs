@@ -13,7 +13,7 @@
 //! |---|---|
 //! | [`may::Read`] | read the objects of one space ([`objects`]) |
 //! | [`may::Open`] | read one object, the one in the header |
-//! | [`may::Change`] | read, write and delete in one space |
+//! | [`may::Change`] | read, write and delete in one space, and get the files that came in through its requests |
 //! | [`may::Drop`] | write into one file request, and read nothing |
 //! | [`may::Signed`] | [`Allowed::take`] an entry that somebody signed, and write nothing else |
 //! | the others | read rows of the registry, and give the orders that [`orders::Order`] lists for the right |

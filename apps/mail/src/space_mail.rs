@@ -121,6 +121,7 @@ pub(crate) fn sync(
     let mut report = sync_over(&taken, files.as_ref(), store, now, &restored, progress)?;
     // The mail server of the team, when it has one. What the account does with it is decided at the end of Send / Receive.
     azlin_sync::note_server_file(&mut report, mailbox.server_of(address));
+    report.keys = mailbox.keys_say();
     Ok(report)
 }
 

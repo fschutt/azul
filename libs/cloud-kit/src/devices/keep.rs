@@ -19,8 +19,8 @@ use std::{collections::BTreeSet, sync::Arc};
 use azlin_client::{
     enroll::{NewWays, NoEntry, NoPersonKey, Renewed},
     new_keys::{
-        keep_groups, keep_space, names::keep_names, JustRead, NoNewKey, NotKept, ReadSoFar, Round,
-        TeamJustRead,
+        due_in_space, keep_groups, keep_space, names::keep_names, JustRead, NoNewKey, NotKept,
+        ReadSoFar, Round, TeamJustRead,
     },
 };
 use azlin_seams::{DeviceId, MemberId, OsEntropy, SpaceId, Stamp};
@@ -171,7 +171,9 @@ impl ThisDevice {
             let now = self.now()?;
             let lists = JustRead::of(&seen.team, &seen.list, restores, self.own(), now);
             let lists = lists.map_err(Fault::NoNewKey)?;
-            let is_due = !lists.space_key_due().map_err(Fault::NoNewKey)?.is_empty();
+            let due = block_on(due_in_space(self.client(), &lists))?;
+            let due = due.map_err(Fault::NoNewKey)?;
+            let is_due = !due.is_empty();
             // Only a new key names a place, so without one nobody looks at the head of the space for it.
             let files = if is_due {
                 read_up_to().map_err(Fault::Drive)?
@@ -180,7 +182,7 @@ impl ThisDevice {
             };
             // A drive reads no conversation. For those the entry names the end that the servers have.
             let read = ReadSoFar { files, logs: &[] };
-            let round = keep_space(self.client(), &lists, &seen.keys, &read, &mut ent);
+            let round = keep_space(self.client(), &lists, &seen.keys, &due, &read, &mut ent);
             match block_on(round)? {
                 Ok(Round::Done) if !is_due => return Ok(SpaceKeyNow::Good),
                 Ok(Round::Done) => {

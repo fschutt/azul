@@ -122,9 +122,11 @@ pub fn show_out<E>(
         read,
         has: Has::default(),
     };
-    let found = answer.find(place, what, |entry| what_ends(&entry.op, me).is_some())?;
+    let found = answer.find(place, what, |entry| {
+        what_ends(entry.op.order_in_it(), me).is_some()
+    })?;
     let (sent, entry) = found.ok_or(NotShown::NoEntry { what })?;
-    let (end, seq) = (what_ends(&entry.op, me), entry.seq);
+    let (end, seq) = (what_ends(entry.op.order_in_it(), me), entry.seq);
     let stop = match (end, says) {
         (Some(Ended::Device(Wipe::Erase)), RowSays::Keep) => answer.stopped(&entry)?,
         (Some(Ended::Device(_) | Ended::Member | Ended::Suspended | Ended::Account) | None, _) => {
