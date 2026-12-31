@@ -33,10 +33,10 @@ use crate::s3d::native::limits::Share;
 use crate::s3d::native::listed::PAGE;
 use crate::s3d::native::mark::{Holds, Mark};
 use crate::s3d::native::names::{Place, Shelf};
+use crate::s3d::native::on_disks::OnDisks;
 use crate::s3d::native::room::{Room, Used};
 use crate::s3d::native::store::{Store, Way};
 use crate::s3d::native::uploads::Once;
-use crate::s3d::placed::BodyWritten;
 use crate::s3d::stored::{Stored, Wanted};
 use crate::s3d::NodeError;
 
@@ -643,7 +643,7 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
     ///
     /// # Errors
     /// They could not be written.
-    pub async fn write<B>(&self, room: Room, length: u64, body: B) -> Result<BodyWritten, NodeError>
+    pub async fn write<B>(&self, room: Room, length: u64, body: B) -> Result<OnDisks, NodeError>
     where
         B: Stream<Item = Result<Bytes, NodeError>> + Unpin + Send,
     {
@@ -660,7 +660,7 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
     }
 
     /// Gives up what was written and not committed.
-    pub async fn forget(&self, written: &BodyWritten) {
+    pub async fn forget(&self, written: &OnDisks) {
         self.inner.free.forget(written).await;
     }
 
@@ -672,7 +672,7 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
     /// whether it counted. Whoever asks the same again hears what became of it, and [`Allowed::settle`] decides it.
     pub async fn commit(
         &self,
-        written: &BodyWritten,
+        written: &OnDisks,
         what: &ObjectName,
         mark: &Mark,
     ) -> Result<Verdict, Refused> {
@@ -690,14 +690,15 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
                 return Err(Refused::by_store(&why, "committing an object"));
             }
         };
-        let verdict = match said {
+        // a session ends with its commit, whatever became of it
+        match said {
             RaftResponse::Written { last_modified, .. } => {
                 let (again, time) = (Again::Now, time_of(last_modified));
-                return Ok(Verdict::Counts { again, time });
+                Ok(Verdict::Counts { again, time })
             }
-            RaftResponse::PreconditionFailed => self.there(what, mark).await?,
-            RaftResponse::QuotaExceeded => Verdict::Full,
-            RaftResponse::NoSuchSession => Verdict::NoUpload,
+            RaftResponse::PreconditionFailed => self.there(what, mark).await,
+            RaftResponse::QuotaExceeded => Ok(Verdict::Full),
+            RaftResponse::NoSuchSession => Ok(Verdict::NoUpload),
             other @ (RaftResponse::Ok
             | RaftResponse::Deleted { .. }
             | RaftResponse::NotFound
@@ -714,22 +715,17 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
             | RaftResponse::RightGone
             | RaftResponse::Error(_)) => {
                 log::error!(target: "azlin::native", "azlin/1: the metadata group answered a commit with {other:?}");
-                return Err(Refused::NotReadable);
+                Err(Refused::NotReadable)
             }
-        };
-        if written.session.is_none() {
-            // a session ends with its commit; pieces without one have nobody else who clears them away
-            self.forget(written).await;
         }
-        Ok(verdict)
     }
 
     /// The change that makes `written` the object `what`, when nobody has the name.
-    fn put(&self, written: &BodyWritten, what: &ObjectName, mark: &Mark) -> RaftRequest {
+    fn put(&self, written: &OnDisks, what: &ObjectName, mark: &Mark) -> RaftRequest {
         let object = ObjectMeta {
-            size: written.size,
+            size: written.body().size,
             etag: mark.to_string(),
-            chunks: written.chunks.clone(),
+            chunks: written.body().chunks.clone(),
             created_at: i64::try_from(self.inner.free.now().as_secs()).unwrap_or(i64::MAX),
             ..ObjectMeta::default()
         };
@@ -737,7 +733,9 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
         let bucket = place.bucket().as_str().to_string();
         let key = place.key().to_string();
         let only_if_nothing = true;
-        let put = written.put_request(bucket, key, object, None, only_if_nothing);
+        let put = written
+            .body()
+            .put_request(bucket, key, object, None, only_if_nothing);
         // A deleted object is hidden for some days. While it is, its name is taken: with a second one beside it, the end
         // of its time would take the wrong one away.
         RaftRequest::PutIfAbsent {
@@ -810,7 +808,7 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
     /// The metadata group does not answer now.
     pub async fn settle(
         &self,
-        written: &BodyWritten,
+        written: &OnDisks,
         what: &ObjectName,
         mark: &Mark,
     ) -> Result<Fate, Refused> {
@@ -850,7 +848,7 @@ impl<S: Store> Allowed<S, may::Drop> {
     /// it.
     pub async fn take_in(
         &self,
-        written: &BodyWritten,
+        written: &OnDisks,
         file: IntoRequest,
         mark: &Mark,
     ) -> Result<TakenIn, Refused> {
@@ -913,17 +911,13 @@ impl<S: Store> Allowed<S, may::Drop> {
     /// Nobody heard whether the file was taken.
     async fn unheard(
         &self,
-        written: &BodyWritten,
+        written: &OnDisks,
         what: &ObjectName,
         mark: &Mark,
         refused: Refused,
     ) -> Result<TakenIn, Refused> {
         if refused == Refused::TooFew {
             self.forget(written).await;
-            return Err(refused);
-        }
-        if written.session.is_none() {
-            // The order can still come through, and then these are the bytes of the file.
             return Err(refused);
         }
         match self.settle(written, what, mark).await? {
@@ -940,7 +934,7 @@ impl<S: Store> Allowed<S, may::OwnUpload> {
     /// The metadata group does not answer now.
     pub async fn settle_upload(
         &self,
-        written: &BodyWritten,
+        written: &OnDisks,
         once: &Once,
         mark: &Mark,
     ) -> Result<Fate, Refused> {
@@ -954,32 +948,32 @@ impl<S: Store> Allowed<S, may::OwnUpload> {
 /// An error is never [`Refused::TooFew`]: the commit before this may count.
 async fn settle<S: Store>(
     store: &S,
-    written: &BodyWritten,
+    written: &OnDisks,
     place: &Place,
     mark: &Mark,
 ) -> Result<Fate, Refused> {
-    if let Some(session) = written.session {
-        let end = RaftRequest::SessionAbort { session, at: 0 };
-        // it clears away what this server wrote, and that needs no right of anybody
-        let ended = store.propose(By::OwnWork, end).await;
-        let ended =
-            ended.map_err(|why| Refused::by_store(&why, "ending an upload").after_a_step())?;
-        match ended {
-            Said::Done(_) => {}
-            Said::RightGone => return Err(Refused::NotNow),
+    let end = RaftRequest::SessionAbort {
+        session: written.session(),
+        at: 0,
+    };
+    // it clears away what this server wrote, and that needs no right of anybody
+    let ended = store.propose(By::OwnWork, end).await;
+    let ended = ended.map_err(|why| Refused::by_store(&why, "ending an upload").after_a_step())?;
+    match ended {
+        // the second one: it was ended before, or by its commit
+        Said::Done(RaftResponse::Ok | RaftResponse::NoSuchSession) => {}
+        Said::Done(other) => {
+            log::error!(target: "azlin::native", "azlin/1: the metadata group answered the end of an upload with {other:?}");
+            return Err(Refused::NotNow);
         }
+        Said::RightGone => return Err(Refused::NotNow),
     }
     let row = store.row(place).await;
     let row = row.map_err(|why| Refused::by_store(&why, "looking for an object").after_a_step())?;
     match row {
         // an object never changes, so the same mark is this very object, whoever sent it
         Some(row) if row.etag == mark.to_string() => Ok(Fate::Counted(time_of(row.created_at))),
-        Some(_) | None => {
-            if written.session.is_none() {
-                store.forget(written).await;
-            }
-            Ok(Fate::Never)
-        }
+        Some(_) | None => Ok(Fate::Never),
     }
 }
 

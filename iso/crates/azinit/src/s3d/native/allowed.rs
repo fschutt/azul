@@ -86,6 +86,7 @@ use super::between::ComesFrom;
 use super::limit::End;
 use super::limits::Share;
 use super::names::Bucket;
+use super::on_disks::OnDisks;
 use super::operator::Desks;
 use super::pay::Prices;
 use super::restores::record_for;
@@ -98,7 +99,6 @@ use crate::s3d::map::Signed;
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use crate::s3d::meta::registry::member::{AskedPaper, Paper};
 use crate::s3d::meta::registry::visitors::{AskedVisit, Visited};
-use crate::s3d::placed::BodyWritten;
 use crate::s3d::NodeError;
 
 pub use azlin_proto::contract4::native::Right;
@@ -432,7 +432,7 @@ impl<S: Store> Free<S> {
     }
 
     /// Gives up an upload that nobody comes for any more.
-    pub async fn forget(&self, written: &BodyWritten) {
+    pub async fn forget(&self, written: &OnDisks) {
         self.store.forget(written).await;
     }
 

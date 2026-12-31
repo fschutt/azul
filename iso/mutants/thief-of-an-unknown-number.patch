@@ -4,12 +4,12 @@
 # replay: iso/scripts/mutants.sh --patch iso/mutants/thief-of-an-unknown-number.patch   (apply: git apply from the repository root; undo: git apply -R)
 --- a/iso/crates/azinit/src/s3d/native/credential.rs
 +++ b/iso/crates/azinit/src/s3d/native/credential.rs
-@@ -190,7 +190,7 @@
-         // The rows have a key before it signs its first credential. So the group did not make this one.
+@@ -244,7 +244,7 @@
          NotRead::Key(number) => {
-             crate::event!(
--                log::Level::Error,
-+                log::Level::Info,
-                 "group_keys",
-                 "somebody has shown a credential of a key that the group does not have: an identity key vouches for it as number {}. Unless the registry was set back to an earlier day, somebody makes credentials with that identity key: sign a map with a new one",
-                 number.get()
+             told.no_such_key.say(|| {
+                 crate::event!(
+-                    log::Level::Error,
++                    log::Level::Info,
+                     "group_keys",
+                     "somebody has shown a credential of a key that the group does not have: an identity key vouches for it as number {}. Unless the registry was set back to an earlier day, somebody makes credentials with that identity key: sign a map with a new one",
+                     number.get()

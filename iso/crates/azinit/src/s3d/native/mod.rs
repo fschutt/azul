@@ -43,6 +43,7 @@ pub mod mark;
 pub mod names;
 pub mod object_restore;
 pub mod objects;
+pub mod on_disks;
 pub mod operator;
 pub mod packs;
 pub mod pay;
