@@ -21,6 +21,7 @@ use super::*;
 use crate::check::Who;
 use crate::dispatch::Answer;
 use crate::error::ApplyError;
+use crate::store::PageLimit;
 use crate::testkit::FaultyRead;
 
 fn who(of: &Company, n: u8) -> Who {
@@ -109,6 +110,22 @@ fn a_guest_opens_the_space() {
     let right = list.grant(&guest(&theirs, DORA));
     assert!(right.is_some_and(|right| right.is_active()));
     assert_eq!(asks(&bed, &dora, THE_SPACE), no_right);
+}
+
+/// Dora has lost her laptop, and the new one asks in which spaces she is. This one is among them until her right ends. Her colleague hears nothing of it.
+#[test]
+fn a_guest_finds_the_space_by_the_number_of_her_own_account() {
+    let theirs = doras();
+    let mut bed = with_dora(&theirs);
+    let found = |bed: &Bed, n| {
+        let hers = theirs.account();
+        bed.reg
+            .spaces_as_guest(&hers, &member(n), None, PageLimit::ONE)
+    };
+    assert_eq!(found(&bed, DORA), Ok(vec![SPACE]));
+    assert_eq!(found(&bed, FRED), Ok(Vec::new()));
+    bed.does(ALICE, revoke(guest(&theirs, DORA)), Vec::new());
+    assert_eq!(found(&bed, DORA), Ok(Vec::new()));
 }
 
 /// Bob is taken out, and the next key does not wait for the guest: whoever makes it could not read the log of her company. She is named as somebody who has

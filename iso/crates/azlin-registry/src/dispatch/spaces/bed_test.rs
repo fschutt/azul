@@ -1140,7 +1140,7 @@ impl Bed {
             Author {
                 home: Home::Elsewhere {
                     account: of.account(),
-                    log: of.place().seq,
+                    log: of.place(),
                 },
                 member: member(by),
                 device: device(by),

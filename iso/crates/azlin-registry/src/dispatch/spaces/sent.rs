@@ -5,7 +5,7 @@
 //! with the hash of another one.
 
 use azlin_regbase::CosignedBy;
-use azlin_spaces::{Cosig, SpaceEntry, SPACE_CHAIN_DOMAIN};
+use azlin_spaces::{Actor, Cosig, GrantTo, SpaceEntry, SpaceOp, SPACE_CHAIN_DOMAIN};
 use azlin_wire::verbs::SpaceEntry as SentEntry;
 
 /// Why the bytes of a message are no entry that this list can have.
@@ -45,6 +45,41 @@ pub fn read(sent: &SentEntry) -> Result<SpaceEntry, NotAnEntry> {
         sent.passkeys.as_slice().to_vec(),
     )
     .map_err(|_| NotAnEntry::Text)
+}
+
+/// Whom of another account this entry lets in.
+///
+/// Caller: the server that somebody sends it to. It asks whether the others in the space could check who the guest is.
+#[must_use]
+pub const fn lets_a_guest_in(entry: &SpaceEntry) -> Option<Actor> {
+    match &entry.text.op {
+        SpaceOp::Grant {
+            to: GrantTo::Guest {
+                account, member, ..
+            },
+            ..
+        } => Some(Actor {
+            account: *account,
+            member: *member,
+        }),
+        SpaceOp::Grant {
+            to:
+                GrantTo::Member(_)
+                | GrantTo::ClearingApp(_)
+                | GrantTo::Group(_)
+                | GrantTo::Capability(_),
+            ..
+        }
+        | SpaceOp::Create { .. }
+        | SpaceOp::Revoke { .. }
+        | SpaceOp::Rekey { .. }
+        | SpaceOp::History { .. }
+        | SpaceOp::Keep(_)
+        | SpaceOp::RequestSet(_)
+        | SpaceOp::RequestEnd { .. }
+        | SpaceOp::LogEndAdd { .. }
+        | SpaceOp::Stop { .. } => None,
+    }
 }
 
 #[cfg(test)]
