@@ -1,0 +1,15 @@
+# row: W1S9I-m-whoever-has-not-paid-makes-no-room
+# why: an unpaid account takes no head, so its owner deletes nothing on an encrypted drive
+# killers: azlin-registry:whoever_has_not_paid_still_deletes_on_an_encrypted_drive
+diff --git a/iso/crates/azlin-registry/src/dispatch/mod.rs b/iso/crates/azlin-registry/src/dispatch/mod.rs
+--- a/iso/crates/azlin-registry/src/dispatch/mod.rs
++++ b/iso/crates/azlin-registry/src/dispatch/mod.rs
+@@ -264,7 +264,7 @@
+ ) -> Result<(), Halt> {
+     let op = match needs {
+         AccountNeeds::Writes => BucketOp::Write,
+-        AccountNeeds::Commits => BucketOp::IndexCommit,
++        AccountNeeds::Commits => BucketOp::Write,
+         AccountNeeds::Deletes => BucketOp::Delete,
+         AccountNeeds::Open => BucketOp::Read,
+         AccountNeeds::LooksItself => return Ok(()),
