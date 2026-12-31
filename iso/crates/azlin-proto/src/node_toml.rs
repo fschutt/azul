@@ -495,6 +495,10 @@ pub struct OffsiteToml {
     /// another key).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_plain: bool,
+    /// How many files leave the copy within an hour at most. A store that somebody took over empties the copy only this fast, and what a
+    /// customer deletes leaves it later when there is more. None: 1,000 (azinit `DELETES_AN_HOUR`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deletes_an_hour: Option<u32>,
     /// The environment this server's daily export of the control database is named for
     /// (`backups/turso-<env>-<date>.azlb` in the copy). None: the server makes no export, and
     /// `backup-stale` says so.

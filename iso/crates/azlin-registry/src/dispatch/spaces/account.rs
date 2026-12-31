@@ -255,9 +255,16 @@ impl<R: RegistryRead + ?Sized> AccountView for Account<'_, R> {
         }
     }
 
-    /// The rows do not say how much of the log a restore kept.
-    fn last_common(&self, _: AccountId, _: &Place) -> Read<ChainSeq> {
-        Read::NotKnown(Why::NoAnswer)
+    /// The signed records of the restores say how much of the log was kept. The log of another account is not at hand here.
+    fn last_common(&self, of: AccountId, place: &Place) -> Read<ChainSeq> {
+        if !self.same_account(of) {
+            return Read::NotKnown(Why::NoAnswer);
+        }
+        match self.kept_since(place.restores) {
+            Kept::UpTo(last) => Read::Known(last.min(place.seq)),
+            Kept::Nothing => Read::NotThere,
+            Kept::NotKnown => Read::NotKnown(Why::NoAnswer),
+        }
     }
 
     fn taken_out_until(&self, place: ChainSeq, time: Stamp) -> Read<Vec<TakenOut>> {

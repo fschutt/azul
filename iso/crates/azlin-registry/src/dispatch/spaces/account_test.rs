@@ -7,6 +7,8 @@ use azlin_teamlog::{Op, Which, Wipe};
 use super::super::bed::{account as bed_account, *};
 use super::super::lists::NoMemory;
 use super::*;
+use crate::dispatch::team_log::RecentTeams;
+use crate::restore::bed::after_a_restore;
 use crate::testkit::FaultyRead;
 
 /// Asks one thing of the account of Alice, as it is at this time.
@@ -157,6 +159,35 @@ fn whoever_signed_is_looked_up_at_the_time_that_counts() {
         Read::NotKnown(why) => panic!("the whole log is there: {why:?}"),
     }
     assert_eq!(then(0), Read::NotThere, "before the first entry");
+}
+
+/// Anna's order waits, and it names entry 75 of the team log. The storage burns down and comes back from a copy that ends with entry 45. RED when
+/// nobody can say how far she had read: then the wait never ends, and no further entry of this list is taken.
+#[test]
+fn a_place_that_a_restore_took_away_says_how_far_its_author_had_read() {
+    static TEAMS: RecentTeams = RecentTeams::new(100);
+    let copy = Bed::before();
+    let newest = copy.team_place();
+    let (bed, _) = after_a_restore(&copy, 1_900_000_000, &TEAMS);
+    let common = |of, place| asks(&bed, bed.now, |account| account.last_common(of, &place));
+    let lost = Place {
+        seq: ChainSeq::new(newest.seq.get() + 30),
+        hash: Hash48::from_bytes([1; 48]),
+        ..newest
+    };
+    assert_eq!(common(bed_account(), lost), Read::Known(newest.seq));
+    let earlier = Place {
+        seq: ChainSeq::new(newest.seq.get() - 1),
+        ..lost
+    };
+    assert_eq!(common(bed_account(), earlier), Read::Known(earlier.seq));
+    let invented = Place {
+        restores: RestoreEpoch::new(5),
+        ..lost
+    };
+    assert!(matches!(common(bed_account(), invented), Read::NotKnown(_)));
+    let another = AccountId::from_bytes([0xbb; 16]);
+    assert!(matches!(common(another, lost), Read::NotKnown(_)));
 }
 
 /// The disk fails while a rule looks for an old entry. The rule hears "not known", and whoever called it sees that it was the disk.

@@ -367,8 +367,10 @@ pub struct FakeAccount {
     pub guests_back: BTreeSet<Grantee>,
     /// The file with the team log cannot be read.
     pub log_is_damaged: bool,
-    /// What the passkeys of the signer say.
+    /// What the passkeys of everybody say who signs, besides those in `says`.
     pub person: PersonSays,
+    /// What the passkeys of single members say.
+    pub says: BTreeMap<MemberId, PersonSays>,
     pub history: Read<HistoryDays>,
     pub stamps_by: StampsBy,
     /// The time of each entry of the team log, for the tests in which one comes while another entry waits. An
@@ -397,6 +399,7 @@ impl FakeAccount {
             log_is_damaged: false,
             // Whoever signs in these tests says yes with a finger, unless a test says something else.
             person: PersonSays::Yes,
+            says: BTreeMap::new(),
             history: Read::Known(HistoryDays::LEAST),
             stamps_by: StampsBy::Leader,
             written: BTreeMap::new(),
@@ -667,8 +670,8 @@ impl AccountView for FakeAccount {
         })
     }
 
-    fn person_says(&self, _who: &Actor, _entry: &Hash48, _keys: &[PasskeyProof]) -> PersonSays {
-        self.person
+    fn person_says(&self, who: &Actor, _entry: &Hash48, _keys: &[PasskeyProof]) -> PersonSays {
+        self.says.get(&who.member).copied().unwrap_or(self.person)
     }
 }
 

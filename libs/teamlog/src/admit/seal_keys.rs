@@ -44,6 +44,7 @@ pub(super) fn can_be_sealed_to(op: &Op) -> Result<(), Refusal> {
         | Op::GroupMove { .. }
         | Op::GroupKind { .. }
         | Op::GroupRename { .. }
+        | Op::Rename { .. }
         | Op::GroupState { .. }
         | Op::GroupRole { .. }
         | Op::PolicySet { .. }

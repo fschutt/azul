@@ -15,6 +15,7 @@ use azlin_proto::units::{ByteSize, Secs};
 use azlin_regbase::{ClientVersion, Features, SpaceId};
 use azlin_registry::testkit::map_mark;
 use azlin_wire::bad::Bad;
+use azlin_wire::claimed::Claimed;
 use azlin_wire::ids::UploadId;
 use azlin_wire::limits::OBJECT_MOST;
 use azlin_wire::question::{Ask, Question};
@@ -491,7 +492,7 @@ async fn bytes_that_are_no_question_get_an_answer_and_reach_nobody(way: Way) {
         let got = client.ask_bytes(&bytes).await;
         let refusal: Refusal = why;
         assert_eq!(
-            Refusal::decode(got.status, &got.header),
+            Refusal::decode(got.status, &got.header).map(Claimed::to_check),
             Ok(refusal),
             "{bytes:?}"
         );

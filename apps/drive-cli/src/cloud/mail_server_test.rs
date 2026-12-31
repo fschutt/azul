@@ -77,10 +77,31 @@ fn a_mail_server_is_named_by_the_first_digits_of_its_request() {
 
 #[test]
 fn the_list_says_what_is_left_of_a_server() {
-    let (value, text) = list(&[stands(0x4a, 1, &[1]), stands(0x5b, 1, &[]), stands(0x6c, 1, &[2, 3])]);
+    let addresses = ["example.de", "example.org"].map(|domain| MailAddress::of(domain, None).unwrap());
+    let servers = [stands(0x4a, 1, &[1]), stands(0x5b, 1, &[]), stands(0x6c, 1, &[2, 3])];
+    let (value, text) = list(&servers, &AddressIs::At(addresses.into()));
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines[0], "mail server 4a4a4a4a");
     assert!(lines[1].starts_with("mail server 5b5b5b5b, without a key") && lines[2].contains("older key"), "{text}");
     assert_eq!(value["mail_servers"][2]["servers"].as_array().map(Vec::len), Some(2));
-    assert!(list(&[]).1.starts_with("no mail server"));
+    assert!(lines[3].contains("example.de at mail.example.de") && lines[4].contains("example.org at mail.example.org"), "{text}");
+    assert_eq!(value["addresses"][1]["send"]["port"], 465);
+    let (value, text) = list(&[], &AddressIs::Nowhere);
+    assert!(text.starts_with("no mail server") && value["addresses"] == json!([]));
+}
+
+/// A host alone would be written for no domain, and AzMail would not know whose it is.
+#[test]
+fn the_address_is_read_before_anything_is_done() {
+    let read = |words: &[&str]| {
+        let words: Vec<String> = words.iter().map(ToString::to_string).collect();
+        address_in(&Args::parse(&words).unwrap())
+    };
+    assert_eq!(read(&["mail-server"]).unwrap(), None);
+    let found = read(&["mail-server", "--domain", "example.org", "--host", "mx.example.org"]).unwrap().unwrap();
+    assert_eq!((found.domain.as_str(), found.read.host.as_str(), found.read.port), ("example.org", "mx.example.org", 993));
+    let elsewhere = &["mail-server", "--domain", "example.org", "--host", "mx.example.net"][..];
+    for wrong in [&["mail-server", "--host", "mx.example.org"][..], &["mail-server", "--domain", "203.0.113.7"][..], elsewhere] {
+        assert!(read(wrong).is_err(), "{wrong:?}");
+    }
 }

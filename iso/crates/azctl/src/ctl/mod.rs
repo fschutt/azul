@@ -16,6 +16,7 @@ macro_rules! say {
 pub mod abroad;
 pub mod account_invite;
 pub mod account_order;
+pub mod account_set;
 pub mod acme;
 pub mod alerts;
 pub mod api;
@@ -1944,6 +1945,8 @@ pub enum GoliveCmd {
 pub enum AccountCmd {
     /// A plan for somebody who has no account yet: a link that opens one account. A new cluster takes nobody without it.
     Invite(account_invite::InviteArgs),
+    /// Another plan for an account that is there: more space, more seats, another end or none. Only what is named changes.
+    Set(account_set::SetArgs),
     #[command(flatten)]
     Order(account_order::OrderCmd),
 }
@@ -9106,7 +9109,13 @@ async fn run(
                     out::emit(&d, health::repair_status_text)?;
                 }
                 (None, Some(RepairCmd::Now { disk, pg, cluster })) => {
-                    let d = health::repair_trigger(&ops, &cluster, "now", disk, pg, None).await?;
+                    use azinit::contract::orders::pieces::First;
+                    let first = match (disk, pg) {
+                        (Some(disk), _) => First::Disk(disk),
+                        (None, Some(group)) => First::Group(group),
+                        (None, None) => First::TheWorst,
+                    };
+                    let d = health::repair_now(&ops, &cluster, first).await?;
                     out::emit(&d, |d| d.text())?;
                     return Ok(finding(d.ok()));
                 }
@@ -9114,14 +9123,12 @@ async fn run(
                     let secs = azlin_proto::time::parse_duration_secs(&for_).ok_or_else(|| {
                         out::err(out::USAGE, format!("{for_:?} is no duration (30m, 4h, 2d)"))
                     })?;
-                    let d = health::repair_trigger(&ops, &cluster, "pause", None, None, Some(secs))
-                        .await?;
+                    let d = health::repair_pause(&ops, &cluster, secs).await?;
                     out::emit(&d, |d| d.text())?;
                     return Ok(finding(d.ok()));
                 }
                 (None, Some(RepairCmd::Resume { cluster })) => {
-                    let d =
-                        health::repair_trigger(&ops, &cluster, "resume", None, None, None).await?;
+                    let d = health::repair_resume(&ops, &cluster).await?;
                     out::emit(&d, |d| d.text())?;
                     return Ok(finding(d.ok()));
                 }
@@ -9544,6 +9551,10 @@ async fn run(
                 AccountCmd::Invite(args) => {
                     let invited = account_invite::invite(&ctl, &e, &args).await?;
                     out::emit(&invited, account_invite::text)?;
+                }
+                AccountCmd::Set(args) => {
+                    let done = account_set::set(&ctl, &e, &args).await?;
+                    out::emit(&done, |done| account_set::text(done, azinit::util::now()))?;
                 }
                 AccountCmd::Order(cmd) => {
                     live_guard_unless(&cfg, cmd.dry_run(), &e, yes).await?;

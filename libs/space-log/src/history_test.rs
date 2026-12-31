@@ -2,7 +2,7 @@
 
 use azlin_seams::Hash48;
 
-use super::{Found, History, Passed, KEPT_IN_A_ROW};
+use super::{Comes, Found, History, Passed, KEPT_IN_A_ROW};
 use crate::names::{EntryName, EntryNumber};
 
 fn hash(number: u64) -> Hash48 {
@@ -24,7 +24,7 @@ fn passed(entries: u64) -> History {
             name: EntryName::from_bytes([0; EntryName::LEN]),
             stays: at % 100 == 0,
         };
-        history.add(hash(at), Some(found));
+        history.add(hash(at), Some(found), Comes::Next);
         history.thin_out();
     }
     history

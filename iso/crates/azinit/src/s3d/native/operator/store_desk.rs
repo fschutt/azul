@@ -8,6 +8,7 @@ use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Duration;
 
 use azlin_known::Read;
 use azlin_links::PublicLinkId;
@@ -29,6 +30,7 @@ use tokio::runtime::Handle;
 
 use super::super::answer::Refused;
 use super::super::between::Body;
+use super::later::{broke_off, End, Later, Stands};
 use super::pieces::pieces;
 use super::{Asks, Signed};
 use crate::contract::orders::desk::{Desk, NoDesk, ThisNode, Timer};
@@ -41,7 +43,7 @@ use crate::s3d::map::Offered;
 use crate::s3d::meta::registry::look;
 use crate::s3d::papers::{Bundle, TakenList};
 use crate::s3d::raft::stops_door;
-use crate::s3d::{disklife, disks, offsite, repair, status, Node};
+use crate::s3d::{disklife, disks, offsite, pg, repair, status, Node};
 
 /// What this program does when the operator says so. The node stands behind it, and in the tests a list of what was asked.
 pub trait Works: Send + Sync + 'static {
@@ -57,6 +59,9 @@ pub(super) struct StoreDesk {
     folder: PathBuf,
     server: Id,
     works: Arc<dyn Works>,
+    /// After this time an order goes on without its answer.
+    waits: Duration,
+    later: Arc<Later>,
 }
 
 fn open(folder: &Path, server: Id) -> Result<Desk, NoDesk> {
@@ -69,11 +74,18 @@ fn open(folder: &Path, server: Id) -> Result<Desk, NoDesk> {
 }
 
 impl StoreDesk {
-    pub(super) fn new(folder: PathBuf, server: Id, works: Arc<dyn Works>) -> StoreDesk {
+    pub(super) fn new(
+        folder: PathBuf,
+        server: Id,
+        works: Arc<dyn Works>,
+        waits: Duration,
+    ) -> StoreDesk {
         StoreDesk {
             folder,
             server,
             works,
+            waits,
+            later: Arc::default(),
         }
     }
 
@@ -96,6 +108,8 @@ impl StoreDesk {
         let mut work = StoreWork {
             works: Arc::clone(&self.works),
             runtime: Handle::current(),
+            waits: self.waits,
+            later: Arc::clone(&self.later),
         };
         let (rest, client) = pieces();
         let job = tokio::task::spawn_blocking(move || {
@@ -119,6 +133,8 @@ impl StoreDesk {
 struct StoreWork {
     works: Arc<dyn Works>,
     runtime: Handle,
+    waits: Duration,
+    later: Arc<Later>,
 }
 
 /// No order of this desk makes a change that goes back by itself.
@@ -150,6 +166,13 @@ impl Work for StoreWork {
     }
 
     fn carry_out(&mut self, order: StoreOrder, desk: &mut AtDesk<'_, Self>) -> CarriedBy<Self> {
+        if let StoreOrder::HowItEnded(ticket) = order {
+            return match self.later.look(ticket) {
+                Stands::Goes => Carried::Done(StoreDone::GoesOn(ticket)),
+                Stands::Ended(does, end) => carried(does, end),
+                Stands::NotHere => Carried::Done(StoreDone::NoSuchTicket),
+            };
+        }
         let does = order.does();
         let file = match desk.file() {
             FileOf::Nothing => Zeroizing::new(Vec::new()),
@@ -158,22 +181,38 @@ impl Work for StoreWork {
                 Err(why) => return Carried::No(failed(format!("the file of the order: {why}"))),
             },
         };
-        let done = match self.runtime.block_on(self.works.carry_out(order, file)) {
-            Ok(done) => done,
-            Err(why @ StoreNo::Failed { .. }) if does == Does::Changes => {
-                let left = Left::NotKnown;
-                return Carried::Stopped { why, left };
-            }
-            Err(why) => return Carried::No(why),
-        };
-        let length = serde_json::to_vec(&done).map_or(usize::MAX, |line| line.len());
-        if length <= DONE_MOST {
-            return Carried::Done(done);
+        let works = Arc::clone(&self.works);
+        let job = async move { works.carry_out(order, file).await };
+        let mut job = self.runtime.spawn(job);
+        let waits = self.waits;
+        let soon = async { tokio::time::timeout(waits, &mut job).await };
+        match self.runtime.block_on(soon) {
+            Ok(end) => carried(does, end.unwrap_or_else(|_| Err(broke_off()))),
+            Err(_) => match self.later.keep(does, job) {
+                Some(ticket) => Carried::Done(StoreDone::GoesOn(ticket)),
+                None => Carried::NotSeen,
+            },
         }
-        match does {
-            Does::Looks => Carried::No(failed(format!("an answer of {length} bytes"))),
-            Does::Changes => Carried::NotSeen,
+    }
+}
+
+/// What the operator hears about the end of an order.
+fn carried(does: Does, end: End) -> Carried<StoreDone, StoreNo> {
+    let done = match end {
+        Ok(done) => done,
+        Err(why @ StoreNo::Failed { .. }) if does == Does::Changes => {
+            let left = Left::NotKnown;
+            return Carried::Stopped { why, left };
         }
+        Err(why) => return Carried::No(why),
+    };
+    let length = serde_json::to_vec(&done).map_or(usize::MAX, |line| line.len());
+    if length <= DONE_MOST {
+        return Carried::Done(done);
+    }
+    match does {
+        Does::Looks => Carried::No(failed(format!("an answer of {length} bytes"))),
+        Does::Changes => Carried::NotSeen,
     }
 }
 
@@ -351,6 +390,9 @@ async fn does(
             let tries = stops_door::retry(&node.raft, &body(&entry)?).await;
             StoreDone::Tries(tries.map_err(by_number)?)
         }
+        StoreOrder::Pieces(order) => StoreDone::Pieces(pg::orders::carry_out(node, order).await?),
+        // the desk knows it, and the node does not
+        StoreOrder::HowItEnded(_) => return Err(failed("this order did not reach the desk")),
     })
 }
 

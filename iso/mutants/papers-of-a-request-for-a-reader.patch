@@ -1,0 +1,15 @@
+# row: C1
+# why: somebody who only reads a space gets the papers that a customer has sent to it
+# killers: azinit:s3d::native::allowed::tests::what_lies_in_a_request_is_shown_to_whoever_changes_the_space
+# replay: iso/scripts/mutants.sh --patch iso/mutants/papers-of-a-request-for-a-reader.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/native/allowed/objects.rs
++++ b/iso/crates/azinit/src/s3d/native/allowed/objects.rs
+@@ -218,7 +218,7 @@
+             fn shows(from: CameFrom) -> bool {
+                 match from {
+                     CameFrom::TheSpace => true,
+-                    CameFrom::ARequest => false,
++                    CameFrom::ARequest => true,
+                 }
+             }
+         })+

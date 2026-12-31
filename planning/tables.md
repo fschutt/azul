@@ -241,16 +241,16 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | `member_assert` | `Own` | - |
 | `push_register` | `Own` | - |
 | `node_order` | `Service` | anybody with an order that the operator signed; its file is read only after the signature was checked |
-| `restore_get` | `Anybody` | the row of a team log only for a member of that account |
+| `restore_get` | `Anybody` | the row of the own team log only for a member of that account; the row of another account: `Read` in a space whose list of members names it |
 | `pack_put` | `Change` | - |
 | `shard_put` | `OwnUpload` | - |
 | `shard_forward` | `OwnUpload` | - |
 | `pack_commit` | `Change` | and `OwnUpload` for the upload that it names |
-| `object_get` | `Open` | - |
-| `object_locate` | `Read` | never a link |
+| `object_get` | `Open` | a file of a request: `Change`, as for `inbox_list` |
+| `object_locate` | `Read` | never a link; a file of a request: `Change` |
 | `object_delete` | `Change` | with a signed record (5.8) |
 | `pack_cancel` | `OwnUpload` | - |
-| `object_list` | `Read` | never a link |
+| `object_list` | `Read` | never a link; the files of requests: `Change` |
 | `object_restore` | `Change` | with a signed record (5.8) |
 | `head_get` | `Read` | never a link |
 | `head_set` | `Change` | - |
@@ -329,6 +329,7 @@ What the metadata group counts for each person of an account:
 |---|---|---|
 | bytes in the logs | no more than is free afterwards, so 1 GiB for a person who is alone | `quota_exceeded`, and the answer says that it is his share |
 | new heads | 10,000 at once, then one every 30 seconds | `retry_after` |
+| spaces that somebody makes, archived ones too | 10,000 for a person, 100,000 for all people of the account | `quota_exceeded`, and the answer says which of the two it is |
 
 ### 2.5 table: the fields of every header and body
 
@@ -465,7 +466,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | RequestUploadAnswer | `request_upload` answer | 1 outcome: (1 Now: pieces (1 Home: may_lose (1 NoServer / 2 OneServer / 3 TwoServers / 4 ThreeServers) / 2 NotHome: may_lose (1 NoServer / 2 OneServer / 3 TwoServers / 4 ThreeServers)) / 2 Already: pieces (1 Home: may_lose (1 NoServer / 2 OneServer / 3 TwoServers / 4 ThreeServers) / 2 NotHome: may_lose (1 NoServer / 2 OneServer / 3 TwoServers / 4 ThreeServers)) / 3 IdTaken / 4 Over / 5 TooManyFiles / 6 TooManyBytes / 7 OtherSender / 8 NoFirst / 9 TakenOut) | 7 |
 | RestoreAsOf | `restore_as_of` question | 1 space: 16 bytes; 2 what: (1 SetBack: now number from 1, hash 48 bytes, from number from 1, without_the_gone (1 Off / 2 On) / 2 SignAgain) | 91 |
 | RestoreAsOfAnswer | `restore_as_of` answer | 1 outcome: (1 SetBack: again (1 Now / 2 Already), number number from 1, hash 48 bytes, time 0 to 253402300799 / 2 Signed: again (1 Now / 2 Already) / 3 Missing: count number) | 73 |
-| RestoreGet | `restore_get` question | 1 number: (1 Unset / 2 Is: value number) | 13 |
+| RestoreGet | `restore_get` question | 1 number: (1 Unset / 2 Is: value number); 2 of: (1 Own / 2 InSpace: space 16 bytes, account 16 bytes) | 50 |
 | RestoreGetAnswer | `restore_get` answer | 1 found: (1 Here / 2 NotThere) | 3 |
 | RetentionSet | `retention_set` question | 1 space: 16 bytes | 19 |
 | RetryAfter | `retry_after` refusal | 1 wait: 1 to 3600000; 2 why: (1 Uploads / 2 Questions / 3 Node / 4 TooFew / 5 NoRoomWhileAway / 6 Time / 7 SetBack) | 9 |

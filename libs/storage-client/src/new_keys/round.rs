@@ -5,7 +5,7 @@
 //! is due, and makes it. A step that fails keeps the round from no other step, and the caller hears of it at the end.
 
 use azlin_seams::{Entropy, Epoch, GroupId};
-use azlin_spaces::SpaceRefusal;
+use azlin_spaces::{Due, DueReason, SpaceRefusal};
 use azlin_wire::{
     refuse::Refusal,
     verbs::{KeyOf, MissingWrap, NewWraps},
@@ -113,11 +113,15 @@ async fn group_for_others(
     Ok(add_all(servers, &parts).await?)
 }
 
-/// The same for one space. `read` says how far this device has read the files and the conversations of the space.
+/// The same for one space. `due` is what [`due_in_space`](super::due_in_space) gave, and `read` says how far this device has read the
+/// files and the conversations of the space. When nothing is due, nobody looks at `read`.
 ///
 /// A program calls it for each space of the person: when the member list or the team log has new entries, once a day, and
 /// before it writes into the space. The daily round is for spaces that nobody opens. Example: Carol lost every device and has a
 /// new key since. She gets the key of the archive of 2019 from the first colleague whose computer goes round.
+///
+/// In a space with guests the program first asks which keys are theirs ([`read_guest_keys`](crate::signed_in::read_guest_keys)),
+/// and makes `lists` from the list that knows it then. A guest who was not shown gets the key in a later round.
 ///
 /// Nobody waits for the new key. Example: Bob is out, and only Anna manages "Plans". Ben may not make the key, so he writes on
 /// with the newest one that the list names until Anna's laptop is awake. The servers have refused Bob since the first moment.
@@ -130,20 +134,25 @@ pub async fn keep_space(
     client: &Client,
     lists: &JustRead<'_>,
     keys: &SpaceKeys,
+    due: &[Due],
     read: &ReadSoFar<'_>,
     ent: &mut (dyn Entropy + Send),
 ) -> Result<Round, NotKept> {
-    round_of_space(client, lists, keys, read, ent).await
+    round_of_space(client, lists, keys, due, read, ent).await
 }
 
 pub(super) async fn round_of_space(
     servers: &impl Servers,
     lists: &JustRead<'_>,
     keys: &SpaceKeys,
+    due: &[Due],
     read: &ReadSoFar<'_>,
     ent: &mut (dyn Entropy + Send),
 ) -> Result<Round, NotKept> {
-    let made = due_key(servers, lists, keys, read, &mut *ent).await;
+    let made = match due.first() {
+        Some(due) => next_key(servers, lists, keys, due.reason, read, &mut *ent).await,
+        None => Ok(Round::Done),
+    };
     if let Ok(Round::ReadAgain) = made {
         return made;
     }
@@ -157,23 +166,20 @@ pub(super) async fn round_of_space(
     Ok(round)
 }
 
-async fn due_key(
+async fn next_key(
     servers: &impl Servers,
     lists: &JustRead<'_>,
     keys: &SpaceKeys,
+    why: DueReason,
     read: &ReadSoFar<'_>,
     ent: &mut (dyn Entropy + Send),
 ) -> Result<Round, NotKept> {
-    let due = lists.space_key_due()?;
-    let Some(due) = due.first() else {
-        return Ok(Round::Done);
-    };
     let ends = servers.ends(lists.account(), keys.space()).await?;
     let files = Files {
         read: *read,
         ends: &ends,
     };
-    let next = match NextSpaceKey::make(lists, keys, Why::Due(due.reason), &files, ent) {
+    let next = match NextSpaceKey::make(lists, keys, Why::Due(why), &files, ent) {
         Ok(next) => next,
         Err(why) if somebody_else_makes_it(&why) => return Ok(Round::Done),
         Err(why) => return Err(why.into()),

@@ -10,6 +10,9 @@
 //!
 //! What it knows itself, and takes from nobody: the time ([`super::clock`]), the numbers of the keys ([`super::pins`]), and the maps that the
 //! operator has signed. What it is told: the rows of the database. They count only as far as the numbers and the map allow it.
+//!
+//! Rows raise the numbers, and the numbers never fall. So a store that was taken over can say "key 6 was revoked", and this server signs nothing
+//! with key 6 from then on, also after the store is a good one again. That stops this server alone and lets nobody in.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};

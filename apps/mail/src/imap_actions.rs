@@ -331,6 +331,7 @@ pub fn imap_sentences(report: &SyncReport) -> Vec<Told> {
         restore_unknown: _,
         drops_waiting: _,
         waiting: _,
+        keys: _,
         hold_refused: _,
         server: _,
         apps_read: _,

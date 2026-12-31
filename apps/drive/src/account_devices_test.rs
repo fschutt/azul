@@ -1,6 +1,6 @@
 //! The dialog of the computers of an account: a computer comes in only after the person has compared the words.
 
-use azcloud_kit::devices::{Called, Joining};
+use azcloud_kit::devices::Joining;
 use azlin_seams::{DeviceId, Stamp};
 
 use super::*;
@@ -59,12 +59,58 @@ fn a_computer_comes_in_only_after_the_words_were_compared() {
     d.on(DeviceEvent::Typed(format!("{code}\n")));
     assert!(d.on(DeviceEvent::Same).is_none(), "nobody has seen the words");
     assert!(d.on(DeviceEvent::Compare).is_none(), "comparing sends nothing");
-    let Shows::Words(seen) = &d.shows else {
+    let Shows::Words { seen, .. } = &d.shows else {
         panic!("the words are shown: {:?}", d.error);
     };
     assert_eq!(words(seen.code()), on_the_other_screen);
     assert!(matches!(d.on(DeviceEvent::Same), Some(DeviceWork::LetIn(_))));
     assert!(d.on(DeviceEvent::Same).is_none(), "the second press of a double click");
+}
+
+/// "Laptop" goes with the code of the new computer, and one without a name comes in too. RED when the name is lost on the way, or when a name that
+/// turns the text around ("exe.annA") lets a computer in.
+#[test]
+fn a_new_computer_comes_in_with_its_name() {
+    let comes = |name: &str| {
+        let mut d = dialog();
+        d.on(DeviceEvent::Add);
+        d.on(DeviceEvent::Typed(code_and_words().0));
+        d.on(DeviceEvent::Compare);
+        d.on(DeviceEvent::Named(String::from(name)));
+        (d.on(DeviceEvent::Same), d.error)
+    };
+    let without = |text: &str| SeenCode::from_text(text).expect("a code").same_words();
+    let (code, _) = code_and_words();
+    let laptop = named(without(&code), " Laptop ").expect("a good name");
+    assert_eq!(laptop, without(&code).called(Name::new("Laptop").expect("a name")));
+    assert_ne!(laptop, without(&code));
+    assert!(matches!(comes("Laptop"), (Some(DeviceWork::LetIn(_)), _)));
+    assert!(matches!(comes("  "), (Some(DeviceWork::LetIn(_)), _)));
+    for (name, says) in [
+        ("L".repeat(5000), "azdrive-storage-name-long"),
+        (String::from("exe.\u{202e}annA"), "azdrive-storage-name-hidden"),
+    ] {
+        let (work, error) = comes(&name);
+        assert!(work.is_none(), "{name:.20} lets a computer in");
+        assert_eq!(error, Text::key(says));
+    }
+}
+
+/// Anna has lost "Anna's phone". RED when the list shows only the day on which it came, or when the name hides that a new one still waits.
+#[test]
+fn a_computer_stands_in_the_list_with_its_name() {
+    let mut phone = listed(2, false);
+    let nameless = name_of(&phone);
+    phone.called = Called::Name(Name::new("Anna's phone").expect("a name"));
+    assert_eq!(name_of(&phone), "Anna's phone");
+    assert!(small_print(&phone).contains(&nameless), "{}", small_print(&phone));
+    phone.waits_until = Some(Stamp::from_secs(1_798_588_800));
+    let waits = since(&phone);
+    assert_ne!(waits, nameless);
+    assert!(small_print(&phone).contains(&waits));
+    phone.is_this = true;
+    assert_ne!(name_of(&phone), "Anna's phone", "nothing says that it is this one");
+    assert!(name_of(&phone).contains("Anna's phone"));
 }
 
 /// Somebody has put his own code in the place of the right one. The words differ, and the person says so.
@@ -142,7 +188,7 @@ fn the_camera_is_on_while_the_code_is_asked_for_and_lets_nobody_in() {
     d.on(DeviceEvent::Typed(code));
     assert!(d.on(DeviceEvent::Compare).is_none(), "what the camera has read sends nothing");
     assert!(matches!(d.lens, Lens::Off));
-    let Shows::Words(seen) = &d.shows else {
+    let Shows::Words { seen, .. } = &d.shows else {
         panic!("the words are shown: {:?}", d.error);
     };
     assert_eq!(words(seen.code()), words_of_the_stranger);

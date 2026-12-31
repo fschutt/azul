@@ -1,42 +1,56 @@
-use azlin_proto::units::Days;
+use azlin_proto::control::INDEX_ALLOWANCE;
+use azlin_regbase::DayStart;
+use azlin_registry::rows::{AccountState, Holds};
+use azlin_seams::Span;
 
+use super::super::test_bed::{row, ALICE};
 use super::*;
 
-const NOW: u64 = 1_790_000_000;
-const QUOTA: u64 = 1 << 40;
+/// The first second of a day. The end of a ban is one too.
+const NOW: u64 = 86_400 * 20_000;
+const PLAN: u64 = 1 << 40;
+const STORED: u64 = 700 << 20;
 
-const HERE: Around = Around {
-    home: Home::Here,
-    moves: Move::No,
-    frozen_at: None,
-};
-
-fn row() -> Row {
-    Row {
-        name: "ac".repeat(16),
-        block_id: 1,
-        quota_bytes: ByteSize::new(QUOTA),
-        read_only: false,
-        canary: false,
-        created_at: 0,
-        deleted_at: None,
-        retention_days: Days::new(14),
-        lockdown_until: None,
-        ban_until: None,
-        read_only_reason: ReadOnlyWhy::default(),
+fn paid() -> AccountRow {
+    AccountRow {
+        quota: ByteCount::new(PLAN),
+        ..row(&ALICE)
     }
 }
 
-fn read_only(why: ReadOnlyWhy) -> Row {
-    Row {
-        read_only: true,
-        read_only_reason: why,
-        ..row()
+fn in_state(state: AccountState) -> AccountRow {
+    AccountRow { state, ..paid() }
+}
+
+fn held_for(why: ReadOnlyWhy) -> AccountRow {
+    AccountRow {
+        holds: Holds::empty().with(why).unwrap(),
+        held: Some(ByteCount::new(STORED)),
+        ..in_state(AccountState::ReadOnly)
     }
 }
 
-fn account(row: &Row, around: Around) -> Account {
-    Account::of(row, around, LeaderTime::from_secs(NOW))
+/// The days that are left before the account closes for everybody. 0: the last one is over.
+fn banned(row: AccountRow, days: u32) -> AccountRow {
+    let today = DayStart::of(LeaderTime::from_secs(NOW));
+    let until = today.plus_days(Span::days(days)).unwrap();
+    AccountRow {
+        ban_until: Some(until),
+        ..row
+    }
+}
+
+fn account(row: &AccountRow) -> Account {
+    let used = Used {
+        own: STORED,
+        beside: 0,
+    };
+    Account::of(
+        row,
+        ByteCount::new(STORED),
+        used,
+        LeaderTime::from_secs(NOW),
+    )
 }
 
 /// The most bytes that the account may have, while nothing counts beside what its devices stored.
@@ -50,139 +64,103 @@ fn bytes(room: Result<Room, Refused>) -> Result<u64, Refused> {
 fn what_an_account_may_do_in_each_state() {
     type Done = Result<(), Refused>;
     let ok: Done = Ok(());
-    let cases: Vec<(Row, [Done; 3])> = vec![
-        (row(), [ok.clone(), ok.clone(), ok.clone()]),
+    let shut: [Done; 4] = [(); 4].map(|()| Err(Refused::Shut));
+    // it is read, and takes nothing
+    let only_read: [Done; 4] = [
+        Ok(()),
+        Err(Refused::ReadOnly),
+        Err(Refused::ReadOnly),
+        Err(Refused::ReadOnly),
+    ];
+    let cases: Vec<(AccountRow, [Done; 4])> = vec![
+        (paid(), [ok.clone(), ok.clone(), ok.clone(), ok.clone()]),
         (
-            read_only(ReadOnlyWhy::Unpaid),
-            [ok.clone(), Err(Refused::Unpaid), ok.clone()],
+            held_for(ReadOnlyWhy::Unpaid),
+            [ok.clone(), Err(Refused::Unpaid), ok.clone(), ok.clone()],
         ),
         (
-            read_only(ReadOnlyWhy::Operator),
-            [ok.clone(), Err(Refused::ReadOnly), ok.clone()],
+            held_for(ReadOnlyWhy::Operator),
+            [ok.clone(), Err(Refused::ReadOnly), ok.clone(), ok.clone()],
         ),
+        // its files are on their way to another place, and what is written now would stay behind. That ends by itself
         (
-            read_only(ReadOnlyWhy::LockdownPending),
-            [ok.clone(), Err(Refused::ReadOnly), Err(Refused::ReadOnly)],
-        ),
-        (
-            read_only(ReadOnlyWhy::Closing),
-            [ok.clone(), Err(Refused::ReadOnly), Err(Refused::ReadOnly)],
-        ),
-        (
-            read_only(ReadOnlyWhy::Unknown),
-            [ok.clone(), Err(Refused::ReadOnly), Err(Refused::ReadOnly)],
-        ),
-        (
-            read_only(ReadOnlyWhy::Archived),
-            [Err(Refused::Shut), Err(Refused::Shut), Err(Refused::Shut)],
-        ),
-        (
-            Row {
-                ban_until: Some(NOW as i64 + 1),
-                ..row()
-            },
-            [ok.clone(), Err(Refused::ReadOnly), Err(Refused::ReadOnly)],
-        ),
-        // the second in which the ban's grace ends belongs to the time after
-        (
-            Row {
-                ban_until: Some(NOW as i64),
-                ..row()
-            },
-            [Err(Refused::Shut), Err(Refused::Shut), Err(Refused::Shut)],
-        ),
-        // two states at once: each may refuse
-        (
-            Row {
-                ban_until: Some(NOW as i64 + 1),
-                ..read_only(ReadOnlyWhy::Archived)
-            },
+            held_for(ReadOnlyWhy::Moving),
             [
-                Err(Refused::Shut),
-                Err(Refused::ReadOnly),
-                Err(Refused::ReadOnly),
+                ok.clone(),
+                Err(Refused::NotNow),
+                Err(Refused::NotNow),
+                ok.clone(),
             ],
         ),
+        (held_for(ReadOnlyWhy::LockdownPending), only_read.clone()),
+        (held_for(ReadOnlyWhy::Closing), only_read.clone()),
+        // a row that does not say why
+        (in_state(AccountState::ReadOnly), only_read.clone()),
+        (held_for(ReadOnlyWhy::Archived), shut.clone()),
+        (in_state(AccountState::Archived), shut.clone()),
+        (in_state(AccountState::Locked), shut.clone()),
+        // its owner has asked for its end, and has some days to think again
+        (in_state(AccountState::Deleting), only_read.clone()),
+        (banned(paid(), 1), only_read.clone()),
+        (banned(paid(), 0), shut.clone()),
+        // two states at once: the stricter one counts
+        (banned(held_for(ReadOnlyWhy::Unpaid), 1), only_read.clone()),
+        (banned(held_for(ReadOnlyWhy::Archived), 1), shut),
+        (
+            AccountRow {
+                state: AccountState::Deleting,
+                ..held_for(ReadOnlyWhy::Unpaid)
+            },
+            only_read,
+        ),
     ];
-    for (row, [reads, writes, deletes]) in cases {
-        let account = account(&row, HERE);
+    for (row, [reads, files, index, deletes]) in cases {
+        let account = account(&row);
         assert_eq!(account.may_read(), reads, "{row:?}");
-        assert_eq!(account.room(Writes::Files).map(drop), writes, "{row:?}");
+        assert_eq!(account.room(Writes::Files).map(drop), files, "{row:?}");
+        assert_eq!(account.room(Writes::Index).map(drop), index, "{row:?}");
         assert_eq!(account.may_delete(), deletes, "{row:?}");
     }
 }
 
-/// An account whose files are being moved takes no write, because it would stay behind. Its copy at the old
-/// place is read and nothing else.
-#[test]
-fn an_account_that_moves_takes_no_writes() {
-    let moving = Around {
-        moves: Move::Runs,
-        ..HERE
-    };
-    let account_moving = account(&row(), moving);
-    assert_eq!(account_moving.may_read(), Ok(()));
-    assert_eq!(account_moving.room(Writes::Index), Err(Refused::NotNow));
-    assert_eq!(account_moving.may_delete(), Ok(()));
-    // an unpaid account still writes its index, and not while it moves
-    let unpaid = account(
-        &read_only(ReadOnlyWhy::Unpaid),
-        Around {
-            frozen_at: Some(ByteSize::new(5)),
-            ..moving
-        },
-    );
-    assert_eq!(unpaid.room(Writes::Index), Err(Refused::NotNow));
-    let left = account(
-        &row(),
-        Around {
-            home: Home::Elsewhere,
-            ..HERE
-        },
-    );
-    assert_eq!(left.may_read(), Ok(()));
-    assert_eq!(left.room(Writes::Files), Err(Refused::Busy));
-    assert_eq!(left.may_delete(), Err(Refused::Busy));
-}
-
 /// To delete a file on an encrypted drive is to write a new head. So an unpaid account writes its index, up
-/// to a little more than it held, and no files. RED when it could go on up to its quota. An account that is paid
+/// to a little more than it held, and no files. RED when it could go on up to its plan. An account that is paid
 /// and full has the same little more, and its files do not.
 #[test]
 fn an_unpaid_account_writes_its_index_within_an_allowance() {
-    use azlin_proto::control::INDEX_ALLOWANCE;
-    let held = 700 << 20;
-    let frozen = Around {
-        frozen_at: Some(ByteSize::new(held)),
-        ..HERE
-    };
-    let unpaid = account(&read_only(ReadOnlyWhy::Unpaid), frozen);
+    let unpaid = account(&held_for(ReadOnlyWhy::Unpaid));
     assert_eq!(bytes(unpaid.room(Writes::Files)), Err(Refused::Unpaid));
     assert_eq!(
         bytes(unpaid.room(Writes::Index)),
-        Ok(held + INDEX_ALLOWANCE)
+        Ok(STORED + INDEX_ALLOWANCE)
     );
-    // what it held is not written down yet, so nobody knows where the allowance begins
-    let unknown = account(&read_only(ReadOnlyWhy::Unpaid), HERE);
-    assert_eq!(bytes(unknown.room(Writes::Index)), Err(Refused::Unpaid));
-    let paid = account(&row(), frozen);
-    assert_eq!(bytes(paid.room(Writes::Files)), Ok(QUOTA));
-    assert_eq!(bytes(paid.room(Writes::Index)), Ok(QUOTA + INDEX_ALLOWANCE));
+    // Nobody wrote down what it held. RED when that is "what it has now": the line then grows with every entry.
+    let unknown = AccountRow {
+        held: None,
+        ..held_for(ReadOnlyWhy::Unpaid)
+    };
+    let unknown = account(&unknown);
+    assert_eq!(bytes(unknown.room(Writes::Index)), Ok(INDEX_ALLOWANCE));
+    let paid = account(&paid());
+    assert_eq!(bytes(paid.room(Writes::Files)), Ok(PLAN));
+    assert_eq!(bytes(paid.room(Writes::Index)), Ok(PLAN + INDEX_ALLOWANCE));
 }
 
-/// After somebody used the recovery code nobody deletes for a while, and the device hears until when.
+/// Somebody has 700 MiB and goes to a plan of 100 MiB. He stores no file more, and can still tidy up. RED when his index
+/// ends at the smaller plan: he is over it for good then.
 #[test]
-fn a_pause_for_deletes_has_an_end() {
-    let pause = |until| {
-        let row = Row {
-            lockdown_until: Some(until),
-            ..row()
-        };
-        account(&row, HERE).deletes_from()
+fn an_account_over_a_smaller_plan_can_tidy_up() {
+    let small = 100 << 20;
+    let row = AccountRow {
+        quota: ByteCount::new(small),
+        held: Some(ByteCount::new(STORED)),
+        ..paid()
     };
-    let now = NOW as i64;
-    assert_eq!(pause(now + 60), Some(LeaderTime::from_secs(NOW + 60)));
-    assert_eq!(pause(now), None);
-    assert_eq!(pause(now - 1), None);
-    assert_eq!(account(&row(), HERE).deletes_from(), None);
+    let account = account(&row);
+    assert_eq!(bytes(account.room(Writes::Files)), Ok(small));
+    let index = account.room(Writes::Index).unwrap();
+    assert_eq!(index.line(0), STORED + INDEX_ALLOWANCE);
+    // what he hears is what he pays for
+    assert_eq!(index.plan().get(), small);
+    assert_eq!(account.may_delete(), Ok(()));
 }

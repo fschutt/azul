@@ -22,8 +22,8 @@
 //!
 //! - The rules of the company: whether it lets guests in, how many administrators an order needs and how many there are,
 //!   which kind of space somebody makes.
-//! - A passkey that lies beside an order is one of the person's list. So an order counts at once when there is one, and
-//!   after its wait when there is none.
+//! - A passkey that lies beside an order is one of the person's list, and when two people had to sign, both have used
+//!   theirs. So an order counts at once when there is one, and after its wait when there is none.
 //! - Since when somebody is in a group, and that nobody left it while an order waited that gives the group a right.
 //!   Rows have no time for it.
 //! - That a group exists that gets a right. When an order of an administrator would not count only because a group
@@ -63,7 +63,7 @@ use crate::ops::{GrantTo, SpaceOp};
 use crate::proposal::{verify_entry, SpaceEntry, SpaceProposal};
 use crate::state::{Actor, SpaceState};
 use crate::waits::{came_before, settle};
-use crate::writers::Writers;
+use crate::writers::highest_places;
 
 /// What a guest has to check a member list with.
 ///
@@ -372,10 +372,27 @@ impl<'a> ByProofs<'a> {
     }
 
     /// The highest place of the team log that the entries up to `last` name, and `own` when that is higher.
+    ///
+    /// It is asked for every entry of the list, and [`Writers`](crate::writers::Writers) would collect all roles and the places of
+    /// all accounts for each of them. Here only the places of one log are needed.
     fn highest(&self, state: &SpaceState, own: ChainSeq, last: ChainSeq) -> Read<ChainSeq> {
-        let lists = Writers::new(state, self.logs, self.restores, self.now);
-        let lists = lists.with_others(self.others, self.restores);
-        lists.looked_up_at(state.account(), own, last)
+        let here = state.account();
+        let read = self.logs.iter().find(|log| log.account() == here);
+        let restored = match read {
+            Some(log) => Read::Known(log.tip().epoch()),
+            None => match self.other(here) {
+                Some(shown) => shown.restores(),
+                None => Read::NotKnown(Why::NoAnswer),
+            },
+        };
+        restored.and_then(|known| {
+            let Some(highest) = highest_places(state, here, known, self.restores) else {
+                return Read::NotKnown(Why::NoAnswer);
+            };
+            let mut before = highest.iter().rev();
+            let named = before.find(|(entry, _)| *entry <= last);
+            Read::Known(named.map_or(own, |(_, named)| own.max(*named)))
+        })
     }
 
     /// The place of the team log at which the author of the next entry is looked up: the one that he names, or a higher
@@ -916,7 +933,7 @@ fn after_the_waits(
 ///
 /// Implements planning/architecture.md section 5.12 and section 7.5 (a hold ends by itself).
 ///
-/// Caller: a guest's device, before it asks [`Writers`].
+/// Caller: a guest's device, before it asks [`Writers`](crate::writers::Writers).
 pub fn settle_by_proofs(
     state: &mut SpaceState,
     heads: HeadsOf,

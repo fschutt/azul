@@ -14,7 +14,10 @@
 //! |---|---|
 //! | the program comes into the account | [`join`], or [`Coming`] in a window that shows the code and gets the line later |
 //! | the mailbox at each start | [`Mailbox::open`] |
-//! | the program goes out of the account, or was taken out, and its keys go | [`leave`] |
+//! | through which server the mailbox sends | [`Mailbox::server_of`] |
+//! | the next keys, after somebody was taken out | by itself as long as the mailbox is open; [`Mailbox::keys_say`] |
+//! | the person takes the program out of the account, and its keys go | [`leave`] |
+//! | a server says that the program was taken out | [`leaves_if_out`] |
 //!
 //! When a colleague lets the program in, and not the person herself, it counts a day later, so that she can say no. It keeps its keys then, and
 //! goes on by itself at the next [`Mailbox::open`] ([`Came::Waits`]).
@@ -23,8 +26,8 @@ use std::{fmt, path::PathBuf, sync::Arc};
 
 use azcloud_kit::{
     devices::{
-        connect, here, sign_out, AccountAddress, AccountFolder, AzlinText, Fault, Here, IfClosed, Joining, Shown, SignedOut, StillOnTheWay, ThisDevice,
-        Way,
+        self, connect, here, sign_out, AccountAddress, AccountFolder, AddressIs, AzlinText, Fault, Here, IfClosed, IfOut, Joining, MailAddress,
+        MailDoor, MailSecurity, Shown, SignedOut, StillOnTheWay, ThisDevice, Way,
     },
     StateDir,
 };
@@ -32,7 +35,12 @@ use azlin_client::{ClientSettings, Limits, Platform};
 use azlin_regbase::ClientVersion;
 use azul_storage::{encrypted::AutoEncrypted, keyring::KeyringStore, runtime::block_on, DriveError};
 
-use crate::{mail_in::TakenIn, mail_in_space::SpaceMail};
+use crate::{
+    account_keys::{Keeper, KeysSay},
+    mail_in::TakenIn,
+    mail_in_space::SpaceMail,
+    server_settings::{self, Endpoint, MailMode, Security, ServerSettings},
+};
 
 pub use azlin_regbase::LeaderTime;
 
@@ -92,8 +100,9 @@ const fn platform() -> Platform {
 /// The mailbox of a person, opened by a program that is a device of the account. When it is dropped the program says goodbye to the servers, and
 /// the folder is free for the next start.
 pub struct Mailbox {
-    // Dropped before the device, which it asks.
+    // Both are dropped before the device, which they ask.
     mail: SpaceMail,
+    keys: Keeper,
     device: Open,
 }
 
@@ -125,7 +134,8 @@ impl Mailbox {
         let device = Open(ThisDevice::open(&folder, &move |folder, way| program.starts(folder, way))?);
         let space = device.0.first_space()?;
         let mail = SpaceMail::open(&device.0, space, program.name).map_err(NotOpened::Drive)?;
-        Ok(Some(Mailbox { mail, device }))
+        let keys = Keeper::of(&device.0, space, program.name);
+        Ok(Some(Mailbox { mail, keys, device }))
     }
 
     #[must_use]
@@ -152,6 +162,63 @@ impl Mailbox {
     pub fn files(&self) -> Result<&Arc<AutoEncrypted>, DriveError> {
         self.device.0.ready()?;
         Ok(self.mail.files())
+    }
+
+    /// What the person has to hear about the keys of the account. As long as the mailbox is open, this program makes the ones that are due after
+    /// somebody was taken out. `None`: nothing.
+    #[must_use]
+    pub fn keys_say(&self) -> Option<KeysSay> {
+        self.keys.says()
+    }
+
+    /// Through which server the mailbox `address` sends, when an owner or an admin of the account has written it into the log of the team
+    /// (`azdrive cloud mail-server --domain`). `None`: nobody has, or only for the addresses of other domains. It goes by what
+    /// [`Mailbox::receive`] has read, and asks nobody.
+    ///
+    /// # Errors
+    ///
+    /// Why the entry cannot be used, in plain words.
+    pub fn server_of(&self, address: &str) -> Result<Option<ServerSettings>, String> {
+        settings_from(self.device.0.mail_address_as_read(), address)
+    }
+}
+
+/// The entry as the settings of one mailbox. It names no mailboxes, for the servers of the storage read it. So the person signs in with her
+/// address.
+fn settings_from(is: AddressIs, address: &str) -> Result<Option<ServerSettings>, String> {
+    let server = match is {
+        AddressIs::Nowhere => None,
+        AddressIs::At(servers) => servers.into_iter().find(|server| server.has(address)),
+        AddressIs::NotReadable(why) => return Err(why.to_string()),
+    };
+    let Some(MailAddress { domain, send, read }) = server else {
+        return Ok(None);
+    };
+    let address = address.trim().to_string();
+    Ok(Some(ServerSettings {
+        mode: MailMode::Drive,
+        domain,
+        mail_host: send.host.clone(),
+        mailboxes: vec![server_settings::Mailbox {
+            login: address.clone(),
+            name: String::new(),
+            address,
+        }],
+        submission: endpoint(send),
+        imap: Some(endpoint(read)),
+        cut: false,
+    }))
+}
+
+fn endpoint(door: MailDoor) -> Endpoint {
+    let MailDoor { host, port, security } = door;
+    Endpoint {
+        host,
+        port,
+        security: match security {
+            MailSecurity::Tls => Security::Tls,
+            MailSecurity::Starttls => Security::Starttls,
+        },
     }
 }
 
@@ -352,9 +419,9 @@ pub fn join(
     match here(&folder)? {
         Here::LetIn(_) => return Ok(has_come(opens())?),
         Here::In(_) => match opens() {
-            Err(Fault::SignedOut(_)) => match leave(state, keys, program, IfClosed::Ask)? {
-                Left::Nothing => {}
-                Left::StillSends { .. } | Left::AccountClosed => return Err(Fault::HasAccount.into()),
+            Err(Fault::SignedOut(_)) => match leaves_if_out(state, keys, program)? {
+                Stand::Out => {}
+                Stand::StillIn => return Err(Fault::HasAccount.into()),
             },
             Err(why) => return Err(why.into()),
             Ok(device) => {
@@ -382,8 +449,38 @@ pub enum Left {
     AccountClosed,
 }
 
-/// Takes the program out of its account, and deletes its keys. One that hears [`Fault::SignedOut`] is out already. The keys go only when the signed
-/// log of the account shows that the program is out. The word of a server is not enough, for one that was broken into could say it about anybody.
+/// Whether a program is in its account that heard [`Fault::SignedOut`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stand {
+    /// It is out and has no key any more, and its folder is free for the next account.
+    Out,
+    /// The next server takes it. Everything is as before.
+    StillIn,
+}
+
+/// Deletes the keys of the program when a signed entry of the account shows that it is out, and sends nothing. This is for [`Fault::SignedOut`],
+/// which is only the word of a server.
+///
+/// Example: somebody has broken into one server, and it says "you are out" to everybody. AzMail does not find the entry about that and keeps its
+/// keys. With [`leave`] it would now sign its own end, and the next server would take it.
+///
+/// The [`Mailbox`] of the program has to be dropped before.
+///
+/// # Errors
+///
+/// No server shows the signed entry, the person is only suspended, or none answers. Then the keys are still here.
+pub fn leaves_if_out(state: &StateDir, keys: &Arc<dyn KeyringStore>, program: Program) -> Result<Stand, Fault> {
+    match devices::leaves_if_out(&program.folder(state, keys), &move |folder, way| program.starts(folder, way)) {
+        Ok(IfOut::Left(_by)) => Ok(Stand::Out),
+        Ok(IfOut::StillIn) => Ok(Stand::StillIn),
+        // Somebody said no while the program waited. That was signed, and the folder is free since then.
+        Err(Fault::NoAccount) => Ok(Stand::Out),
+        Err(why) => Err(why),
+    }
+}
+
+/// Takes the program out of its account because the person wants it, and deletes its keys. They go only when the signed log of the account shows that
+/// the program is out. The word of a server is not enough, for one that was broken into could say it about anybody.
 ///
 /// The [`Mailbox`] of the program has to be dropped before.
 ///

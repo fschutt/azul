@@ -684,7 +684,7 @@ pub enum Issued {
     /// `None`: every month is issued, or the grant ended).
     NotDue { next_issue_at: Option<u64> },
     /// The token server will never issue the rest (a reversed payment, a wrong issue key, every
-    /// month issued elsewhere): why, to be said once. The grant is marked ended in the vaults.
+    /// month issued elsewhere, a plan whose months nobody fetched): why, to be said once. The grant is marked ended in the vaults.
     Ended(String),
 }
 
@@ -702,6 +702,10 @@ pub fn ended_words(refusal: &IssueRefusal) -> String {
         IssueRefusal::AlreadyIssued => String::from(
             "every month it paid for was issued already, to a request this computer does not \
              hold - support can help",
+        ),
+        IssueRefusal::NobodyFetched => String::from(
+            "no device of the account fetched its month for 25 days, so the monthly plan has ended and the money for that month goes back: \
+             nothing is charged again, and you can pay again now",
         ),
         IssueRefusal::IssueKeyWrong => String::from(
             "the token server takes no issue key of this checkout (one from before period \
@@ -1044,7 +1048,7 @@ fn answered(
             if !ended.is_ended() {
                 // the first end of a grant that lived: a payment taken back and a mandate stopped
                 // are asked again later ([`IssueRefusal::is_revivable`])
-                ended.end(why.clone(), refusal.is_revivable(), now);
+                ended.end(&refusal, now);
             } else if refusal.is_revivable() {
                 // a revivable end asked again and refused again: the next ask is a week on
                 ended.asked_again(now);
@@ -1053,7 +1057,7 @@ fn answered(
                 // key, a checkout gone, every month issued): the end is final from now on - a new
                 // end, which wins over the one every vault holds
                 ended.revive();
-                ended.end(why.clone(), false, now);
+                ended.end(&refusal, now);
             }
             // The request is closed with the answer - unless the token server may have counted it
             // and the refusal is one its restore lifts: then it stays kept, with its blindings, for

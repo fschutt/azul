@@ -2,7 +2,8 @@
 
 use azlin_creds::{AppPerms, GrantClaims, LinkRef, Scope, Scopes};
 use azlin_proto::contract4::native::Status;
-use azlin_regbase::{ClientVersion, DeviceId, HelloFrom, LeaderTime, SpaceId};
+use azlin_regbase::{AccountId, ClientVersion, DayStart, DeviceId, HelloFrom, LeaderTime, SpaceId};
+use azlin_registry::rows::AccountState;
 use azlin_seams::RestoreEpoch;
 use azlin_wire::head::Header as _;
 use azlin_wire::ids::{HeadNumber, UploadId};
@@ -21,7 +22,6 @@ use super::super::store::Standing;
 use super::super::test_bed::*;
 use super::super::verbs::Rules;
 use super::*;
-use crate::s3d::control::Looked;
 
 fn forbidden(why: WhyForbidden) -> Refusal {
     Forbidden { why }.into()
@@ -384,6 +384,61 @@ async fn a_device_has_so_many_connections() {
     bed.guest(&alice).await;
 }
 
+/// RED when the connections that came with a link are counted by nobody: whoever has one link then takes all places of the server. RED too when a
+/// visitor who says `hello` again needs a second place, and when he keeps an app out.
+#[tokio::test]
+async fn the_people_of_one_network_have_so_many_connections_with_links() {
+    let bed = Bed::with(Rules {
+        visitors_per_network: 2,
+        ..Rules::STANDARD
+    });
+    let alice = bed.authority.app(ALICE, &[(HERS, ALL)]);
+    let link = link_of(&bed, &alice);
+    let (first, _) = bed.stranger();
+    let (second, _) = bed.stranger();
+    for guest in [&first, &second, &first, &second] {
+        let (got, _) = bed.hello(guest, &link).await;
+        assert_eq!(got.status(), Status::Ok, "{got:?}");
+    }
+    let (third, _) = bed.stranger();
+    let (got, then) = bed.hello(&third, &link).await;
+    let full = Status::Overloaded;
+    assert_eq!((got.status(), then), (full, Then::End(full)));
+    bed.guest(&alice).await;
+
+    drop(first);
+    let (fourth, _) = bed.stranger();
+    let (got, _) = bed.hello(&fourth, &link).await;
+    assert_eq!(got.status(), Status::Ok, "{got:?}");
+}
+
+/// The check of one credential waits for the leader, and the client says `hello` again on the same connection. RED when that is checked too: with a
+/// hundred at once one connection keeps the line full for everybody.
+#[tokio::test]
+async fn a_connection_says_hello_once_at_a_time() {
+    let bed = Bed::new();
+    let next = bed.authority.with_another_key(2);
+    let (guest, exporter) = bed.stranger();
+    let shows = |authority: &Authority| {
+        let alice = authority.app(ALICE, &[(HERS, ALL)]);
+        alice.shows(exporter)
+    };
+    let (new, known) = (shows(&next), shows(&bed.authority));
+    bed.desk.around().fault = Some(Fault::Silent(READS_ON));
+    let waits = bed.hello(&guest, &new);
+    let again = async {
+        bed.desk.met_silence().await;
+        let heard = bed.hello(&guest, &known).await;
+        bed.desk.speak();
+        heard
+    };
+    let (_, (got, _)) = tokio::join!(waits, again);
+    let order = Refusal::from(BadRequest { why: WhyBad::Order });
+    assert_eq!(got.refused(), order);
+    let (got, _) = bed.hello(&guest, &known).await;
+    assert_eq!(got.status(), Status::Ok, "{got:?}");
+}
+
 /// Which device it is says the credential, and what it may do says the registry, which this node does not have yet.
 /// RED when "no scopes" is taken for "everything".
 #[tokio::test]
@@ -427,8 +482,8 @@ async fn a_link_may_nothing_as_long_as_the_node_knows_no_links() {
     }
 }
 
-/// Many people have the same link, so their connections are not counted, and those of an app are. RED when somebody
-/// can come with the link and go on as the app: it then has as many connections as it likes.
+/// Many people have the same link, so their connections count for the network that they come from, and those of an app for the app. RED when
+/// somebody can come with the link and go on as the app: it then has more connections than it may.
 #[tokio::test]
 async fn whoever_came_with_a_link_does_not_go_on_as_an_app() {
     let bed = Bed::new();
@@ -448,42 +503,41 @@ async fn whoever_came_with_a_link_does_not_go_on_as_an_app() {
 #[tokio::test]
 async fn an_account_that_was_made_a_moment_ago_is_known() {
     let bed = Bed::new();
-    let hers = ALICE.to_string();
-    let row = bed.desk.around().accounts.remove(&hers).unwrap();
-    let alice = bed.authority.app(ALICE, &[(HERS, ALL)]);
+    // the leader has not read of this one either
+    let nobody = AccountId::from_bytes([0xee; 16]);
+    let nobody = bed.authority.app(nobody, &[(HERS, ALL)]);
     let (guest, exporter) = bed.stranger();
-    let (got, _) = bed.hello(&guest, &alice.shows(exporter)).await;
+    let (got, _) = bed.hello(&guest, &nobody.shows(exporter)).await;
     assert_eq!(got.refused(), forbidden(WhyForbidden::NotProven));
 
-    bed.desk.around().late.push(row);
+    let alice = bed.authority.app(ALICE, &[(HERS, ALL)]);
+    bed.desk.around().unread.insert(ALICE);
     bed.guest(&alice).await;
 }
 
-/// An account was made a moment ago, and the control database does not answer. RED when that is "you are nobody": the
+/// An account was made a moment ago, and nobody leads the group. RED when that is "you are nobody": the
 /// device then throws a good credential away, although the next node may know the account.
 #[tokio::test]
 async fn a_node_that_cannot_look_says_try_again_and_never_not_proven() {
     let bed = Bed::new();
-    let hers = ALICE.to_string();
-    let row = bed.desk.around().accounts.remove(&hers).unwrap();
     let alice = bed.authority.app(ALICE, &[(HERS, ALL)]);
-    bed.desk.around().late.push(row);
-    bed.desk.around().looks = Looked::NoAnswer;
+    bed.desk.around().unread.insert(ALICE);
+    bed.desk.around().fault = Some(Fault::NoLeader);
     let (guest, exporter) = bed.stranger();
     let (got, _) = bed.hello(&guest, &alice.shows(exporter)).await;
     assert_eq!(got.status(), Status::Overloaded);
 
-    bed.desk.around().looks = Looked::Answered;
+    bed.desk.around().fault = None;
     bed.guest(&alice).await;
 }
 
-/// The row of an account is gone from this node while a device is connected: it moved to another cluster, for example.
-/// RED when the device hears that its account was closed, because it then signs its owner out.
+/// This node has no row of an account while a device of it is connected. RED when the device hears that its account was
+/// closed, because it then signs its owner out.
 #[tokio::test]
 async fn an_account_that_this_node_does_not_know_is_not_closed() {
     let bed = Bed::new();
     let alice = bed.alice().await;
-    bed.desk.around().accounts.remove(&ALICE.to_string());
+    bed.desk.around().unread.insert(ALICE);
     for (question, body) in questions(&bed, HERS) {
         let got = bed.ask(&alice, question.clone(), &body).await;
         assert_eq!(got.status(), Status::Overloaded, "{question:?}");
@@ -491,13 +545,14 @@ async fn an_account_that_this_node_does_not_know_is_not_closed() {
     assert!(bed.desk.entries().is_empty());
 }
 
-/// A deleted account has its row for a while. RED when its devices do not hear that it is closed, or when anything is
-/// still given out.
+/// Nobody has paid for an account for months, and it is locked. RED when its devices do not hear that it is closed, or when
+/// anything is still given out.
 #[tokio::test]
-async fn a_deleted_account_says_that_it_is_closed() {
+async fn a_locked_account_says_that_it_is_closed() {
     let bed = Bed::new();
     let what = WhatRevoked::Account;
-    bed.desk.change(&ALICE, |row| row.deleted_at = Some(1));
+    bed.desk
+        .change(&ALICE, |row| row.state = AccountState::Locked);
     let alice = bed.alice().await;
     for (question, body) in questions(&bed, HERS) {
         let got = bed.ask(&alice, question.clone(), &body).await;
@@ -510,11 +565,11 @@ async fn a_deleted_account_says_that_it_is_closed() {
 /// "I cannot look" is not "you may not": a device that hears the second one throws its credential away. RED when a
 /// failed read is taken for an account that is not there.
 #[tokio::test]
-async fn without_the_control_database_nobody_is_turned_away() {
+async fn a_node_that_cannot_read_its_rows_turns_nobody_away() {
     let bed = Bed::new();
     let alice = bed.authority.app(ALICE, &[(HERS, ALL)]);
     let known = bed.guest(&alice).await;
-    bed.desk.around().heard = false;
+    bed.desk.around().fault = Some(Fault::NoAccounts);
     let (guest, exporter) = bed.stranger();
     let (got, _) = bed.hello(&guest, &alice.shows(exporter)).await;
     assert!(matches!(
@@ -526,14 +581,13 @@ async fn without_the_control_database_nobody_is_turned_away() {
 }
 
 #[tokio::test]
-async fn a_node_that_leaves_or_hears_nothing_takes_no_writes() {
+async fn a_node_that_leaves_takes_no_writes() {
     let bed = Bed::new();
     let alice = bed.alice().await;
     let bytes = pack(1000);
     for (standing, read, write) in [
         (Standing::Works, Status::Ok, Status::Ok),
         (Standing::Draining, Status::Ok, Status::Overloaded),
-        (Standing::RowsTooOld, Status::Ok, Status::RetryAfter),
         (Standing::Left, Status::Overloaded, Status::Overloaded),
     ] {
         bed.desk.around().standing = standing;
@@ -550,7 +604,8 @@ async fn a_closed_account_is_closed_for_every_question() {
     let bed = Bed::new();
     let alice = bed.alice().await;
     let what = WhatRevoked::Account;
-    bed.desk.change(&ALICE, |row| row.ban_until = Some(1));
+    let over = DayStart::of(LeaderTime::from_secs(NOW - 48 * HOUR));
+    bed.desk.change(&ALICE, |row| row.ban_until = Some(over));
     for (question, body) in questions(&bed, HERS) {
         let got = bed.ask(&alice, question.clone(), &body).await;
         let closed = revoked(what, ProofSent::NotHere);

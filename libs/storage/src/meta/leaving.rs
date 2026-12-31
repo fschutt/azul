@@ -58,6 +58,8 @@
 //! A storage that serves an older list than the one it was given can undo a [`keep`]. It could as well delete
 //! the objects itself; nothing leaves before its ninety days either way.
 
+pub(crate) mod packs;
+
 use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};

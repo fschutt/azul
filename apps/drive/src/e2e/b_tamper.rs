@@ -376,6 +376,7 @@ pub(crate) mod encrypted {
             cache_root: None,
             lazy: false,
             packing: false,
+            new_files: azul_storage::content::NewFiles::Objects,
             // gate:restore-none allow: the tamper command reads the remote's index to aim and writes nothing; the harness has no token server [X-DELTA-AZDRIVE-SYNC-3]
             restore: RestoreSource::none("the harness has no token server to ask"),
             reclaim: ReclaimOptions::off(),

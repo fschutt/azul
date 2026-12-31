@@ -10,7 +10,7 @@
 //! A version leaves the copy only when the server's own retention purged it, so the copy outlives
 //! a mistaken or malicious delete for as long as the retention keeps it. The newest verified Raft
 //! snapshot goes along when the node has a new one, and the copier asks the node for one when the
-//! copy's is a day old (a restore takes its deletions from it: [`snapshot_due`]). The cursor is
+//! copy's is an hour old (a restore takes its deletions from it: [`snapshot_due`]). The cursor is
 //! written into the copy itself, so a new leader, or
 //! a server restored from the copy, goes on from there. The lag (the age of the oldest version not
 //! copied yet) is in `/admin/status`; above an hour it is an `offsite_lag` event the watcher
@@ -39,7 +39,7 @@
     )
 )]
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -76,9 +76,9 @@ use files::{Counts, Files, Lost};
 use newest::{DirNumber, NewestIndex};
 
 pub use client::DavClient;
-use dav::secs_text;
 #[cfg(test)]
 use dav::{idle_bounded, Limits, SLOWEST_RATE, SMALL, TRANSFER_IDLE, TRANSFER_SLACK};
+use dav::{secs_text, Placed};
 pub use dav::{shown_url, Capabilities, DavError};
 
 use super::map::MayDelete;
@@ -97,17 +97,19 @@ use crate::util::now;
 pub const LAG_ALERT: Secs = Secs::hours(1);
 /// Versions and purges one round handles.
 const BATCH: usize = 64;
-/// Snapshots the copy keeps: the newest 48 (a month and a half of the daily refresh, two days of
-/// the node's own cadence on a busy cluster).
+/// The copy keeps the newest 48 snapshots, which are two days, and beside them the last one of each day
+/// ([`KEEP_DAYS`]).
 const KEEP_SNAPSHOTS: usize = 48;
+/// For how many days the copy keeps the last snapshot of the day. Example: somebody notices on Friday that a program has broken the rows since
+/// Monday. The storage can go back to the last snapshot of Sunday.
+const KEEP_DAYS: usize = 30;
 /// The newest snapshot of the copy is at most this old while the node applies entries: the copier
 /// asks the node to cut one when it is older and entries were applied since (REVIEW28
-/// X-DELTA-NODE-DATA-4). A restore takes the deletions of the copy's objects from it alone (a
-/// delete after an object was copied is in no sidecar), and the node's own cadence, one snapshot
-/// per 50,000 log entries (raft/mod.rs `snapshot_policy`), is weeks at a quiet cluster's traffic.
-/// A day, not an hour: a snapshot is as large as meta.db and written to the metadata SSD, and what
-/// a day of deletions costs a disaster is files that come back (the report says it can).
-pub const SNAPSHOT_EVERY: Secs = Secs::hours(24);
+/// X-DELTA-NODE-DATA-4). Whatever people did after it is lost with the servers: the rows of accounts, team
+/// logs and heads are in the snapshot alone, so this is an hour. The node's own cadence, one snapshot per
+/// 50,000 log entries (raft/mod.rs `snapshot_policy`), is weeks at a quiet cluster's traffic. When it cuts
+/// more often than each hour, the copy takes the next one that is an hour younger.
+pub const SNAPSHOT_EVERY: Secs = Secs::hours(1);
 /// How long the copier waits before it asks the node for a snapshot again: the node builds one in
 /// its own time.
 pub const SNAPSHOT_ASK_EVERY: Secs = Secs::mins(15);
@@ -595,6 +597,9 @@ pub struct CopyState {
     /// X-DELTA-NODE-DATA-4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_at: Option<UnixSecs>,
+    /// When the snapshots in the copy were cut, as far as the copier has read it. [`thin_out`] goes by it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub snapshot_cuts: BTreeMap<u64, UnixSecs>,
     /// When the copier last asked the node to cut a snapshot ([`Source::snapshot_now`]), by this
     /// server's clock at the round: for the operator to read. The pacing of the asks is
     /// [`CopyState::snapshot_asked`]'s, never this stamp's (a stamp of a faster clock, or of a
@@ -762,6 +767,15 @@ impl From<DavError> for CopyFailure {
     }
 }
 
+/// What the copy has of a version before it is uploaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// Nothing, or a good one. When the cursor was lost, the copier goes over all of them once more, and a good one stays where it is.
+    NothingOrGood,
+    /// The audit has read it back, and it is damaged. It goes as soon as the new one is there.
+    Damaged,
+}
+
 /// Uploads one version and its sidecar. A failure of the read is told apart from the target's:
 /// the body stream records its first error before the upload breaks off on it.
 async fn copy_version<S: Source + ?Sized>(
@@ -769,6 +783,7 @@ async fn copy_version<S: Source + ?Sized>(
     dav: &DavClient,
     row: &VersionRow,
     meta: &ObjectMeta,
+    held: Held,
 ) -> Result<(), CopyFailure> {
     let path = object_path(&row.bucket, &row.key, row.version);
     let read_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
@@ -795,11 +810,33 @@ async fn copy_version<S: Source + ?Sized>(
         return Err(CopyFailure::Source(e));
     }
     sent?;
-    dav.rename(&part, &path).await?;
+    match held {
+        Held::NothingOrGood => {}
+        Held::Damaged => dav.delete(&path).await?,
+    }
+    let placed = dav.rename(&part, &path).await?;
     let writer = src.writer(row).await.map_err(CopyFailure::Source)?;
-    let side = serde_json::to_vec(&Sidecar::of(row, meta, writer))
-        .map_err(|e| CopyFailure::Target(e.to_string()))?;
-    Ok(dav.put_meta(&sidecar_path(&path), &side).await?)
+    let side = Sidecar::of(row, meta, writer);
+    let at = sidecar_path(&path);
+    match placed {
+        Placed::Now => {}
+        Placed::ThereAlready if holds_sidecar(dav, &at, &side).await? => return Ok(()),
+        Placed::ThereAlready => {}
+    }
+    let side = serde_json::to_vec(&side).map_err(|e| CopyFailure::Target(e.to_string()))?;
+    Ok(dav.put_meta(&at, &side).await?)
+}
+
+/// Whether the copy has this sidecar already. One that is damaged or says something else is written anew.
+async fn holds_sidecar(dav: &DavClient, at: &str, side: &Sidecar) -> Result<bool, DavError> {
+    match dav.get_meta(at, SIDECAR_MAX).await {
+        Ok(Some(bytes)) => {
+            let held = serde_json::from_slice::<Sidecar>(&bytes);
+            Ok(held.is_ok_and(|held| held == *side))
+        }
+        Ok(None) | Err(DavError::Damaged(_)) => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Tries the set-aside versions that are due again (R18: each waits [`retry_after`] its failed
@@ -835,7 +872,7 @@ async fn retry_set_aside<S: Source + ?Sized>(
                 return Err(e);
             }
         };
-        match copy_version(src, dav, &row, &meta).await {
+        match copy_version(src, dav, &row, &meta, Held::NothingOrGood).await {
             Ok(()) => {
                 done.objects += 1;
                 done.bytes = done.bytes.saturating_add(meta.size);
@@ -1225,7 +1262,7 @@ pub async fn round_within<S: Source + ?Sized>(
         }
         // a version purged since it was listed is gone: nothing to copy
         if let Some(meta) = src.version(&row).await? {
-            match copy_version(src, dav, &row, &meta).await {
+            match copy_version(src, dav, &row, &meta, Held::NothingOrGood).await {
                 Ok(()) => {
                     done.objects += 1;
                     done.bytes = done.bytes.saturating_add(meta.size);
@@ -1402,15 +1439,24 @@ pub async fn round_within<S: Source + ?Sized>(
             }
         }
     }
-    if !cut && index.is_some() && index != st.snapshot_index {
-        if let Some(s) = src.snapshot().await {
+    // to look at the node's snapshot takes the hash of the whole file, so one that comes too soon is not looked at
+    let is_another = index.is_some() && index != st.snapshot_index;
+    let next = if !cut && is_another && !has_one_of_the_hour(st, UnixSecs::new(now)) {
+        src.snapshot().await
+    } else {
+        None
+    };
+    if let Some(s) = next {
+        let cut_at = s.cut_at.map(|cut| UnixSecs::new(cut.get()));
+        if !cut_at.is_some_and(|cut_at| has_one_of_the_hour(st, cut_at)) {
             // aged from its cut, never from this upload: a snapshot first seen now may have been cut
             // days ago (a new leader, a copier that was away), and stamped with the round it counted as
             // fresh for 48 hours (X-DELTA-OFFSITE4-3)
             let at = snapshot_time(&s, UnixSecs::new(now));
-            upload_snapshot(dav, &s, now, || src.trash().may_delete).await?;
+            upload_snapshot(dav, &s, now).await?;
             st.snapshot_index = s.index;
             st.snapshot_at = Some(at);
+            thin_out(dav, st, || src.trash().may_delete).await?;
             st.snapshot_ask_failing = None;
             st.snapshot_idle_asks = 0;
         }
@@ -1469,6 +1515,14 @@ fn note_ask_failure(st: &mut CopyState, now: UnixSecs, error: String) {
     st.snapshot_ask_failing = Some(AskFailure { since, error });
 }
 
+/// Whether the copy has a snapshot that was cut within the hour ([`SNAPSHOT_EVERY`]) before `at`. A busy node cuts them more often, and each
+/// is as large as the whole database.
+fn has_one_of_the_hour(st: &CopyState, at: UnixSecs) -> bool {
+    // a clock that was set back gives no age, and then the next snapshot is taken
+    let age = st.snapshot_at.and_then(|last| at.since(last));
+    age.is_some_and(|age| age < SNAPSHOT_EVERY)
+}
+
 /// The time a snapshot is aged by: its cut, as the node's info file says, else (a snapshot from before
 /// the field, or one the node did not cut itself) `uploaded`, as before (X-DELTA-OFFSITE4-3).
 fn snapshot_time(s: &VerifiedSnapshot, uploaded: UnixSecs) -> UnixSecs {
@@ -1483,9 +1537,9 @@ fn snapshot_time(s: &VerifiedSnapshot, uploaded: UnixSecs) -> UnixSecs {
 /// |----------------------------------------------|---------------------|-------------------------------|-----|
 /// | holds no version                             | any                 | any                           | no  |
 /// | holds versions, no snapshot yet              | no                  | any                           | yes |
-/// | newest snapshot up 24 h ago or longer        | no                  | applied entries after it, or unknown | yes |
-/// | newest snapshot up 24 h ago or longer        | no                  | applied nothing after it      | no  |
-/// | newest snapshot up less than 24 h ago        | any                 | any                           | no  |
+/// | newest snapshot up 1 h ago or longer         | no                  | applied entries after it, or unknown | yes |
+/// | newest snapshot up 1 h ago or longer         | no                  | applied nothing after it      | no  |
+/// | newest snapshot up less than 1 h ago         | any                 | any                           | no  |
 /// | newest snapshot's time AHEAD of `now`, or none | no                | applied entries after it, or unknown | yes |
 /// | any                                          | yes                 | any                           | no  |
 ///
@@ -1632,18 +1686,15 @@ pub fn snapshot_status(
     )
 }
 
-/// Uploads a verified snapshot with its hash and keeps the newest [`KEEP_SNAPSHOTS`]; all of them
-/// stay while `may` says that nothing is deleted. It is asked before each one goes, for the upload before can take minutes.
-async fn upload_snapshot(
-    dav: &DavClient,
-    s: &VerifiedSnapshot,
-    now: i64,
-    may: impl Fn() -> MayDelete + Send + Sync,
-) -> Result<(), String> {
+/// Uploads a verified snapshot with its hash. One that is in the copy already stays as it is: a snapshot is never replaced.
+async fn upload_snapshot(dav: &DavClient, s: &VerifiedSnapshot, now: i64) -> Result<(), String> {
     let Some(index) = s.index else {
         return Ok(());
     };
     let path = snapshot_path(index);
+    if is_there(dav, &path).await? {
+        return Ok(());
+    }
     let plain_size = tokio::fs::metadata(&s.path)
         .await
         .map_err(|e| format!("{}: {e}", s.path.display()))?
@@ -1701,19 +1752,98 @@ async fn upload_snapshot(
             dav.delete(&stale).await.map_err(dav_err)?;
         }
     }
-    let mut snaps = snapshots_in(listed);
-    snaps.sort();
-    let drop = snaps.len().saturating_sub(KEEP_SNAPSHOTS);
-    for old in snaps.into_iter().take(drop) {
+    Ok(())
+}
+
+/// Whether the snapshot at `path` is in the copy. The server that led before can have copied it. When only one of its two files is there, the
+/// upload broke off between them, and that one goes.
+async fn is_there(dav: &DavClient, path: &str) -> Result<bool, String> {
+    let listed = dav.list("meta/").await.map_err(dav_err)?;
+    let info = sidecar_path(path);
+    let has = |path: &str| listed.iter().any(|name| format!("meta/{name}") == path);
+    let alone = match (has(path), has(&info)) {
+        (false, false) => return Ok(false),
+        (true, true) => return Ok(true),
+        (true, false) => path,
+        (false, true) => info.as_str(),
+    };
+    dav.delete(alone).await.map_err(dav_err)?;
+    Ok(false)
+}
+
+/// Takes the snapshots out of the copy that nobody goes back to ([`old_ones`]). None goes while `may` says that nothing is deleted, and it is
+/// asked before each one.
+async fn thin_out(
+    dav: &DavClient,
+    st: &mut CopyState,
+    may: impl Fn() -> MayDelete + Send + Sync,
+) -> Result<(), String> {
+    let listed = dav.list("meta/").await.map_err(dav_err)?;
+    let there: Vec<u64> = snapshots_in(listed)
+        .iter()
+        .filter_map(|n| index_in(n))
+        .collect();
+    if there.len() <= KEEP_SNAPSHOTS {
+        st.snapshot_cuts.retain(|index, _| there.contains(index));
+        return Ok(());
+    }
+    for index in &there {
+        if !st.snapshot_cuts.contains_key(index) {
+            if let Some(at) = cut_of(dav, *index).await? {
+                st.snapshot_cuts.insert(*index, at);
+            }
+        }
+    }
+    for old in old_ones(&there, &st.snapshot_cuts) {
         match may() {
             MayDelete::Yes => {}
             MayDelete::No(_) => break,
         }
-        if let Gone::Later = leaves(dav, &format!("meta/{old}")).await? {
+        if let Gone::Later = leaves(dav, &snapshot_path(old)).await? {
             break;
         }
+        st.snapshot_cuts.remove(&old);
     }
+    st.snapshot_cuts.retain(|index, _| there.contains(index));
     Ok(())
+}
+
+/// Which snapshots go: all but the newest [`KEEP_SNAPSHOTS`] and the last one of each of the newest [`KEEP_DAYS`] days, the oldest first. One
+/// without a time goes when it is not among the newest: nobody can say to which day it belongs. The days are counted and not compared with the
+/// clock, so none goes too early when the clock runs ahead.
+fn old_ones(there: &[u64], cuts: &BTreeMap<u64, UnixSecs>) -> Vec<u64> {
+    let there: BTreeSet<u64> = there.iter().copied().collect();
+    let mut last_of_days: BTreeMap<i64, u64> = BTreeMap::new();
+    for (index, at) in cuts.iter().filter(|(index, _)| there.contains(index)) {
+        // the indexes rise, so the last one of a day stays
+        last_of_days.insert(at.get().div_euclid(86_400), *index);
+    }
+    let mut stay: BTreeSet<u64> = there.iter().rev().take(KEEP_SNAPSHOTS).copied().collect();
+    stay.extend(last_of_days.into_values().rev().take(KEEP_DAYS));
+    there.difference(&stay).copied().collect()
+}
+
+/// When the snapshot with this index was cut, by the file beside it. `None`: that file is not there, is damaged, or does not say it.
+async fn cut_of(dav: &DavClient, index: u64) -> Result<Option<UnixSecs>, String> {
+    let info = match dav
+        .get_meta(&sidecar_path(&snapshot_path(index)), SMALL_MAX)
+        .await
+    {
+        Ok(Some(info)) => info,
+        Ok(None) | Err(DavError::Damaged(_)) => return Ok(None),
+        Err(e) => return Err(dav_err(e)),
+    };
+    let info: Option<serde_json::Value> = serde_json::from_slice(&info).ok();
+    let at = info.as_ref().and_then(|info| info.get("at")?.as_i64());
+    Ok(at.map(UnixSecs::new))
+}
+
+/// The index in the name of a snapshot.
+fn index_in(name: &str) -> Option<u64> {
+    name.strip_prefix("snap-")?
+        .strip_suffix(".db")?
+        .parse()
+        .ok()
 }
 
 /// The names of the snapshots among the names in `meta/`. The copier makes no other ones, so whatever
@@ -3511,7 +3641,7 @@ pub const ACCEPT_UNVERIFIED_KEY: &str = "offsite_accept_unverified_deletions";
 pub const SNAPSHOT_STALE: Secs = azlin_proto::admin_doc::SNAPSHOT_STALE;
 const _: () = assert!(
     SNAPSHOT_STALE.get() >= 2 * SNAPSHOT_EVERY.get(),
-    "a copy whose snapshot is refreshed daily must not read as stale between two refreshes"
+    "a copy whose snapshot is refreshed hourly must not read as stale between two refreshes"
 );
 
 /// Whether the operator accepts a restore of a group whose deletions no snapshot can tell.
