@@ -47,12 +47,12 @@ fn becomes(role: Role, n: u8) -> Op {
 }
 
 /// 1 and 3 sign that Carol becomes an admin. Both had a finger on their passkey, so it counts at once.
-fn signed_by_two(kit: &SignedKit) -> RawEntry {
+pub(super) fn signed_by_two(kit: &SignedKit) -> RawEntry {
     kit.entry_by(1, &[3], becomes(Role::Admin, CAROL))
 }
 
 /// The device `by` puts this order into an entry of its own, behind the newest one.
-fn carried(kit: &SignedKit, by: u8, order: &RawEntry) -> RawEntry {
+pub(super) fn carried(kit: &SignedKit, by: u8, order: &RawEntry) -> RawEntry {
     let Signer::Device(first) = order.signer else {
         panic!("no device has signed this order first");
     };
@@ -72,7 +72,7 @@ fn a_trainee_is_invited(kit: &mut SignedKit) {
 }
 
 /// The newest entry of the log.
-fn newest_place(kit: &SignedKit) -> Place {
+pub(super) fn newest_place(kit: &SignedKit) -> Place {
     let head = kit.state.head().expect("a log with entries");
     Place {
         seq: head.seq,

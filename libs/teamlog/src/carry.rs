@@ -25,7 +25,7 @@ use crate::admit::{check_signed_time, Refusal};
 use crate::codec::{name_of_the_order, EntryCodec};
 use crate::decode::{canonical_of, DecodedEntry, EntryDecoder, NotAnEntry};
 use crate::hash::entry_hash;
-use crate::ops::{AppName, Op, OpName, PolicyScope, Which};
+use crate::ops::{AppName, NameOf, Op, OpName, PolicyScope, Which};
 use crate::order::A_DAY;
 use crate::proposal::{RawEntry, Signer};
 use crate::state::TeamState;
@@ -68,6 +68,7 @@ pub(crate) const fn may_be_carried(op: OpName) -> MayBeCarried {
         | OpName::GroupMove
         | OpName::GroupKind
         | OpName::GroupRename
+        | OpName::Rename
         | OpName::GroupState
         | OpName::GroupRole
         | OpName::GroupRekey
@@ -214,6 +215,10 @@ pub(crate) enum Whom {
     Account,
     /// The order of the entry at this place, while it waits.
     Order(ChainSeq),
+    /// What somebody or something is called. That is another thing than the person. Example: Anna and Bob make Carol an admin,
+    /// and between the two signatures somebody corrects her name. The order goes on. Two orders that both give her a name do
+    /// not: the one that was signed first does not take the place of the newer name.
+    Name(NameOf),
 }
 
 /// Whom an order is about. It is asked for the order that somebody carries and for every entry that came in between, and this is
@@ -311,6 +316,7 @@ pub(crate) fn about(state: &TeamState, op: &Op) -> BTreeSet<Whom> {
         },
         Op::AccountDelete => BTreeSet::from([Whom::Account]),
         Op::OrderCarry { order } => about(state, &order.says().op),
+        Op::Rename { who } => BTreeSet::from([Whom::Name(*who)]),
     }
 }
 

@@ -310,8 +310,6 @@ fn a_list_that_no_visitor_could_open_is_not_made() {
     assert_eq!(seal(&list), Err(NotMade::BadFile));
     list.files[0].name = "x".repeat(NAME_MOST + 1);
     assert_eq!(seal(&list), Err(NotMade::BadFile));
-    list.files.clear();
-    assert_eq!(seal(&list), Err(NotMade::Empty));
     let empty = |n: usize| SharedFile {
         name: format!("{n}"),
         size: FileSize::ZERO,

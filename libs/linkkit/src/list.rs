@@ -89,7 +89,7 @@ const LIMITS: Limits = Limits {
 /// Why a list was not made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NotMade {
-    /// There is no file in it.
+    /// There is no file in it, and the link has no use without one ([`crate::make::may_begin_empty`]).
     #[error("there is nothing to share")]
     Empty,
     /// More files, or more pieces, than one link opens. The person shares a folder below it.
@@ -307,9 +307,6 @@ impl SharedList {
     ///
     /// See [`NotMade`]. A list that this function makes is one that [`SharedList::open`] opens.
     pub fn seal(&self, link: &[u8; 32], entropy: &mut dyn Entropy) -> Result<SealedPack, NotMade> {
-        if self.files.is_empty() {
-            return Err(NotMade::Empty);
-        }
         if self.files.len() > FILES_MOST {
             return Err(NotMade::TooMuch);
         }
@@ -475,7 +472,7 @@ impl SharedList {
         let rows = map.req_array(3).map_err(|_| NotRead::Closed)?;
         let bucket = map.opt_array(4).map_err(|_| NotRead::Closed)?;
         map.finish().map_err(|_| NotRead::Closed)?;
-        if rows.is_empty() || rows.len() > FILES_MOST {
+        if rows.len() > FILES_MOST {
             return Err(NotRead::Closed);
         }
         let mut files = Vec::with_capacity(rows.len());

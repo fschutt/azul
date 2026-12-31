@@ -40,7 +40,7 @@ use crate::groups::{Group, GroupFacts, MemberFacts};
 use crate::members::{
     Away, InRole, Invite, KeyStands, LogMoment, Member, MemberState, WaySet, MOST_AWAY,
 };
-use crate::ops::{Names, Op, PolicyScope, Which, Wipe};
+use crate::ops::{NameOf, Names, Op, PolicyScope, Which, Wipe};
 use crate::order::{standing_of, who_wins, whom_it_is_about, Wins, A_DAY, BARRED_AFTER_A_STOP};
 use crate::passkeys::PasskeyKey;
 use crate::past::Reach;
@@ -1059,6 +1059,21 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
             let row = state.groups.get(group)?.clone();
             Out::rows(vec![RegistryDelta::Group(row)])
         }
+        // `rename`: the entry signs the hash of the new name.
+        Op::Rename { who } => match who {
+            // The state has no names of members. Whoever shows one reads the newest entry about him.
+            NameOf::Member { .. } => Out::rows(Vec::new()),
+            NameOf::Device { device } => {
+                let name = a.names.clone()?;
+                let found = state.devices.get_mut(device)?;
+                // `log_seq` stays: it says which entry let the device in, and what a new name does not change goes by it.
+                found.label = Some(name.clone());
+                Out::rows(vec![RegistryDelta::DeviceName {
+                    device: *device,
+                    name,
+                }])
+            }
+        },
         Op::GroupState {
             group,
             state: to,

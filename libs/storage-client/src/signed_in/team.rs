@@ -182,10 +182,16 @@ impl TeamLog {
     /// entry of its own whose answer got lost, and about an order that somebody else who signed it may have sent.
     #[must_use]
     pub fn has(&self, entry: &Hash48) -> bool {
-        self.lines
-            .iter()
-            .rev()
-            .any(|line| line.entry.hash == *entry || line.entry.order_in_it().hash == *entry)
+        self.entry_with(entry).is_some()
+    }
+
+    /// The hash of the entry in which the order with this hash stands. It is the same one, unless a device has carried the order in. An order that
+    /// waits has the hash of its entry ([`Waiting::place`](azlin_teamlog::Waiting)).
+    #[must_use]
+    pub fn entry_with(&self, order: &Hash48) -> Option<Hash48> {
+        let mut lines = self.lines.iter().rev().map(|line| &line.entry);
+        let found = lines.find(|entry| entry.hash == *order || entry.order_in_it().hash == *order);
+        found.map(|entry| entry.hash)
     }
 
     /// The entries that were read, the first one first.
@@ -294,7 +300,7 @@ impl TeamLog {
     ///
     /// See [`BadList`].
     pub fn check_end(&self, head: &Place, known: Option<&Place>) -> Result<(), BadList> {
-        check_end(self, self.place(), head, known)
+        check_end(self, (self.place(), &self.history), head, known)
     }
 
     /// Whether the entries up to the newest one of this head have the times that it names. Ask it for the head that this
@@ -392,10 +398,10 @@ impl TeamLog {
     }
 }
 
-/// [`TeamLog::check_end`], for both lists.
+/// [`TeamLog::check_end`], for both lists. `last` is the last entry that was read, and `history` what the list was read by.
 pub(super) fn check_end(
     list: &impl ReadList,
-    last: Option<Place>,
+    (last, history): (Option<Place>, &History),
     head: &Place,
     known: Option<&Place>,
 ) -> Result<(), BadList> {
@@ -427,6 +433,7 @@ pub(super) fn check_end(
     let Some(last) = last else {
         return Err(BadList::LeavesOut { head: head.seq });
     };
+    history.reaches_the_cut(&last)?;
     match last.beside(head) {
         Beside::Same => Ok(()),
         Beside::OtherHash => Err(BadList::TwoHistories { at: head.seq }),

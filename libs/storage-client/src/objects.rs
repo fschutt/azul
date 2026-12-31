@@ -27,6 +27,7 @@ use crate::{
     calls::signed,
     client::{unwritable, Client, Unanswered},
     fault::{Lost, NoLink, NotDone},
+    node::NodeId,
     nodes::Whom,
     signs::ping,
     unneeded::DeleteOrder,
@@ -47,6 +48,15 @@ pub enum Found<T> {
     /// Nobody has proved it. It is a reason to ask again later or to send the object, and never one to
     /// delete something here.
     NotThere,
+}
+
+impl<T> Found<T> {
+    pub(crate) fn map<U>(self, by: impl FnOnce(T) -> U) -> Found<U> {
+        match self {
+            Found::Here(here) => Found::Here(by(here)),
+            Found::NotThere => Found::NotThere,
+        }
+    }
 }
 
 /// A part of an object as the storage gave it.
@@ -132,11 +142,6 @@ impl Client {
         from: u64,
         much: HowMuch,
     ) -> Result<Found<Part>, NotDone> {
-        // For the time that it may take. A whole object does not say before how long it is.
-        let length = match much {
-            HowMuch::ToTheEnd => object.most(),
-            HowMuch::Bytes { count } => count.get(),
-        };
         let question = ObjectGet {
             space,
             object,
@@ -147,35 +152,47 @@ impl Client {
         // `lagging`, and the question goes on to the one that leads. But one that hides an object says
         // it too. So a second server is asked, and when the storage has none, the word of the one
         // counts. A second one that cannot be reached is no answer.
-        let mut whom = Whom::Anybody;
-        let answer = loop {
-            let is_second = matches!(whom, Whom::Others(_));
-            let make = |_| Ok(question.clone());
-            match self.ask(make, Bytes::new(), length, whom).await {
-                Ok(answer) => break answer,
-                // A space that is not there is another answer, and one for a person.
-                Err(Unanswered::Refused { why, from, .. }) if is_not_there(&why) => {
-                    if is_second {
-                        return Ok(Found::NotThere);
-                    }
-                    whom = Whom::Others(vec![from]);
-                }
-                Err(Unanswered::Over(NotDone::NoNode(NoLink::NoneKnown))) if is_second => {
-                    return Ok(Found::NotThere);
-                }
-                Err(why) => return Err(why.into_not_done()),
+        let first = match self.read_by(&question, Whom::Anybody).await? {
+            (_, Found::Here(part)) => return Ok(Found::Here(part)),
+            (first, Found::NotThere) => first,
+        };
+        match self.read_by(&question, Whom::Others(vec![first])).await {
+            Ok((_, found)) => Ok(found),
+            Err(NotDone::NoNode(NoLink::NoneKnown)) => Ok(Found::NotThere),
+            Err(why) => Err(why),
+        }
+    }
+
+    /// What one of these servers says about an object, and which one it was.
+    pub(crate) async fn read_by(
+        &self,
+        question: &ObjectGet,
+        whom: Whom,
+    ) -> Result<(NodeId, Found<Part>), NotDone> {
+        // For the time that it may take. A whole object does not say before how long it is.
+        let length = match question.much {
+            HowMuch::ToTheEnd => question.object.most(),
+            HowMuch::Bytes { count } => count.get(),
+        };
+        let make = |_| Ok(question.clone());
+        let answer = match self.ask(make, Bytes::new(), length, whom).await {
+            Ok(answer) => answer,
+            // A space that is not there is another answer, and one for a person.
+            Err(Unanswered::Refused { why, from, .. }) if is_not_there(&why) => {
+                return Ok((from, Found::NotThere));
             }
+            Err(why) => return Err(why.into_not_done()),
         };
         // As much as was asked for, by the length that the node itself names.
-        answer
-            .said
-            .to_show()
-            .answers(&question)
+        let said = answer.said.to_show();
+        said.answers(question)
             .map_err(|_| NotDone::NoAnswer(Lost::Odd))?;
-        Ok(Found::Here(Part {
+        let whole = said.whole.get();
+        let part = Part {
             bytes: answer.body,
-            whole: answer.said.to_show().whole.get(),
-        }))
+            whole,
+        };
+        Ok((answer.from, Found::Here(part)))
     }
 
     /// Lists the objects of a space in the order of their names, at most 1,000 at a time. The next
