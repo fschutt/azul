@@ -148,7 +148,13 @@ impl ContentStore {
                             *answer = Some(Err(why));
                         }
                     }
-                    Err(Stops::Everything(why)) => return Err(why),
+                    Err(Stops::Everything(why)) => {
+                        // What is on its way arrives all the same, and the next try finds it.
+                        let arrived = sending.all();
+                        // drop: the first error is the answer
+                        let _ = upload.take_up(arrived);
+                        return Err(why);
+                    }
                 }
             }
             upload.end(&mut sending)
@@ -794,9 +800,14 @@ impl<'a> Upload<'a> {
                     self.work.not_needed(&id);
                     continue;
                 };
-                // A pack that was taken out stays in the storage for two weeks, so the old place can still be read.
+                // In a bucket a pack stays for two weeks after it was taken out, so the old place can still be read. An Azlin storage deletes it at once.
                 let place = self.placed.get(&id).copied().ok_or_else(|| inner("a chunk", "it has no place"))?;
-                let sealed = store.sealed(space, &place)?;
+                let sealed = store.sealed(space, &place).map_err(|why| match why {
+                    DriveError::NotFound { .. } => DriveError::Transport(String::from(
+                        "another device has just cleared away a part that this file shares with a deleted one: send the file again",
+                    )),
+                    other => other,
+                })?;
                 let plain = Seen::new(space).open(&keys, *wanted, &place, &sealed).map_err(|why| inner("a chunk", why))?;
                 self.seal(id, &plain, &squeeze, &mut sending)?;
             }
