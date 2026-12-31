@@ -13,15 +13,15 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::RwLockReadGuard,
 };
 
 use azlin_chain::{DocumentVerifier, GroupTime, HeadPin, Restores, Running, Signed, TeamHead};
 use azlin_contract::native::Status;
 use azlin_guest_proof::{Account, Head, KeyNow, Keys, NoProof, WhoIsWrong};
 use azlin_known::{Read, Why};
-use azlin_regbase::{document_verifier, Place};
-use azlin_seams::{AccountId, Hash48, MemberId, RestoreEpoch, SpaceId, Stamp};
+use azlin_regbase::{document_verifier, EndOfList, Fits, Place};
+use azlin_seams::{AccountId, ChainSeq, Hash48, MemberId, RestoreEpoch, SpaceId, Stamp};
 use azlin_spaces::{GrantRole, Grantee, LetIn, OtherTeam, SpaceState, ToAsk};
 use azlin_wire::{
     values::Setting,
@@ -29,6 +29,7 @@ use azlin_wire::{
 };
 
 use super::{
+    after_restore::Rows,
     bad::{BadList, List},
     read::NotRead,
 };
@@ -57,10 +58,8 @@ pub(super) struct Others {
     accounts: BTreeMap<AccountId, Known>,
     /// The newest heads that were shown. One such memory follows one metadata group, and a device knows the key of one.
     pin: HeadPin,
-    /// The announced restores that this device has read. In a space the servers show them with a row for each team log that the
-    /// member list names: how much of it is left. Without the row of an account none of its people is known who was let in before
-    /// the restore.
-    restores: Arc<Restores>,
+    /// How much the restores have left of each log that the member list names.
+    rows: Rows,
 }
 
 impl Others {
@@ -99,17 +98,65 @@ impl Others {
         teams.map(|team| team as &dyn OtherTeam).collect()
     }
 
-    pub(super) fn restores(&self) -> &Restores {
-        &self.restores
+    /// The records of the restores, with the rows that were read.
+    pub(super) fn restores(&self) -> RwLockReadGuard<'_, Restores> {
+        self.rows.read()
     }
 
-    /// The same accounts, and nothing is shown of them yet: for whoever reads the list of the space from its beginning, by the
-    /// records of the restores that it has read now. `newest` is the last one of them.
+    /// Reads how much the restores have left of the log of this account, before somebody of it is judged ([`Rows::come`]).
+    ///
+    /// Not for an account that the list does not name: the servers refuse that question, and whoever signs under a made-up account
+    /// would stop everybody with it.
+    async fn rows_of(
+        &mut self,
+        client: &Client,
+        list: &SpaceState,
+        account: AccountId,
+    ) -> Result<(), NotRead> {
+        if !self.accounts.contains_key(&account) {
+            return Ok(());
+        }
+        let space = (list.id(), list.account());
+        self.rows.come(client, space, account).await
+    }
+
+    /// How a place that somebody names fits what was shown of the log of this account ([`OtherTeam::fits`]).
+    pub(super) fn fits(&self, account: &AccountId, place: &Place) -> Fits {
+        match self.accounts.get(account) {
+            Some(known) => known.team.fits(place),
+            None => Fits::NotReadYet,
+        }
+    }
+
+    /// The end of the log of this account by the newest head that came with a proof. `list` is the end of the member list.
+    ///
+    /// Nobody of an account that the list does not name was ever let in, so no place of its log is one that somebody may name. The
+    /// answer is an end before every entry then, with the time of the list. Example: Eve may write in the folder. She signs an entry
+    /// as a guest from an account that she has made up. Whoever waited for the log of that account would wait for ever, and nobody
+    /// could write any more.
+    pub(super) fn end(&self, account: &AccountId, list: Option<EndOfList>) -> Option<EndOfList> {
+        let Some(known) = self.accounts.get(account) else {
+            let last = Place {
+                seq: ChainSeq::MIN,
+                hash: Hash48::ZERO,
+                restores: RestoreEpoch::ZERO,
+            };
+            return list.map(|list| EndOfList { last, ..list });
+        };
+        let head = known.team.head()?.told();
+        Some(EndOfList {
+            last: head.place,
+            signed_at: head.signed,
+        })
+    }
+
+    /// The same accounts, and nothing is shown of them yet: for whoever reads the list of the space from its beginning after a
+    /// restore. `newest` is the last one, and `own` the account of this device.
     ///
     /// What was shown before the restore has to go. Every new head names the restore, and beside one that does not know it each
     /// of them would be refused, until the program is started again. What an order says of an account comes back when the list
     /// is read ([`Others::has_come`]).
-    pub(super) fn by(&self, restores: Arc<Restores>, newest: RestoreEpoch) -> Others {
+    pub(super) fn by(&self, newest: RestoreEpoch, own: AccountId) -> Others {
         let accounts = self.accounts.iter().map(|(account, known)| {
             let known = Known {
                 team: Account::new(*account, known.team.first_entry()),
@@ -120,7 +167,7 @@ impl Others {
         Others {
             accounts: accounts.collect(),
             pin: HeadPin::starting_at(newest),
-            restores,
+            rows: Rows::after(newest, own),
         }
     }
 
@@ -241,9 +288,10 @@ impl Others {
             signatures: &signatures,
         };
         let (signed, running) = now;
+        let restores = self.rows.read();
         let how = Head::New {
             pin: &mut self.pin,
-            known: &self.restores,
+            known: &restores,
             now: signed,
             running,
         };
@@ -294,7 +342,13 @@ impl Round {
             }
             self.asked.push(who);
             heard = Heard::SomethingNew;
-            self.one(client, list.id(), others, who).await?;
+            let rows = others.rows_of(client, list, question.account());
+            match rows.await {
+                Ok(()) => self.one(client, list.id(), others, who).await?,
+                // The servers do not say it to this device, so nobody of this account is judged now.
+                Err(NotRead::Asked(why @ NotDone::Refused(_))) => self.is_silent(why),
+                Err(why) => return Err(why),
+            }
         }
         Ok(heard)
     }
@@ -322,6 +376,12 @@ impl Round {
         }
     }
 
+    fn is_silent(&mut self, why: NotDone) {
+        if !self.silent.as_ref().is_some_and(refuses_whoever_asks) {
+            self.silent = Some(why);
+        }
+    }
+
     async fn one(
         &mut self,
         client: &Client,
@@ -336,9 +396,7 @@ impl Round {
                 Ok(answer) => answer,
                 // The servers know nobody like that in this space, or this device cannot check what they have signed.
                 Err(why @ (NotDone::Refused(_) | NotDone::NoWord(_))) => {
-                    if !self.silent.as_ref().is_some_and(refuses_whoever_asks) {
-                        self.silent = Some(why);
-                    }
+                    self.is_silent(why);
                     return Ok(());
                 }
                 Err(why) => return Err(why.into()),

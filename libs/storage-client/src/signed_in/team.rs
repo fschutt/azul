@@ -7,7 +7,7 @@ use azlin_guest_proof::{compare, OwnRoot};
 use azlin_keys::strong::person::PersonKey;
 use azlin_known::{Read, Why};
 use azlin_regbase::{
-    document_verifier, Beside, EntryRead, Fits, Kept, PasskeyProof, Place, ReadList,
+    document_verifier, Beside, EndOfList, EntryRead, Fits, Kept, PasskeyProof, Place, ReadList,
 };
 use azlin_seams::{AccountId, ChainSeq, DeviceId, Hash48, MemberId, RestoreEpoch, Stamp};
 use azlin_spaces::PersonSays;
@@ -41,15 +41,75 @@ struct Line {
 pub struct TeamLog {
     /// After the last entry, without those orders that wait and count by now.
     state: TeamState,
-    /// Shared between the copies: a reader checks a longer copy, and only then takes it.
-    lines: Vec<Arc<Line>>,
-    /// The time of the newest signed head with which it was read.
-    signed: Option<Stamp>,
+    read: LogRead,
     /// The newest signed head that this device knows, also from before it was started.
     seen: Option<SeenHead>,
     trusted: TrustedKeys,
+}
+
+/// The entries of a log as far as they were read, without the team that they give. Whoever only asks whether a place is in the
+/// log keeps this one.
+#[derive(Clone)]
+pub(super) struct LogRead {
+    /// Shared between the copies: a reader checks a longer copy, and only then takes it.
+    lines: Arc<Vec<Arc<Line>>>,
+    /// The time of the newest signed head with which it was read.
+    signed: Option<Stamp>,
     /// Where the restores of the storage have cut it.
     history: History,
+}
+
+impl LogRead {
+    fn new(history: History) -> LogRead {
+        LogRead {
+            lines: Arc::default(),
+            signed: None,
+            history,
+        }
+    }
+
+    fn line(&self, at: ChainSeq) -> Option<&Line> {
+        let found = self
+            .lines
+            .binary_search_by_key(&at, |line| line.entry.seq)
+            .ok()?;
+        self.lines.get(found).map(Arc::as_ref)
+    }
+
+    /// The last entry that was read.
+    fn place(&self) -> Option<Place> {
+        let last = &self.lines.last()?.entry;
+        Some(Place {
+            seq: last.seq,
+            hash: last.hash,
+            restores: self.history.newest(),
+        })
+    }
+
+    /// The end of the log by the newest signed head with which it was read.
+    pub(super) fn end(&self) -> Option<EndOfList> {
+        Some(EndOfList {
+            last: self.place()?,
+            signed_at: self.signed?,
+        })
+    }
+}
+
+impl ReadList for LogRead {
+    fn restores(&self) -> RestoreEpoch {
+        self.history.newest()
+    }
+
+    fn entry(&self, seq: ChainSeq) -> EntryRead {
+        match self.line(seq) {
+            Some(line) => EntryRead::Hash(line.entry.hash),
+            None => EntryRead::NotReadYet,
+        }
+    }
+
+    fn kept_since(&self, restores: RestoreEpoch) -> Kept {
+        self.history.kept_since(restores)
+    }
 }
 
 impl TeamLog {
@@ -59,11 +119,9 @@ impl TeamLog {
     pub fn new(account: AccountId, trusted: TrustedKeys) -> TeamLog {
         TeamLog {
             state: TeamState::empty(account),
-            lines: Vec::new(),
-            signed: None,
+            read: LogRead::new(History::new(ChainId::team_log(account))),
             seen: None,
             trusted,
-            history: History::new(ChainId::team_log(account)),
         }
     }
 
@@ -77,28 +135,26 @@ impl TeamLog {
         let account = self.account();
         Ok(TeamLog {
             state: TeamState::empty(account),
-            lines: Vec::new(),
-            signed: None,
+            read: LogRead::new(History::by(ChainId::team_log(account), restores)?),
             seen: self.seen,
             trusted: self.trusted.clone(),
-            history: History::by(ChainId::team_log(account), restores)?,
         })
     }
 
     /// The signed records of the restores by which it was read, for whoever judges a space with it.
     #[must_use]
     pub const fn restores(&self) -> &Arc<Restores> {
-        self.history.restores()
+        self.read.history.restores()
     }
 
     /// See [`History::knows_restore_of`].
     pub(super) fn knows_restore_of(&self, head: &Place) -> Result<(), BadList> {
-        self.history.knows_restore_of(head)
+        self.read.history.knows_restore_of(head)
     }
 
     /// For a place that a restore took away: the last entry of what its author had read that the log still has.
     pub(super) fn last_common(&self, place: &Place) -> Read<ChainSeq> {
-        match self.history.kept_since(place.restores) {
+        match self.read.history.kept_since(place.restores) {
             Kept::UpTo(last) => Read::Known(last.min(place.seq)),
             Kept::Nothing => Read::NotThere,
             Kept::NotKnown => Read::NotKnown(Why::NoAnswer),
@@ -125,7 +181,7 @@ impl TeamLog {
 
     /// `now`, or the time up to which this log is known when that is earlier.
     pub(super) fn known_until(&self, now: Stamp) -> Stamp {
-        self.signed.map_or(now, |signed| signed.min(now))
+        self.read.signed.map_or(now, |signed| signed.min(now))
     }
 
     /// For which programs our passkeys are made. `None`: this program checks none.
@@ -136,19 +192,19 @@ impl TeamLog {
     /// The last entry that was read. `None`: nothing was.
     #[must_use]
     pub fn place(&self) -> Option<Place> {
-        let head = self.state.head()?;
-        Some(Place {
-            seq: head.seq,
-            hash: head.hash,
-            restores: self.history.newest(),
-        })
+        self.read.place()
+    }
+
+    /// The entries that were read, for whoever asks only whether a place is among them.
+    pub(super) const fn read(&self) -> &LogRead {
+        &self.read
     }
 
     /// When the servers signed the newest head with which this log was read. `None`: nothing was read. A key is sealed only
     /// by a log that was read a moment ago: by an older one it could go to somebody who is out since.
     #[must_use]
     pub const fn signed(&self) -> Option<Stamp> {
-        self.signed
+        self.read.signed
     }
 
     /// The number of the entry that comes next. `None`: every number is used.
@@ -160,21 +216,22 @@ impl TeamLog {
     /// When the servers took this entry.
     #[must_use]
     pub fn time_of(&self, at: ChainSeq) -> Option<Stamp> {
-        self.line(at).map(|line| line.time)
+        self.read.line(at).map(|line| line.time)
     }
 
     /// The hash of the note that came beside the entry which let this device in. `None`: no such entry was read, or it
     /// names no note.
     #[must_use]
     pub fn note_for(&self, new: &DeviceId) -> Option<Hash48> {
-        let let_in = self
-            .lines
-            .iter()
-            .rev()
-            .find_map(|line| match line.entry.order_in_it().op {
-                Op::DeviceAdd { device, note, .. } if device == new => Some(*note),
-                _other_order => None,
-            });
+        let let_in =
+            self.read
+                .lines
+                .iter()
+                .rev()
+                .find_map(|line| match line.entry.order_in_it().op {
+                    Op::DeviceAdd { device, note, .. } if device == new => Some(*note),
+                    _other_order => None,
+                });
         let_in.flatten()
     }
 
@@ -182,7 +239,8 @@ impl TeamLog {
     /// entry of its own whose answer got lost, and about an order that somebody else who signed it may have sent.
     #[must_use]
     pub fn has(&self, entry: &Hash48) -> bool {
-        self.lines
+        self.read
+            .lines
             .iter()
             .rev()
             .any(|line| line.entry.hash == *entry || line.entry.order_in_it().hash == *entry)
@@ -190,15 +248,7 @@ impl TeamLog {
 
     /// The entries that were read, the first one first.
     pub(crate) fn entries(&self) -> impl Iterator<Item = &RawEntry> {
-        self.lines.iter().map(|line| &line.entry)
-    }
-
-    fn line(&self, at: ChainSeq) -> Option<&Line> {
-        let found = self
-            .lines
-            .binary_search_by_key(&at, |line| line.entry.seq)
-            .ok()?;
-        self.lines.get(found).map(Arc::as_ref)
+        self.read.lines.iter().map(|line| &line.entry)
     }
 
     /// The newest signed head that this device knows. It goes to the disk, so that a list which leaves something out is
@@ -234,12 +284,12 @@ impl TeamLog {
         }
         self.state = self.replayed(&entries, &times, head)?;
         // A server that is a second behind may have signed this head a second before the last one.
-        self.signed = self.signed.max(Some(head));
-        let mut before = self.lines.last().map(|line| line.times);
+        self.read.signed = self.read.signed.max(Some(head));
+        let mut before = self.read.lines.last().map(|line| line.times);
         for (entry, time) in entries.into_iter().zip(times) {
             let times = list_times(before.as_ref(), entry.seq, &entry.hash, time);
             before = Some(times);
-            self.lines.push(Arc::new(Line { entry, time, times }));
+            Arc::make_mut(&mut self.read.lines).push(Arc::new(Line { entry, time, times }));
         }
         Ok(())
     }
@@ -259,14 +309,14 @@ impl TeamLog {
         };
         let mut state = self.state.clone();
         loop {
-            self.history.go_on(&mut state)?;
+            self.read.history.go_on(&mut state)?;
             if entries.is_empty() {
                 return Ok(state);
             }
             let read = state.head().map(|last| last.seq);
             let numbers = entries.iter().map(|entry| entry.seq);
             // At least one: when a server leaves some out, the rules of the log say so.
-            let part = self.history.up_to_the_next_cut(read, numbers).max(1);
+            let part = self.read.history.up_to_the_next_cut(read, numbers).max(1);
             let (now, later) = entries.split_at(part);
             let (stamps, later_stamps) = times.split_at(part);
             let after = replay(
@@ -294,7 +344,7 @@ impl TeamLog {
     ///
     /// See [`BadList`].
     pub fn check_end(&self, head: &Place, known: Option<&Place>) -> Result<(), BadList> {
-        check_end(self, (self.place(), &self.history), head, known)
+        check_end(self, (self.place(), &self.read.history), head, known)
     }
 
     /// Whether the entries up to the newest one of this head have the times that it names. Ask it for the head that this
@@ -304,7 +354,7 @@ impl TeamLog {
     ///
     /// [`BadList::OtherTimes`], an alarm.
     pub(super) fn check_times(&self, head: &SeenHead) -> Result<(), BadList> {
-        check_times(self, |at| self.line(at).map(|line| line.times), head)
+        check_times(self, |at| self.read.line(at).map(|line| line.times), head)
     }
 
     /// Whether these entries, with the times that the server has put beside them, give the team that the metadata group has
@@ -331,9 +381,9 @@ impl TeamLog {
     pub(super) fn keys_of(&self, member: &MemberId) -> Vec<PersonKey> {
         let mut state = TeamState::empty(self.account());
         let mut keys: Vec<PersonKey> = Vec::new();
-        for line in &self.lines {
+        for line in self.read.lines.as_slice() {
             // Each of these entries has counted before, when it was read.
-            self.history.raise(&mut state, line.entry.epoch);
+            self.read.history.raise(&mut state, line.entry.epoch);
             if apply_stored(&mut state, &line.entry, line.time).is_err() {
                 break;
             }
@@ -468,29 +518,32 @@ pub(super) fn check_times(
 
 impl ReadList for TeamLog {
     fn restores(&self) -> RestoreEpoch {
-        self.history.newest()
+        self.read.restores()
     }
 
     fn entry(&self, seq: ChainSeq) -> EntryRead {
-        match self.line(seq) {
-            Some(line) => EntryRead::Hash(line.entry.hash),
-            None => EntryRead::NotReadYet,
-        }
+        self.read.entry(seq)
     }
 
     fn kept_since(&self, restores: RestoreEpoch) -> Kept {
-        self.history.kept_since(restores)
+        self.read.kept_since(restores)
     }
 }
 
 /// The names in the log are left out.
+impl fmt::Debug for LogRead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "LogRead({} entries)", self.lines.len())
+    }
+}
+
 impl fmt::Debug for TeamLog {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
             "TeamLog({}, {} entries)",
             self.account(),
-            self.lines.len()
+            self.read.lines.len()
         )
     }
 }
@@ -515,11 +568,11 @@ impl Walk<'_> {
     ///
     /// `time` never falls from one call to the next, for the times of a list never do.
     pub(super) fn go_to(&mut self, time: Stamp, read: ChainSeq) -> Result<&TeamState, BadList> {
-        while let Some(line) = self.log.lines.get(self.next) {
+        while let Some(line) = self.log.read.lines.get(self.next) {
             if line.time >= time && line.entry.seq > read {
                 break;
             }
-            let history = &self.log.history;
+            let history = &self.log.read.history;
             history.raise(&mut self.state, line.entry.epoch);
             apply_stored(&mut self.state, &line.entry, line.time).map_err(|why| {
                 BadList::Entry {

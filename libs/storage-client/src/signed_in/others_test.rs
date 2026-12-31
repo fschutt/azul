@@ -2,7 +2,7 @@
 //! Carol's phone has the one of her own company. Every entry is a real one, signed with real keys, and the servers show the
 //! rest with real proofs.
 
-use azlin_chain::{ChainId, RestoreRow};
+use azlin_chain::{ChainId, RestoreRow, VerifiedRestore};
 use azlin_guest_proof::testkit::{device, member, Company, Servers};
 use azlin_guest_proof::KeyNow;
 use azlin_known::Read;
@@ -20,6 +20,8 @@ use azlin_wire::{
     values::{List as Row, SpaceEntryBytes},
     verbs::{SpaceEntry, SpaceRow, TeamRow},
 };
+
+use std::sync::Arc;
 
 use super::*;
 use crate::signed_in::{
@@ -45,9 +47,9 @@ struct World {
     theirs: Company,
     rows: Vec<SpaceRow>,
     last: Option<Hash48>,
-    /// The restore that every signed head names, and its record.
+    /// The restore that every signed head names, and where it has cut each list.
     restore: RestoreEpoch,
-    records: Arc<Restores>,
+    cuts: Vec<RestoreRow>,
 }
 
 impl World {
@@ -68,7 +70,7 @@ impl World {
             rows: Vec::new(),
             last: None,
             restore: RestoreEpoch::ZERO,
-            records: Arc::default(),
+            cuts: Vec::new(),
         };
         world.waits(0);
         world.anna_orders(SpaceOp::Create {
@@ -155,15 +157,24 @@ impl World {
             (ChainId::team_log(company.account()), place.seq, place.hash)
         });
         let hash = self.last.expect("a first entry");
-        let list = (ChainId::space(PLANS), self.place().space_chain, hash);
+        let list = (ChainId::space(PLANS), self.place().space_chain.seq, hash);
         let ends = logs.into_iter().chain([list]);
         let rows = ends.map(|(chain, seq, hash)| RestoreRow::Chain {
             head: azlin_chain::Head { chain, seq, hash },
-            before: self.restore,
+            before: RestoreEpoch::ZERO,
         });
-        let record = signed(1, &rows_of(rows));
-        self.restore = record.epoch();
-        self.records = read([record]);
+        self.cuts = rows.collect();
+        self.restore = RestoreEpoch::new(1);
+    }
+
+    /// The record of the restore, when there was one.
+    fn record(&self) -> Option<VerifiedRestore> {
+        let is_set_back = self.restore > RestoreEpoch::ZERO;
+        is_set_back.then(|| signed(1, &rows_of(self.cuts.iter().copied())))
+    }
+
+    fn records(&self) -> Arc<Restores> {
+        read(self.record())
     }
 
     /// This head as the servers sign it now.
@@ -189,7 +200,7 @@ impl World {
         Author {
             home: Home::Elsewhere {
                 account: self.theirs.account(),
-                log: self.theirs.place().seq,
+                log: self.theirs.place(),
             },
             member: member(CAROL),
             device: device(CAROL),
@@ -200,8 +211,12 @@ impl World {
     /// The newest places of the member list and of the log of Anna's company.
     fn place(&self) -> Position {
         Position {
-            space_chain: self.rows.last().expect("a first entry").seq,
-            team_log: self.ours.place().seq,
+            space_chain: Place {
+                seq: self.rows.last().expect("a first entry").seq,
+                hash: self.last.expect("a first entry"),
+                restores: RestoreEpoch::ZERO,
+            },
+            team_log: self.ours.place(),
         }
     }
 }
@@ -216,7 +231,7 @@ fn gives(to: GrantTo, role: GrantRole) -> SpaceOp {
 }
 
 /// What a device has that reads the log of this company now, by these records.
-fn log_of(company: &Company, records: &Arc<Restores>) -> TeamLog {
+fn log_of(company: &Company, records: Arc<Restores>) -> TeamLog {
     let rows = company.log().map(|(sent, entry)| TeamRow {
         seq: entry.seq,
         time: entry.at,
@@ -224,7 +239,7 @@ fn log_of(company: &Company, records: &Arc<Restores>) -> TeamLog {
     });
     let rows: Vec<TeamRow> = rows.collect();
     let log = TeamLog::new(company.account(), TrustedKeys::none());
-    let mut log = log.by(Arc::clone(records)).expect("every record");
+    let mut log = log.by(records).expect("every record");
     log.take(&rows, company.now()).expect("a right log");
     log
 }
@@ -238,7 +253,7 @@ struct Reader {
 
 impl Reader {
     fn anna(world: &World) -> Reader {
-        let team = log_of(&world.ours, &world.records);
+        let team = log_of(&world.ours, world.records());
         Reader {
             list: MemberList::new(PLANS, &team),
             team,
@@ -251,20 +266,20 @@ impl Reader {
         let (account, first_entry) = (world.ours.account(), world.ours.first_entry());
         Reader {
             list: MemberList::of_another(PLANS, account, first_entry),
-            team: log_of(&world.theirs, &world.records),
+            team: log_of(&world.theirs, world.records()),
             asked: Vec::new(),
         }
     }
 
     /// The servers have named the restore. What was read before does not count any more.
     fn begins_anew(&mut self, world: &World) {
-        let records = Arc::clone(&world.records);
-        self.list = self.list.by(records).expect("every record");
+        let (records, own) = (world.records(), self.team.account());
+        self.list = self.list.by(records, own).expect("every record");
     }
 
     /// Reads the own log and the list on to their ends.
     fn reads(&mut self, world: &World) -> Result<(), BadList> {
-        self.team = log_of(world.company(self.team.account()), &world.records);
+        self.team = log_of(world.company(self.team.account()), world.records());
         for _ in 0..8 {
             let next = self.list.next().expect("a short list").get() as usize;
             match self.list.take(&world.rows[next..], &self.team, world.now()) {
@@ -283,6 +298,9 @@ impl Reader {
             let who = others
                 .about(question, state)
                 .expect("somebody to ask about");
+            if let Some(record) = world.record() {
+                others.rows.add(record).expect("a right record");
+            }
             let company = world.company(question.account());
             let (head, proof) = company.answers(&world.servers, &who);
             let head = world.signs(head.told());
@@ -661,7 +679,7 @@ fn after_a_restore_the_other_companies_are_shown_anew() {
     let not_read = shows(others, &after).expect_err("a restore that nobody has read about");
     assert_eq!(not_read.who_is_wrong(), WhoIsWrong::AskAgain);
 
-    let mut others = others.by(Arc::clone(&world.records), world.restore);
+    let mut others = others.by(world.restore, world.ours.account());
     assert_eq!(others.signed(theirs), None);
     shows(&mut others, &before).expect_err("a head from before the restore");
     shows(&mut others, &after).expect("a right answer");

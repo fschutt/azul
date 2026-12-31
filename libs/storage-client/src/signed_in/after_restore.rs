@@ -20,11 +20,16 @@
 //! nothing of it was left, and it begins anew. Somebody who opens his account in April has such a list, and his first entry
 //! names the restore of March.
 
-use std::sync::Arc;
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, PoisonError, RwLock, RwLockReadGuard},
+};
 
-use azlin_chain::{ChainId, Common, Head, Restores, RowName};
+use azlin_chain::{
+    ChainId, Common, Head, RestoreRefusal, RestoreRow, Restores, RowName, VerifiedRestore,
+};
 use azlin_regbase::{Kept, Place};
-use azlin_seams::{ChainSeq, RestoreEpoch, SpaceId};
+use azlin_seams::{AccountId, ChainSeq, RestoreEpoch, SpaceId};
 use azlin_teamlog::TeamState;
 
 use crate::{client::Client, objects::Found, restored::NoNotice};
@@ -254,6 +259,8 @@ pub(super) enum Through {
     Space(SpaceId),
     /// Only the row of the own team log. Whoever has no space yet asks in this way.
     Team,
+    /// Only the row of the team log of this account, which the member list of the space names. Whoever reads the list may ask.
+    Of(SpaceId, AccountId),
 }
 
 /// A list, and the restore that the last place names which this device has seen of it.
@@ -275,21 +282,9 @@ pub(super) async fn read_records(
     let mut restores = Restores::new();
     let mut next = number;
     for _ in 0..RECORDS_MOST {
-        let not_announced = || NotRead::List {
-            list: of,
-            why: BadList::NotAnnounced { restores: next },
-        };
-        let found = match through {
-            Through::Space(space) => client.restore_record(space, next).await,
-            Through::Team => client.restore_of_team(next).await,
-        };
-        let record = match found {
-            Ok(Found::Here(record)) => record,
-            Ok(Found::NotThere) | Err(NoNotice::Refused(_)) => return Err(not_announced()),
-            Err(NoNotice::NotDone(why)) => return Err(why.into()),
-        };
+        let record = read_record(client, through, of, next).await?;
         // It does not fit to one that the operator has signed too.
-        restores.add(record).map_err(|_| not_announced())?;
+        restores.add(record).map_err(|_| not_announced(of, next))?;
         let mut needed = lists
             .iter()
             .filter_map(|(list, known)| missing(&restores, list, *known));
@@ -298,10 +293,130 @@ pub(super) async fn read_records(
             None => return Ok(Arc::new(restores)),
         }
     }
-    Err(NotRead::List {
-        list: of,
-        why: BadList::NotAnnounced { restores: next },
-    })
+    Err(not_announced(of, next))
+}
+
+fn not_announced(list: List, restores: RestoreEpoch) -> NotRead {
+    let why = BadList::NotAnnounced { restores };
+    NotRead::List { list, why }
+}
+
+async fn read_record(
+    client: &Client,
+    through: Through,
+    of: List,
+    number: RestoreEpoch,
+) -> Result<VerifiedRestore, NotRead> {
+    let found = match through {
+        Through::Space(space) => client.restore_record(space, number).await,
+        Through::Team => client.restore_of_team(number).await,
+        Through::Of(space, account) => client.restore_of_team_in(space, account, number).await,
+    };
+    match found {
+        Ok(Found::Here(record)) => Ok(record),
+        Ok(Found::NotThere) | Err(NoNotice::Refused(_)) => Err(not_announced(of, number)),
+        Err(NoNotice::NotDone(why)) => Err(why.into()),
+    }
+}
+
+/// What the restores have left of every log that the member list of one space names, for whoever judges people of other
+/// accounts.
+///
+/// Example: Carol of another company was let in at entry 9 of the log of that company. The storage was set back since. Whether
+/// entry 9 is still there says only the row of that log, and without it nobody can say who has signed Carol's files. The record
+/// of a restore has no room for the rows of a thousand companies, so each one is read before the first question about somebody of
+/// that account.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Rows {
+    /// The newest restore, and the account of this device. `None`: the list was never set back.
+    after: Option<(RestoreEpoch, AccountId)>,
+    /// Shared between the copies, because a row that was proved once stays true.
+    read: Arc<RwLock<Restores>>,
+    /// The accounts whose rows are here. One that is younger than the copy has none, and it is among them all the same.
+    of: BTreeSet<AccountId>,
+}
+
+impl Rows {
+    /// For a list that is read by this restore. No row is here yet.
+    pub(super) fn after(newest: RestoreEpoch, own: AccountId) -> Rows {
+        Rows {
+            after: (newest > RestoreEpoch::ZERO).then_some((newest, own)),
+            ..Rows::default()
+        }
+    }
+
+    pub(super) fn read(&self) -> RwLockReadGuard<'_, Restores> {
+        // A row is either in it or not.
+        self.read.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn add(&self, record: VerifiedRestore) -> Result<(), RestoreRefusal> {
+        let read = self.read.write();
+        read.unwrap_or_else(PoisonError::into_inner).add(record)
+    }
+
+    /// Reads the rows that are needed to judge somebody of this account in the space of `host`.
+    ///
+    /// # Errors
+    ///
+    /// The storage could not be asked, or it does not say it to this device. Then nobody of this account is judged, and the
+    /// next question about one of them asks again.
+    pub(super) async fn come(
+        &mut self,
+        client: &Client,
+        (space, host): (SpaceId, AccountId),
+        account: AccountId,
+    ) -> Result<(), NotRead> {
+        let Some((newest, own)) = self.after else {
+            return Ok(());
+        };
+        let of = List::Space(space);
+        if self.of.is_empty() {
+            // The rules look into the list itself and into the own log as well.
+            let through = Through::Space(space);
+            self.follow(client, through, of, ChainId::space(space), newest)
+                .await?;
+            let own_log = ChainId::team_log(own);
+            let (through, of) = if own == host {
+                (through, of)
+            } else {
+                (Through::Team, List::Team)
+            };
+            self.follow(client, through, of, own_log, newest).await?;
+            self.of.insert(own);
+        }
+        if !self.of.contains(&account) {
+            let log = ChainId::team_log(account);
+            let through = Through::Of(space, account);
+            self.follow(client, through, of, log, newest).await?;
+            self.of.insert(account);
+        }
+        Ok(())
+    }
+
+    /// Goes back from the newest restore to the first one that this list knows, and keeps the row of each.
+    async fn follow(
+        &self,
+        client: &Client,
+        through: Through,
+        of: List,
+        list: ChainId,
+        newest: RestoreEpoch,
+    ) -> Result<(), NotRead> {
+        let mut next = newest;
+        for _ in 0..RECORDS_MOST {
+            let record = read_record(client, through, of, next).await?;
+            let row = record.row(&RowName::Chain(list));
+            let before = row.map(RestoreRow::before);
+            self.add(record).map_err(|_| not_announced(of, next))?;
+            match before {
+                // A row names only an earlier restore.
+                Some(before) if before > RestoreEpoch::ZERO => next = before,
+                Some(_) | None => return Ok(()),
+            }
+        }
+        Err(not_announced(of, next))
+    }
 }
 
 #[cfg(test)]

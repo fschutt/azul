@@ -289,8 +289,8 @@ async fn team_by_records(
     Err(NotRead::List { list, why })
 }
 
-/// See [`team_by_records`]. The record that a server shows in a space has the rows of the space, and one for each team log that
-/// the member list names.
+/// See [`team_by_records`]. The record that a server shows in a space has the rows of the space, and for a member of its
+/// account also the row of the team log.
 async fn space_by_records(
     client: &Client,
     members: &MemberList,
@@ -307,7 +307,7 @@ async fn space_by_records(
     }
     if number > ReadList::restores(members) {
         let records = read_records(client, Through::Space(space), list, &lists, number).await?;
-        if let Ok(by) = members.by(records) {
+        if let Ok(by) = members.by(records, team.account()) {
             if ReadList::restores(&by) >= number {
                 return Ok(by);
             }
@@ -553,6 +553,30 @@ pub async fn read_guests(
             Heard::NothingNew => return round.end(),
         }
     }
+}
+
+/// Asks the servers how far the logs of these other accounts go. A [`Who`] that is made from the list afterwards finds the later
+/// places of them ([`azlin_space_log::ReadSoFar`]).
+///
+/// Example: Carol's company has let somebody in since Anna's laptop has asked last. Carol's phone knows that, so her next file
+/// names a place behind the head that the laptop has.
+///
+/// # Errors
+///
+/// As for [`read_guests`].
+pub async fn read_how_far(
+    client: &Client,
+    list: &mut MemberList,
+    accounts: &BTreeSet<AccountId>,
+) -> Result<(), NotRead> {
+    let ask = accounts
+        .iter()
+        .map(|account| ToAsk::HowFar { account: *account });
+    let ask: BTreeSet<ToAsk> = ask.collect();
+    let mut round = Round::default();
+    let (state, others) = list.with_others();
+    let _new_or_not = round.ask(client, state, others, &ask).await?;
+    round.end()
 }
 
 /// Asks the servers for the keys of all guests who may read in this space, as far as nobody has shown them just now. A [`Who`]
