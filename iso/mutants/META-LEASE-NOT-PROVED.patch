@@ -4,11 +4,11 @@
 # replay: iso/scripts/mutants.sh --patch iso/mutants/META-LEASE-NOT-PROVED.patch   (apply: git apply from the repository root; undo: git apply -R)
 --- a/iso/crates/azctl/src/ctl/meta.rs
 +++ b/iso/crates/azctl/src/ctl/meta.rs
-@@ -679,7 +679,6 @@
-     body: &Value,
+@@ -682,7 +682,6 @@
+     its: impl FnOnce(StoreDone) -> Option<T>,
      step: &str,
  ) -> anyhow::Result<T> {
 -    progress.check(door.is_ours().await)?;
-     let why = match door.order(server, route, body).await {
-         Ok(text) => match serde_json::from_str(&text) {
-             Ok(answer) => return Ok(answer),
+     let why = match door.order(server, order).await {
+         Ok(done) => match its(done) {
+             Some(answer) => return Ok(answer),
