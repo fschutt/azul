@@ -45,6 +45,7 @@ use rusqlite::{params, Connection, OptionalExtension, ToSql};
 
 use super::db::{agreed_time_of, MetaDb, MetaError};
 
+pub mod account;
 mod as_guest;
 pub mod checks;
 pub mod deletions;

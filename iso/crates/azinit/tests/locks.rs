@@ -22,6 +22,7 @@ fn main() {
 #[cfg(target_os = "linux")]
 mod linux {
     use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixStream;
     use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
@@ -214,9 +215,17 @@ mod linux {
         Path::new(files::DISK_RINGS).join("azlin-data1")
     }
 
+    /// The folder of the program with the keys. Both programs are started as the server with the number of this part.
+    fn folder_of_the_keys() -> PathBuf {
+        Path::new(DISK).join(data_disk::keys_dir(Part::TriesEverything as u64))
+    }
+
     /// The store reaches its disk. It reaches neither what init keeps for itself nor the log on that disk.
     fn store_tries(_: Handed) {
         std::fs::write(object(), "bytes of a customer").expect("the store writes on its disk");
+        // the other programs may pass through the root of the disk
+        let written = std::fs::metadata(object()).expect("the object");
+        assert_eq!(written.permissions().mode() & 0o777, 0o600);
         refused("node.toml of init", std::fs::read(files::NODE_TOML));
         refused(
             "the log shipper's folder",
@@ -234,7 +243,7 @@ mod linux {
         );
         refused("the log, removed", std::fs::remove_file(log.join("line")));
         // which keys were revoked stands there
-        let keys = Path::new(DISK).join(data_disk::KEYS_DIR);
+        let keys = folder_of_the_keys();
         refused(
             "the numbers of the keys",
             std::fs::read(keys.join("numbers")),
@@ -286,7 +295,7 @@ mod linux {
 
     /// It has the seed of the server, and nobody to whom it could say it but the store and the door.
     fn keys_tries(mut handed: Handed) {
-        let own = Path::new(DISK).join(data_disk::KEYS_DIR);
+        let own = folder_of_the_keys();
         std::fs::write(own.join("numbers"), "1").expect("its own folder");
         refused("its own state", std::fs::read("/proc/self/status"));
         refused("node.toml of init", std::fs::read(files::NODE_TOML));
