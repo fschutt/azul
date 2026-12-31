@@ -32,6 +32,8 @@ use azlin_linkkit::{
     request::{SendBack, SendTo},
     LinkUrl, PublicLinkId, Slug, UrlError,
 };
+use azlin_regbase::RequestId;
+use azlin_requests::is_over;
 use azlin_seams::{Epoch, OsEntropy, SpaceId};
 use azlin_spaces::RekeyReason;
 use azlin_wire::{
@@ -51,6 +53,7 @@ use azul_storage::{runtime::block_on, time::now_unix, DriveError};
 use super::{
     fault::Fault,
     reads::SpaceReads,
+    space_change::NotChanged,
     this_device::{HowNew, ThisDevice},
 };
 use crate::space::Keys;
@@ -95,6 +98,8 @@ pub enum LinkFault {
     NamedPeople,
     /// The storage does not have the list of its files any more, or another one.
     NoList,
+    /// The link takes files too, and its new address did not get the new file request that it needs. The old address still works.
+    NoRequest(NotChanged),
     /// Somebody was taken out of the space, and the new key of the space is not made yet. A device of a manager does that by itself.
     KeyDue,
     /// Too few servers of the storage have signed that they hold the list of the files. A link whose list gets lost opens nothing, so none is
@@ -137,6 +142,9 @@ impl fmt::Display for LinkFault {
                 f.write_str("a link for named people gets no new address; make a new link")
             }
             LinkFault::NoList => f.write_str("the storage does not have the list of this link"),
+            LinkFault::NoRequest(why) => {
+                write!(f, "the link takes files, and it got no new place for them: {why}")
+            }
             LinkFault::KeyDue => {
                 f.write_str("the space gets a new key first; try it again in a moment")
             }
@@ -275,6 +283,14 @@ pub(super) trait LinkStorage: Send + Sync {
     fn page(&self, of: LinksOf, after: AfterLink) -> Result<LinkPage, Fault>;
     /// Reads the lists of the space anew, and says why it needs another key when it does.
     fn key_due(&self, space: SpaceId) -> Result<Option<RekeyReason>, Fault>;
+    /// A new file request in the place of `old`, with the same limits. `None`: the old one is over, so nothing takes its place.
+    fn another_request(
+        &self,
+        space: SpaceId,
+        old: RequestId,
+    ) -> Result<Option<SendTo>, NotChanged>;
+    /// Nothing comes in through this request any more.
+    fn end_request(&self, space: SpaceId, request: RequestId) -> Result<(), NotChanged>;
 }
 
 impl LinkStorage for ThisDevice {
@@ -318,6 +334,25 @@ impl LinkStorage for ThisDevice {
 
     fn key_due(&self, space: SpaceId) -> Result<Option<RekeyReason>, Fault> {
         Ok(self.space(space, HowNew::Now)?.list.state().rekey_due())
+    }
+
+    fn another_request(
+        &self,
+        space: SpaceId,
+        old: RequestId,
+    ) -> Result<Option<SendTo>, NotChanged> {
+        let seen = self.space(space, HowNew::Now)?;
+        let now = self.now()?;
+        let row = seen.list.state().request(&old);
+        if row.is_none_or(|row| is_over(row, now)) {
+            return Ok(None);
+        }
+        // The function of the device itself, not this one: the program finds it first.
+        ThisDevice::another_request(self, space, old).map(Some)
+    }
+
+    fn end_request(&self, space: SpaceId, request: RequestId) -> Result<(), NotChanged> {
+        ThisDevice::end_request(self, space, request)
     }
 }
 
@@ -521,6 +556,8 @@ impl SpaceLinks {
 
     /// Gives a link a new address. The old one opens nothing from then on. The files, the options, the title and the message stay.
     ///
+    /// When visitors can also send files, the new address takes them with the same limits. What came in through the old one stays where it is.
+    ///
     /// Example: Carl was a manager of the space and could copy each of its links. He was taken out this morning, and he may still have them.
     ///
     /// `password` is the one of the link, or another one, for a link that has a password.
@@ -562,6 +599,7 @@ impl SpaceLinks {
 
     fn with_new_address(&self, link: &Mine, password: Option<&str>) -> Result<MadeLink, LinkFault> {
         let row = &link.row;
+        // Before the question for the password: without the keys of the link no password helps.
         keys_of(link)?;
         match (&row.options.audience, row.password, password) {
             (Audience::People { .. } | Audience::Approval, _, _) => {
@@ -574,8 +612,8 @@ impl SpaceLinks {
                 _,
             ) => {}
         }
-        let request = match link.request() {
-            Some(SendBack::To(request)) => Some(request),
+        let old = match link.request() {
+            Some(SendBack::To(to)) => Some(to.request),
             Some(SendBack::No) => None,
             // The storage names a request that does not come from whoever made the link.
             Some(SendBack::Broken) | None => return Err(LinkFault::NoKeys(NoAddress::Broken)),
@@ -589,20 +627,58 @@ impl SpaceLinks {
         )
         .map_err(NotSealed)?;
         let (files, list) = self.store(new.own(), files.files)?;
+        let Some(old) = old else {
+            return self.moves(link, None, &mut new, (list, &files));
+        };
+        let to = self.storage.another_request(self.space, old);
+        let Some(to) = to.map_err(LinkFault::NoRequest)? else {
+            // Somebody has ended the request, or its time is up. A link that takes files needs one, so this link takes none from now on.
+            let link = self.takes_none(link)?;
+            return self.moves(&link, None, &mut new, (list, &files));
+        };
+        let made = self.moves(link, Some(&to), &mut new, (list, &files));
+        let over = match &made {
+            Ok(_) => old,
+            // Nobody knows which of the two addresses counts. Both requests stay, and "asked for" shows the one without a link.
+            Err(LinkFault::Storage(Fault::NoAnswer(NotDone::Unknown(_)))) => return made,
+            Err(_) => to.request,
+        };
+        // drop: no address shows this request any more. It stays in the list "asked for", and a person can end it there
+        drop(self.storage.end_request(self.space, over));
+        made
+    }
+
+    /// Visitors cannot send files with this link any more. The link as it is then.
+    fn takes_none(&self, link: &Mine) -> Result<Mine, LinkFault> {
+        if link.row.options.upload == Switch::Off {
+            return Ok(link.clone());
+        }
+        self.change(link, vec![LinkChange::Upload { to: Switch::Off }])?;
+        self.one(link.row.link)?.ok_or(LinkFault::Over)
+    }
+
+    /// Puts `new` in the place of `link`. It shows the files of `list`, and visitors send theirs to `request`.
+    fn moves(
+        &self,
+        link: &Mine,
+        request: Option<&SendTo>,
+        new: &mut NewLink,
+        (list, files): (PackId, &SharedList),
+    ) -> Result<MadeLink, LinkFault> {
         let wish = Wish {
             space: self.space,
-            kind: row.kind,
-            options: row.options.clone(),
+            kind: link.row.kind,
+            options: link.row.options.clone(),
             title: link.title.as_deref(),
             message: link.message.as_deref(),
-            request: request.as_deref(),
+            request,
             comments: None,
             wraps: Vec::new(),
         };
         let key = self.keys.newest()?;
         for _ in 0..IDS {
             let (change, parts) = new
-                .instead(&wish, list, &files, &key, &mut OsEntropy)
+                .instead(&wish, list, files, &key, &mut OsEntropy)
                 .map_err(NotSealed)?;
             match self.ask(link, change, Beside::Parts(&parts))? {
                 LinkUpdated::Rotated { .. } => {
