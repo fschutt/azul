@@ -130,7 +130,7 @@ impl Rounds for World {
         self.rounds.fetch_add(1, Ordering::SeqCst);
         let speak = self.servers.lock().unwrap().clone();
         if speak.is_empty() {
-            return Box::pin(std::future::ready(Round::Nobody(NoServers(
+            return Box::pin(std::future::ready(Round::Nobody(NoServers::List(
                 "a key is none".into(),
             ))));
         }
