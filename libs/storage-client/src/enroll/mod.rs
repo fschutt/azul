@@ -52,6 +52,7 @@ mod passkeys;
 mod person;
 mod renew;
 mod rules;
+mod sent_order;
 mod stop;
 mod take_out;
 mod way_back;
@@ -79,8 +80,7 @@ pub use invite::{
 pub use invited::{NewPerson, NotComing, PersonStands};
 pub use join::{NewDevice, NotLetIn, OtherAccount, SeenCode, Standing, TooOld, Vouched, CODE_LIFE};
 pub use members::{
-    delete_account, make_private, remove_member, resume_member, set_role, suspend_member,
-    GivenRole,
+    delete_account, make_private, remove_member, resume_member, set_role, suspend_member, GivenRole,
 };
 pub use new_account::NewAccount;
 pub use new_set::{NewSet, NoNewSet, SetCounts, SetSooner};
@@ -95,6 +95,7 @@ pub use rules::{
     delegate, end_delegation, open_escrow, set_admin_quorum, set_audit_key, set_escrow, set_rules,
     AdminOrder, Needs, NotOrdered, Sooner, ToSend, Until,
 };
+pub use sent_order::{NotTaken, SentOrder};
 pub use stop::{refuse, stop, NoStop};
 pub use take_out::{lock_without_new_key, NoLock, SignOut, TakeOut, Whom};
 pub use way_back::{OldDevices, WayBack, WayStanding};

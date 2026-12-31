@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 
 use azlin_keys::strong::recovery::{StrongCode, WayForm, WayOwner};
 use azlin_regbase::Way;
-use azlin_seams::{AccountKind, MemberId, Stamp};
-use azlin_teamlog::{Refusal, A_DAY, ONE_DEVICE_ALONE};
+use azlin_seams::{AccountKind, GroupId, MemberId, Stamp};
+use azlin_teamlog::{Op, Refusal, A_DAY, ONE_DEVICE_ALONE};
 use azlin_wire::{
     values::{List, Setting},
     verbs::TeamChange,
@@ -16,7 +16,7 @@ use super::{NewSet, NoNewSet, SetCounts, SetSooner};
 use crate::enroll::{
     company_test::{at, drawn, Company, ANNAS, A_STRANGERS, HOUR, LATER},
     members::{set_role, GivenRole},
-    person_key, NoEntry, OwnDevice, WayBack, WayStanding, WithKey,
+    person_key, NoEntry, OwnDevice, ToSend, WayBack, WayStanding, WithKey,
 };
 
 /// Carol writes to nobody else's account.
@@ -80,12 +80,24 @@ fn comes_back(
     printed: &NewSet,
     now: Stamp,
 ) -> Result<TeamChange, NoNewSet> {
+    match to_send(company, set, printed, now)? {
+        ToSend::Change(change) => Ok(change),
+        ToSend::InTheLog { entry } => panic!("it stands there already: {entry:?}"),
+    }
+}
+
+fn to_send(
+    company: &Company,
+    set: &NewSet,
+    printed: &NewSet,
+    now: Stamp,
+) -> Result<ToSend, NoNewSet> {
     let message = set.for_another().unwrap();
     let (log, none) = (company.servers.log(now), BTreeSet::new());
     let person = company.carol.person();
     let inside = WithKey::of(&log, company.carols(), person, &none, now).unwrap();
     let read = NewSet::read(&message, &inside).unwrap();
-    read.change(&printed.hash(), &inside, &mut drawn(43))
+    read.to_send(&printed.hash(), &inside, &mut drawn(43))
 }
 
 #[test]
@@ -139,6 +151,46 @@ fn without_a_passkey_it_counts_a_day_later() {
     assert_eq!(standing(until), WayStanding::Counts);
 }
 
+/// While the set was on its way, Anna has made a group. Carol's phone carries the set in, with her key, and Anna is not asked once more. When the
+/// answer of the servers gets lost and the phone does it again, it hears that the set is there.
+#[test]
+fn a_set_is_sent_although_the_log_went_on() {
+    let mut company = Company::of(AccountKind::Family);
+    let (now, new) = (at(LATER), new_paper(&company, 63));
+    let set = made(&company, &new, now);
+    let makes_a_group = |company: &mut Company, number: u8| {
+        let group = GroupId::from_bytes([number; 16]);
+        let order = Op::GroupCreate {
+            group,
+            parent: None,
+        };
+        let phone = company.anna.first_device();
+        company.servers.order(phone, vec![order], now);
+    };
+    makes_a_group(&mut company, 1);
+    let signed = beside(&company, &set, company.phone(), now);
+    makes_a_group(&mut company, 2);
+    let confirmed = company.on_the_phone(now, |inside| {
+        let yes = ANNAS.says_yes_to(&signed.hash());
+        signed.confirmed_by(yes, inside).unwrap()
+    });
+    let change = sent(&company, &confirmed, now);
+    let entry = change.entries.as_slice().first().unwrap();
+    assert_ne!(entry.entry, set.entry.entry, "it goes inside another entry");
+    company.servers.take(&change, now);
+
+    let team = company.servers.log(now).at(now);
+    assert_eq!(new.standing(&team), WayStanding::Counts);
+    let opened = new.person_key(&team, &company.servers.wraps, now);
+    assert!(opened.is_ok(), "her key is sealed to the new paper");
+    let again = to_send(&company, &confirmed, &set, now);
+    let Ok(ToSend::InTheLog { entry }) = again else {
+        panic!("{again:?}");
+    };
+    let stands = SetCounts::InTheLog { entry };
+    assert_eq!(counts(&company, &confirmed, now), stands);
+}
+
 /// The signature of somebody who does not stand above her changes nothing, and the program sees it by the time.
 #[test]
 fn a_member_beside_an_admin_changes_nothing() {
@@ -178,7 +230,8 @@ fn nobody_signs_twice_or_for_himself_and_only_her_device_sends_it() {
     let (log, none) = (company.servers.log(now), BTreeSet::new());
     let person = company.anna.person();
     let inside = WithKey::of(&log, company.phone(), person, &none, now).unwrap();
-    let not_hers = signed.change(&signed.hash(), &inside, &mut drawn(58)).err();
+    let not_hers = signed.to_send(&signed.hash(), &inside, &mut drawn(58));
+    let not_hers = not_hers.err();
     assert_eq!(not_hers, Some(NoNewSet::OtherDevice));
 }
 
@@ -222,14 +275,16 @@ fn a_message_that_is_no_set_is_not_shown() {
     };
     assert_eq!(read(&company, &both, now), Some(NoNewSet::NotASet));
 
-    // The log goes on, and the set stands at a place that is taken.
+    // She has made another set since then, so this one would take her new paper away.
     let other = made(&company, &new_paper(&company, 61), now);
     let change = sent(&company, &other, now);
     company.servers.take(&change, now);
     let late = read(&company, &good, at(LATER + HOUR));
     let is_late = matches!(
         late,
-        Some(NoNewSet::Entry(NoEntry::Refused(Refusal::Chain(_))))
+        Some(NoNewSet::Entry(NoEntry::Refused(
+            Refusal::ChangedSince { .. }
+        )))
     );
     assert!(is_late, "{late:?}");
 }

@@ -10,26 +10,31 @@
 //!    signs beside her ([`NewSet::sign_beside`]). When he also puts a finger on his passkey ([`NewSet::confirmed_by`]), the set
 //!    counts at once. Without that it counts a day later, and until then every device of hers and her old paper can stop it.
 //! 3. Anna's phone reads what Bob has signed, sees that it is the order of the paper that lies in her drawer, and sends it with her key,
-//!    sealed to that paper ([`NewSet::change`]).
+//!    sealed to that paper ([`NewSet::to_send`]).
+//!
+//! Others write into the log while the order is on its way. Anna's phone carries it in then, as any other order that several people have signed
+//! ([`AdminOrder`](super::AdminOrder)), and Bob is asked once.
 //!
 //! As soon as the set counts, the old paper is worth nothing, and the next key of the person is due ([`Renewed`](super::Renewed)).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use azlin_enroll::squares::{cut, What};
 use azlin_keys::strong::recovery::WayPublic;
-use azlin_regbase::{CosignedBy, PasskeyProof, Way};
+use azlin_regbase::{CosignedBy, PasskeyProof, Place, Way};
 use azlin_seams::{DeviceId, Entropy, Hash48, MemberId, Stamp};
-use azlin_teamlog::{entry_hash, Op, Refusal, Signer, Standing, TooLong, WayKeys};
+use azlin_teamlog::{entry_hash, Goes, IfSent, Op, Refusal, Signer, Standing, TooLong, WayKeys};
 use azlin_wire::{
+    body::Body,
     values::{List, Setting},
     verbs::{TeamChange, TeamEntry},
 };
 
 use super::{
-    entry::{signed_beside, Inside, NoEntry, Signed, WithKey},
+    entry::{signed_beside, Inside, NoEntry, WithKey},
     person::only_entries,
     renew::{set_of, with_her_key},
-    rules::text_of,
+    rules::{signed_beside_by, text_of, with_all_signatures, ToSend},
 };
 
 /// When a set of ways counts, by the signatures that it has.
@@ -41,6 +46,11 @@ pub enum SetCounts {
     From {
         time: Stamp,
         sooner: SetSooner,
+    },
+    /// It stands in the log already. [`TeamLog::became`](crate::signed_in::TeamLog::became) says whether it counts.
+    InTheLog {
+        /// The entry with it.
+        entry: Place,
     },
 }
 
@@ -57,7 +67,8 @@ pub enum SetSooner {
 /// Why there is no such set, or why this device does nothing with it.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NoNewSet {
-    /// [`NoEntry::Refused`] with [`Refusal::Chain`]: the log has gone on since the set was signed. It is made and signed again.
+    /// [`NoEntry::Refused`] with [`Refusal::ChangedSince`]: something about her or about somebody who has signed was changed since. The set is
+    /// made and signed again.
     #[error(transparent)]
     Entry(#[from] NoEntry),
     /// What came from somebody else is no set of ways, or there is something else beside it.
@@ -72,7 +83,7 @@ pub enum NoNewSet {
     /// Only the device that has made the set sends it.
     #[error("another device has made this set")]
     OtherDevice,
-    /// The set is of another paper than the one that was printed last. See [`NewSet::change`].
+    /// The set is of another paper than the one that was printed last. See [`NewSet::to_send`].
     #[error("this belongs to another paper than the one that you have printed last")]
     OtherSet,
 }
@@ -160,10 +171,27 @@ impl NewSet {
         Ok(only_entries(vec![self.entry.clone()])?)
     }
 
+    /// The set as rows of text, as [`AdminOrder::squares`](super::AdminOrder::squares) gives them. [`SentOrder`](super::SentOrder) reads them.
+    ///
+    /// # Errors
+    ///
+    /// It has too many signatures for a row of squares.
+    pub fn squares(&self) -> Result<Vec<String>, NoNewSet> {
+        let sent = self.for_another()?.write().map_err(|_| TooLong)?;
+        cut(What::Order, &sent).map_err(|_| TooLong.into())
+    }
+
     /// Whose ways these are. The program shows it before somebody signs beside.
     #[must_use]
     pub const fn whose(&self) -> MemberId {
         self.member
+    }
+
+    /// The people who have signed it, the person herself too.
+    #[must_use]
+    pub fn signed_by(&self, inside: &Inside<'_>) -> BTreeSet<MemberId> {
+        let beside = signed_beside_by(&self.entry, &inside.log);
+        beside.chain([self.member]).collect()
     }
 
     /// The device of the person that has made the set. The program shows its name: when Anna has just used another one, it was not
@@ -194,9 +222,15 @@ impl NewSet {
     ///
     /// The rules do not take the set.
     pub fn counts(&self, inside: &Inside<'_>) -> Result<SetCounts, NoEntry> {
-        let signed = self.tried(inside)?;
+        let after = match inside.if_sent(&self.entry) {
+            Ok(IfSent { after, .. }) => after,
+            Err(NoEntry::Refused(Refusal::CountedAlready { entry })) => {
+                return Ok(SetCounts::InTheLog { entry });
+            }
+            Err(why) => return Err(why),
+        };
         let hash = self.hash();
-        let mut waiting = signed.after.waiting();
+        let mut waiting = after.waiting();
         let Some(waiting) = waiting.find(|waiting| waiting.place.hash == hash) else {
             return Ok(SetCounts::AtOnce);
         };
@@ -246,6 +280,23 @@ impl NewSet {
         Ok(signed)
     }
 
+    /// The set with the signatures and passkeys of another copy as well, when two people who stand above her have to sign.
+    ///
+    /// # Errors
+    ///
+    /// `other` is a copy of another set ([`NoNewSet::OtherSet`]).
+    pub fn together_with(&self, inside: &Inside<'_>, other: &NewSet) -> Result<NewSet, NoNewSet> {
+        if self.entry.entry != other.entry.entry {
+            return Err(NoNewSet::OtherSet);
+        }
+        let both = NewSet {
+            entry: with_all_signatures(&self.entry, &other.entry)?,
+            ..self.clone()
+        };
+        both.counts(inside)?;
+        Ok(both)
+    }
+
     /// The set with the answer of a passkey, which was asked about [`NewSet::hash`].
     ///
     /// # Errors
@@ -272,7 +323,8 @@ impl NewSet {
     /// The set for the servers, with the key of the person sealed to everybody who has to have it afterwards. Only the device that has
     /// made the set does this: the key is sealed to ways that this device has drawn, and to nobody else's.
     ///
-    /// `printed` is the [`NewSet::hash`] that this device has kept together with the paper that lies in her drawer.
+    /// `printed` is the [`NewSet::hash`] that this device has kept together with the paper that lies in her drawer. When others have written into
+    /// the log since then, the set goes in as an entry of this device, as in [`AdminOrder::to_send`](super::AdminOrder::to_send).
     ///
     /// *Example.* Carol makes a set, the printer jams, and she throws the sheet away. She makes a second set and keeps that paper. Bob
     /// signs beside the first one by mistake. Without this check the paper in the bin would count, and the one in the drawer never.
@@ -280,23 +332,29 @@ impl NewSet {
     /// # Errors
     ///
     /// See [`NoNewSet`].
-    pub fn change(
+    pub fn to_send(
         &self,
         printed: &Hash48,
         inside: &WithKey<'_>,
         ent: &mut dyn Entropy,
-    ) -> Result<TeamChange, NoNewSet> {
+    ) -> Result<ToSend, NoNewSet> {
         if inside.own()?.id != self.made_by {
             return Err(NoNewSet::OtherDevice);
         }
         if self.hash() != *printed {
             return Err(NoNewSet::OtherSet);
         }
-        Ok(with_her_key(inside, self.tried(inside)?, ent)?)
-    }
-
-    fn tried(&self, inside: &Inside<'_>) -> Result<Signed, NoEntry> {
-        inside.tried(vec![self.entry.clone()])
+        let signed = match inside.if_sent(&self.entry) {
+            Err(NoEntry::Refused(Refusal::CountedAlready { entry })) => {
+                return Ok(ToSend::InTheLog { entry });
+            }
+            Err(why) => return Err(why.into()),
+            Ok(IfSent { goes, .. }) => match goes {
+                Goes::ByItself => inside.tried(vec![self.entry.clone()])?,
+                Goes::Carried => inside.carry(&self.entry, ent)?,
+            },
+        };
+        Ok(ToSend::Change(with_her_key(inside, signed, ent)?))
     }
 }
 
