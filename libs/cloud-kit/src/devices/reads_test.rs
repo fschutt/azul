@@ -1,9 +1,18 @@
 //! What a drive does when a file comes from somebody whom the lists do not know.
 
-use azlin_regbase::SignerId;
-use azlin_seams::{AccountId, ChainSeq, DeviceId, MemberId};
+use azlin_regbase::{Place, SignerId};
+use azlin_seams::{AccountId, ChainSeq, DeviceId, Hash48, MemberId, RestoreEpoch};
 
 use super::*;
+
+/// Entry `number` of any list.
+const fn entry(number: u64) -> Place {
+    Place {
+        seq: ChainSeq::new(number),
+        hash: Hash48::ZERO,
+        restores: RestoreEpoch::ZERO,
+    }
+}
 
 /// Phone `n`, of Carol's company or of this one, and the place at which it signed.
 fn writes(home: Home, n: u8) -> (Author, Position) {
@@ -14,15 +23,15 @@ fn writes(home: Home, n: u8) -> (Author, Position) {
         signer: SignerId::from_bytes([n; 48]),
     };
     let at = Position {
-        space_chain: ChainSeq::new(4),
-        team_log: ChainSeq::new(9),
+        space_chain: entry(4),
+        team_log: entry(9),
     };
     (author, at)
 }
 
 const OF_CAROL: Home = Home::Elsewhere {
     account: AccountId::from_bytes([2; 16]),
-    log: ChainSeq::new(5),
+    log: entry(5),
 };
 
 impl Gaps {
@@ -94,6 +103,6 @@ fn made_up_guests_do_not_fill_the_memory() {
 const fn elsewhere(log: u64) -> Home {
     Home::Elsewhere {
         account: AccountId::from_bytes([2; 16]),
-        log: ChainSeq::new(log),
+        log: entry(log),
     }
 }
