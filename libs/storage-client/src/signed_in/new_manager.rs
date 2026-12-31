@@ -254,6 +254,8 @@ impl NewManager {
         });
         match signed.needs(lists)? {
             Needs::People { have: now, .. } if now <= have => Err(NotNamed::DoesNotCount),
+            // An order of a space is never carried.
+            Needs::InTheLog { .. } => Err(NotNamed::EnoughSigned),
             Needs::People { .. } | Needs::Passkeys | Needs::Time { .. } | Needs::OnlySending => {
                 Ok(signed)
             }

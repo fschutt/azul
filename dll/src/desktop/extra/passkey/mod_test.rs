@@ -87,11 +87,11 @@ fn a_mocked_assertion_gives_the_prf_output_only_when_asked() {
 }
 
 #[test]
-fn a_passkey_the_allow_list_does_not_name_is_not_allowed() {
+fn a_passkey_the_allow_list_does_not_name_does_not_answer() {
     let mut options = get_options();
     options.allow_credentials = byte_list(&[b"other".as_slice(), b"cred".as_slice()]).expect("a list");
     assert_eq!(assertion_from(mocked(None, b"cred"), &options).status, PasskeyStatus::Ok);
-    assert_eq!(assertion_from(mocked(None, b"stranger"), &options).status, PasskeyStatus::NotAllowed);
+    assert_eq!(assertion_from(mocked(None, b"stranger"), &options).status, PasskeyStatus::NoPasskey);
 }
 
 /// `null` in the mock op is the person cancelling, and an armed store with nothing queued answers

@@ -12,8 +12,12 @@
 //! <config>/azul-storage/accounts/2/     another one, for example of the employer
 //! ```
 //!
-//! Everything here but [`Accounts::keep_only`], [`Accounts::is_open`], [`Accounts::trouble`] and [`Accounts::boards`] waits for the disk, the keychain or the network,
-//! so a worker calls it and never the window.
+//! While an account is open, a thread of its own renews the sign-in and makes the keys that are due ([`ThisDevice::key_round`]). Example: the
+//! person removes a stolen laptop. The laptop has the keys of all her drives, so this thread makes new ones at once, also for the drives that no
+//! window shows. When it could not, the bar over the drive says so, and it tries again.
+//!
+//! Everything here but [`Accounts::keep_only`], [`Accounts::is_open`], [`Accounts::trouble`], [`Accounts::keys`] and [`Accounts::boards`] waits for
+//! the disk, the keychain or the network, so a worker calls it and never the window.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -25,16 +29,18 @@ use std::{
         Arc, Mutex, MutexGuard, PoisonError,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use azcloud_kit::{
-    devices::{here, AccountFolder, Fault, Here, StorageAddress, ThisDevice},
+    devices::{here, AccountFolder, Fault, Here, KeyClock, KeyRound, StorageAddress, ThisDevice, WhyNow},
     space::SpaceDrive,
     state::StateDir,
+    sync::session::device_name,
 };
 use azlin_client::{first::Way, Boards, ClientSettings, ClientVersion, Limits, NoLink, NotDone, Platform};
 use azlin_contract::silent::{Network, Pace};
+use azlin_seams::OsEntropy;
 use azlin_wire::refuse::{Forbidden, Refusal, WhyForbidden, WhyNoAccount};
 use azul_appkit::l10n::{Phrase, Text};
 use azul_storage::{
@@ -90,12 +96,11 @@ impl From<Fault> for NotOpen {
             Fault::Keychain(KeyringError::Unavailable) => NotOpen::Stays(Text::key("azdrive-keyring-unavailable")),
             Fault::Drive(why) => no_drive(&why),
             Fault::NoAnswer(ref answer) => match why_no_account(answer) {
-                Some(why) => NotOpen::Stays(Text::key(match why {
-                    WhyNoAccount::NobodyPaid => "azdrive-account-not-paid",
-                    WhyNoAccount::InvitationUnknown => "azdrive-account-invite-unknown",
-                    WhyNoAccount::InvitationUsed => "azdrive-account-invite-used",
-                    WhyNoAccount::InvitationOver => "azdrive-account-invite-over",
-                })),
+                Some(WhyNoAccount::NobodyPaid) => NotOpen::Stays(Text::key("azdrive-account-not-paid")),
+                Some(WhyNoAccount::InvitationUnknown) => NotOpen::Stays(Text::key("azdrive-account-invite-unknown")),
+                Some(WhyNoAccount::InvitationUsed) => NotOpen::Stays(Text::key("azdrive-account-invite-used")),
+                Some(WhyNoAccount::InvitationOver) => NotOpen::Stays(Text::key("azdrive-account-invite-over")),
+                Some(WhyNoAccount::SofterRules { .. }) => NotOpen::Stays(because("azdrive-account-not-open", &why.to_string())),
                 // A person or a program has to do something first, for example install an update.
                 None if answer.is_final() => NotOpen::Stays(because("azdrive-account-not-open", &why.to_string())),
                 None => NotOpen::Later(Text::key("azdrive-account-offline")),
@@ -117,6 +122,8 @@ impl From<Fault> for NotOpen {
             | Fault::NoCredential(_)
             | Fault::BadCredential(_)
             | Fault::NotOpened(_)
+            | Fault::OtherKind { .. }
+            | Fault::NoRestore(_)
             | Fault::Passkey(_)
             | Fault::NotLetIn(_)
             | Fault::NotTakenOut(_)
@@ -193,13 +200,21 @@ struct Seat<D> {
     held: Mutex<Option<Held<D>>>,
     /// Why the account that is open does not work any more.
     trouble: Mutex<Option<NotOpen>>,
+    /// How its keys stand. `None` until the first round.
+    keys: Mutex<Option<KeyRound>>,
 }
 
 struct Held<D> {
     turn: u64,
     device: D,
-    /// Its end tells the thread that looks after the account to stop.
-    _looks: Sender<()>,
+    /// To the thread that looks after the account. Its end tells the thread to stop.
+    asks: Sender<Asks>,
+}
+
+/// What the thread that looks after an account does before it is time.
+enum Asks {
+    /// Somebody was taken out, so all keys that he had are due.
+    NewKeys,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -213,6 +228,8 @@ trait Closes: Clone + Send + 'static {
     fn close(self);
     /// Renews the sign-in when it is time.
     fn look(&self) -> Result<(), NotOpen>;
+    /// Makes the keys that are due.
+    fn key_round(&self) -> KeyRound;
 }
 
 impl Closes for ThisDevice {
@@ -223,6 +240,10 @@ impl Closes for ThisDevice {
     fn look(&self) -> Result<(), NotOpen> {
         self.ready().map_err(NotOpen::from)
     }
+
+    fn key_round(&self) -> KeyRound {
+        ThisDevice::key_round(self, &device_name())
+    }
 }
 
 impl<D: Closes> Seat<D> {
@@ -231,7 +252,14 @@ impl<D: Closes> Seat<D> {
             turn: AtomicU64::new(0),
             held: Mutex::new(None),
             trouble: Mutex::new(None),
+            keys: Mutex::new(None),
         }
+    }
+
+    /// What was said of the account before counts no more.
+    fn forgets(&self) {
+        *locked(&self.trouble) = None;
+        *locked(&self.keys) = None;
     }
 
     /// What is open, or what `make` opens now, and the turn in which it is open. One caller opens it, and the others wait for him.
@@ -249,11 +277,11 @@ impl<D: Closes> Seat<D> {
             None => {}
         }
         let device = make()?;
-        *locked(&self.trouble) = None;
+        self.forgets();
         *held = Some(Held {
             turn,
             device: device.clone(),
-            _looks: self.looks_after(device.clone(), turn),
+            asks: self.looks_after(device.clone(), turn),
         });
         Ok((device, turn))
     }
@@ -270,25 +298,53 @@ impl<D: Closes> Seat<D> {
         let turn = self.turn.load(Ordering::SeqCst);
         if let Some(over) = held.take_if(|open| open.turn != turn) {
             over.device.close();
-            *locked(&self.trouble) = None;
+            self.forgets();
         }
     }
 
-    /// Renews the sign-in as long as it is open.
-    fn looks_after(self: &Arc<Self>, device: D, turn: u64) -> Sender<()> {
-        let (stops, stopped) = channel::<()>();
+    /// Somebody was taken out on this computer. The thread that looks after the account makes the new keys, so the person does not wait for them.
+    fn makes_new_keys(&self) {
+        if let Some(open) = &*locked(&self.held) {
+            // drop: without the thread the account is closed, and whoever opens it next makes a round
+            drop(open.asks.send(Asks::NewKeys));
+        }
+    }
+
+    /// Renews the sign-in and makes the keys that are due, as long as the account is open.
+    fn looks_after(self: &Arc<Self>, device: D, turn: u64) -> Sender<Asks> {
+        let (asks, asked) = channel();
         let seat = Arc::clone(self);
         thread::spawn(move || {
-            while stopped.recv_timeout(LOOKS) == Err(RecvTimeoutError::Timeout) {
+            let is_over = || seat.turn.load(Ordering::SeqCst) != turn;
+            let mut clock = KeyClock::new(Instant::now(), &mut OsEntropy);
+            loop {
+                let why = match asked.recv_timeout(LOOKS.min(clock.wait(Instant::now()))) {
+                    Ok(Asks::NewKeys) => WhyNow::TookOut,
+                    Err(RecvTimeoutError::Timeout) => WhyNow::Clock,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                };
                 let looked = device.look();
-                if seat.turn.load(Ordering::SeqCst) != turn {
+                // Whoever closes the account begins the next turn first and then clears what was said. So nothing of this turn comes after that.
+                let mut trouble = locked(&seat.trouble);
+                if is_over() {
                     return;
                 }
                 // That nobody answers is said by the work that needs an answer.
-                *locked(&seat.trouble) = looked.err().filter(|why| matches!(why, NotOpen::Stays(_)));
+                *trouble = looked.err().filter(|why| matches!(why, NotOpen::Stays(_)));
+                drop(trouble);
+                if why == WhyNow::Clock && !clock.wait(Instant::now()).is_zero() {
+                    continue;
+                }
+                let round = device.key_round();
+                clock.went(&round, Instant::now());
+                let mut keys = locked(&seat.keys);
+                if is_over() {
+                    return;
+                }
+                *keys = Some(round.since(keys.take(), why));
             }
         });
-        stops
+        asks
     }
 }
 
@@ -463,6 +519,16 @@ impl Accounts {
                 self.boards().close(account);
             }
         }
+    }
+
+    /// A person or a computer was taken out of the open account `account`: its keys, and those of all its spaces, are made anew now.
+    pub(crate) fn makes_new_keys(&self, account: &str) {
+        self.seat(account).makes_new_keys();
+    }
+
+    /// How the keys of the open account `account` stand.
+    pub(crate) fn keys(&self, account: &str) -> Option<KeyRound> {
+        locked(&self.seat(account).keys).clone()
     }
 
     /// Why the open account `account` does not work any more: the person took this computer out on another one, for example.

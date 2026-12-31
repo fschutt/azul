@@ -43,13 +43,15 @@ pub struct Passkey {
     pub _reserved: u8,
 }
 
-/// How a `create` or `get` ended. The names are the DOMException names a browser throws.
+/// How a `create` or `get` ended. The names are the DOMException names a browser throws. `NoPasskey` and `TimedOut` are two
+/// cases of `NotAllowedError` that Windows and Android tell apart and a browser does not.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PasskeyStatus {
     /// The authenticator answered.
     Ok,
-    /// `NotAllowedError`: the person cancelled, the time ran out, or no passkey answered.
+    /// `NotAllowedError`: the person cancelled. On Apple platforms and in a browser also: none of the passkeys that may answer is
+    /// here.
     NotAllowed,
     /// `AbortError`: the app called `Passkey::cancel`.
     Abort,
@@ -68,6 +70,10 @@ pub enum PasskeyStatus {
     Unknown,
     /// This build or platform offers no passkeys.
     NotAvailable,
+    /// None of the passkeys that may answer is on this device, or for a `create`: no authenticator is there that can make one.
+    NoPasskey,
+    /// Nobody answered before the time was over.
+    TimedOut,
 }
 
 /// WebAuthn `userVerification` (and `authenticatorSelection.userVerification`).

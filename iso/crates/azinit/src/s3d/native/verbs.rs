@@ -12,7 +12,8 @@ use azlin_regbase::ClientVersion;
 use azlin_registry::dispatch::spaces::Message;
 use azlin_wire::question::Question;
 use azlin_wire::verbs::{
-    Adding, Hello, LinkUpdating, LogEntryKind, LogWanted, Reading, RecordsOf, WhichSpaces,
+    Adding, Hello, LinkUpdating, LogEntryKind, LogWanted, ObjectClass, Reading, RecordsOf, Wanted,
+    WhichSpaces,
 };
 use futures::StreamExt;
 
@@ -186,12 +187,25 @@ impl<S: Store> Inner<S> {
             Question::PackCommit(ask) => {
                 packs::pack_commit(self.enter(guest, &ask).await?, ask).await
             }
-            Question::ObjectGet(ask) => {
-                objects::object_get(self.enter(guest, &ask).await?, ask).await
-            }
-            Question::ObjectList(ask) => {
-                objects::object_list(self.enter(guest, &ask).await?, ask).await
-            }
+            // what came in through a request needs another right than the files of the space
+            Question::ObjectGet(ask) => match &ask.object {
+                Wanted::Drop { .. } => {
+                    objects::request_file_get(self.enter(guest, &ask).await?, ask).await
+                }
+                Wanted::Pack { .. } | Wanted::Repository { .. } | Wanted::Restore { .. } => {
+                    objects::object_get(self.enter(guest, &ask).await?, ask).await
+                }
+            },
+            Question::ObjectList(ask) => match ask.class {
+                ObjectClass::Drop => {
+                    let allowed = self.enter(guest, &ask).await?;
+                    objects::object_list::<S, may::Change>(allowed, ask).await
+                }
+                ObjectClass::Pack | ObjectClass::Repository | ObjectClass::Records => {
+                    let allowed = self.enter(guest, &ask).await?;
+                    objects::object_list::<S, may::Read>(allowed, ask).await
+                }
+            },
             Question::ObjectDelete(ask) => {
                 objects::object_delete(self.enter(guest, &ask).await?, body).await
             }
