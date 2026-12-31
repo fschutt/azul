@@ -360,9 +360,10 @@ fn not_taken<S: Store>(why: NotTaken) -> Result<Reply<S>, Refused> {
 fn told<S: Store>(why: Refused, hears: Hears) -> Result<Reply<S>, Refused> {
     match (hears, why) {
         (Hears::OnlyThatItIsThere, Refused::Full { .. }) => not_taken(NotTaken::TooManyBytes),
-        (Hears::OnlyThatItIsThere, Refused::Unpaid | Refused::ReadOnly | Refused::Shut) => {
-            not_taken(NotTaken::Over)
-        }
+        (
+            Hears::OnlyThatItIsThere,
+            Refused::Unpaid | Refused::ReadOnly | Refused::Shut | Refused::ShutElsewhere,
+        ) => not_taken(NotTaken::Over),
         (Hears::All | Hears::OnlyThatItIsThere, why) => Err(why),
     }
 }

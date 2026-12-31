@@ -1,0 +1,14 @@
+# row: RESTORE-GET
+# why: a server that is behind says that the storage was never set back, and the first entry of a new account is refused for good
+# killers: azinit:s3d::native::restores::tests::whoever_opens_an_account_gets_the_record_first
+# replay: iso/scripts/mutants.sh --patch iso/mutants/never-set-back-from-behind.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/native/restores.rs
++++ b/iso/crates/azinit/src/s3d/native/restores.rs
+@@ -37,7 +37,6 @@
+     allowed: Allowed<S, super::allowed::may::Anybody>,
+     ask: RestoreGet,
+ ) -> Result<Reply<S>, Refused> {
+-    allowed.catch_up().await?;
+     match allowed.restore(ask.number).await? {
+         Some(record) => {
+             let found = RestoreFound::Here;

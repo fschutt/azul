@@ -1,4 +1,4 @@
-//! What the verbs need of the node, in one trait: the rows of the control database, the metadata group, the
+//! What the verbs need of the node, in one trait: the rows of the registry, the metadata group, the
 //! disks, and the part of all of it that one account may use at a time. [`NodeStore`] is the node. The tests
 //! have a second one, whose metadata group and disks they can take away.
 
@@ -16,7 +16,7 @@ use azlin_mesh::Id;
 use azlin_proto::placement::sign::MapTrust;
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
-use azlin_regbase::{AccountId, AnchorSet, LeaderTime, Place as PlaceInLog, SignerId};
+use azlin_regbase::{AccountId, AnchorSet, LeaderTime, MetaGroupId, Place as PlaceInLog, SignerId};
 use azlin_registry::check::SignedWith;
 use azlin_registry::dispatch::team_log::{team_now, NoTeam};
 use azlin_registry::dispatch::Checks;
@@ -29,7 +29,7 @@ use bytes::Bytes;
 use futures::Stream;
 use tokio::sync::mpsc;
 
-use super::account::{Account, Around, Home, Move};
+use super::account::Account;
 use super::allowed::{By, May, Said, Seen, Whether};
 use super::answer::Ended;
 use super::limits::{Fair, Share};
@@ -38,13 +38,13 @@ use super::names::{Bucket, Place, Shelf};
 use super::operator::Desks;
 use super::pay::Prices;
 use super::proofs::Proofs;
-use super::room::Used;
-use crate::s3d::control::Looked;
 use crate::s3d::feed::Feed;
 use crate::s3d::group_signs::GroupSigns;
 use crate::s3d::map::Signed;
 use crate::s3d::memory::cache::Reader;
 use crate::s3d::memory::pressure::{Begin, Body};
+use crate::s3d::meta::db::MetaError;
+use crate::s3d::meta::registry::account;
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use crate::s3d::meta::registry::look::{self, Looked as LookedAt};
 use crate::s3d::meta::registry::member::{AskedPaper, Paper};
@@ -87,9 +87,6 @@ pub enum Standing {
     Draining,
     /// The operator took it out of the cluster.
     Left,
-    /// It has not heard from the control database for so long that an account may have been closed
-    /// meanwhile. It reads and does not write.
-    RowsTooOld,
 }
 
 /// An account asks faster than its share, for so many seconds more.
@@ -109,20 +106,27 @@ pub trait Store: Send + Sync + 'static {
     /// One body that moves. Its place is free again when this is dropped.
     type Turn: Send + Sync + 'static;
 
-    /// The account that has this bucket. One that was deleted is there, and closed ([`Account::of`]). `NotThere`: this
-    /// node has no row for it. It can be an account of another cluster, or one that was made a second ago, so that says
+    /// The account, as this server has read it now. One that is closed is there and says so. `NotThere`: this server has
+    /// read of none with this number. It can be one of another storage, or one that was made a second ago, so that says
     /// nothing against whoever asks.
-    fn account(&self, bucket: &Bucket) -> Read<Account>;
+    fn account(&self, account: &AccountId) -> impl Future<Output = Read<Account>> + Send;
 
-    /// Asks the control database once more, for example for an account that was made a second ago. The answer says
-    /// whether it could be asked.
-    fn look_again(&self) -> impl Future<Output = Looked> + Send;
+    /// The metadata group that has the account. `NotThere`: see [`Store::account`].
+    fn group_of(&self, account: &AccountId) -> impl Future<Output = Read<MetaGroupId>> + Send;
 
     fn standing(&self) -> Standing;
 
     /// Whether somebody may do something, by the rows that this server has read. That it cannot read them is
     /// `NotKnown`, and never a yes or a no.
     fn may(&self, whether: &Whether) -> impl Future<Output = Read<May>> + Send;
+
+    /// The same, with the account that has what the question is about, from the same state. It is the one that the
+    /// registry names: when Bob asks for a file of Anna, it is hers. `None`: he may not, it is about no account, or this
+    /// server has not read of it.
+    fn enters(
+        &self,
+        whether: &Whether,
+    ) -> impl Future<Output = Read<(May, Option<Account>)>> + Send;
 
     /// The identity keys that vouch for credentials now: those of the newest signed map that this server or its registry has. As long as there
     /// is no map at all, [`AnchorSet::from`] says so.
@@ -252,8 +256,6 @@ pub trait Store: Send + Sync + 'static {
         size: ByteSize,
     ) -> impl Future<Output = Option<Self::Turn>> + Send;
 
-    fn used(&self, bucket: &Bucket) -> impl Future<Output = Result<Used, NodeError>> + Send;
-
     /// The row of an object for somebody. The leader looks up whether he may see it in the state that the row comes from: this server can be
     /// behind him, and would show Bob a file that is newer than the entry that took him out.
     fn row_for(
@@ -340,6 +342,18 @@ fn counted_as(who: &Share) -> Cow<'_, str> {
     }
 }
 
+/// What a look into this server's copy of the registry says. "It could not be read" never becomes "it is not there".
+fn read_of<T>(what: &str, read: Result<Option<T>, MetaError>) -> Read<T> {
+    match read {
+        Ok(Some(rows)) => Read::Known(rows),
+        Ok(None) => Read::NotThere,
+        Err(why) => {
+            log::warn!(target: "azlin::native", "azlin/1: {what} cannot be read now: {why}");
+            Read::NotKnown(Why::Unreadable)
+        }
+    }
+}
+
 /// The node itself.
 pub struct NodeStore {
     node: Arc<Node>,
@@ -372,36 +386,14 @@ impl Store for NodeStore {
     type Seat = KeySlot;
     type Turn = WriteSlot;
 
-    fn account(&self, bucket: &Bucket) -> Read<Account> {
-        let state = self.node.control.get();
-        if state.snap.block.is_none() {
-            // it has not heard from the control database since its start
-            return Read::NotKnown(Why::NoAnswer);
-        }
-        let name = bucket.as_str();
-        match state.bucket(name) {
-            None => Read::NotThere,
-            Some(row) => {
-                let around = Around {
-                    home: if state.snap.moved_away(name) {
-                        Home::Elsewhere
-                    } else {
-                        Home::Here
-                    },
-                    moves: if state.snap.move_frozen(name, row.block_id) {
-                        Move::Runs
-                    } else {
-                        Move::No
-                    },
-                    frozen_at: state.frozen_bytes(name).map(ByteSize::new),
-                };
-                Read::Known(Account::of(row, around, self.now()))
-            }
-        }
+    async fn account(&self, account: &AccountId) -> Read<Account> {
+        let read = account::account(&self.node.sm, *account, self.now()).await;
+        read_of("an account", read)
     }
 
-    async fn look_again(&self) -> Looked {
-        self.node.control.refresh_now().await
+    async fn group_of(&self, account: &AccountId) -> Read<MetaGroupId> {
+        let read = account::group_of(&self.node.sm, *account).await;
+        read_of("which group has an account", read)
     }
 
     fn standing(&self) -> Standing {
@@ -409,10 +401,8 @@ impl Store for NodeStore {
             Standing::Left
         } else if self.node.draining.load(Ordering::Relaxed) {
             Standing::Draining
-        } else if self.node.control.is_fresh() {
-            Standing::Works
         } else {
-            Standing::RowsTooOld
+            Standing::Works
         }
     }
 
@@ -425,6 +415,11 @@ impl Store for NodeStore {
                 Read::NotKnown(Why::Unreadable)
             }
         }
+    }
+
+    async fn enters(&self, whether: &Whether) -> Read<(May, Option<Account>)> {
+        let read = account::enters(&self.node.sm, whether.clone(), self.now()).await;
+        read_of("a right", read.map(Some))
     }
 
     async fn identity_keys(&self) -> Read<AnchorSet> {
@@ -582,7 +577,7 @@ impl Store for NodeStore {
         }
         match self.standing() {
             Standing::Left | Standing::Draining => Load::Full,
-            Standing::Works | Standing::RowsTooOld => {
+            Standing::Works => {
                 let (free, all) = (self.shares.writes.free(), self.shares.writes.total());
                 match free {
                     0 => Load::Full,
@@ -644,11 +639,6 @@ impl Store for NodeStore {
             Begin::Yes => place,
             Begin::NotNow => None,
         }
-    }
-
-    async fn used(&self, bucket: &Bucket) -> Result<Used, NodeError> {
-        let used = self.node.quota_used(bucket.as_str()).await;
-        used.map_err(|why| NodeError::Internal(why.to_string()))
     }
 
     async fn row_for(&self, whether: &Whether, place: &Place) -> Result<RowSays, NodeError> {

@@ -11,7 +11,7 @@ fn writes(home: Home, n: u8) -> (Author, Position) {
         home,
         member: MemberId::from_bytes([3; 16]),
         device: DeviceId::from_bytes([n; 16]),
-        signer: SignerId::from_bytes([n; 32]),
+        signer: SignerId::from_bytes([n; 48]),
     };
     let at = Position {
         space_chain: ChainSeq::new(4),
@@ -21,7 +21,7 @@ fn writes(home: Home, n: u8) -> (Author, Position) {
 }
 
 const OF_CAROL: Home = Home::Elsewhere {
-    account: AccountId::from_bytes([2; 32]),
+    account: AccountId::from_bytes([2; 16]),
     log: ChainSeq::new(5),
 };
 
@@ -93,7 +93,7 @@ fn made_up_guests_do_not_fill_the_memory() {
 
 const fn elsewhere(log: u64) -> Home {
     Home::Elsewhere {
-        account: AccountId::from_bytes([2; 32]),
+        account: AccountId::from_bytes([2; 16]),
         log: ChainSeq::new(log),
     }
 }
