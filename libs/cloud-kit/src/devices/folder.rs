@@ -5,10 +5,12 @@
 //! | `account/account.json` | the line of the storage with the number of the account, and the spaces that this computer knows. No secret. |
 //! | `account/credential` | what the servers gave last. It names a key of this computer and is worth nothing without that key. |
 //! | `account/people.json` | for which people that this person has invited the six words were compared. No secret. |
+//! | `account/person-key` | the public key of the person. When somebody takes this computer out, it seals to this key what exists only here |
 //! | `account/client/` | the client: which entries and heads it has seen, and which uploads are on their way |
 //! | `account/spaces/<number>/` | the copy of the index of one space |
 //! | `account/months/` | the orders and the months of the account, sealed with a key in the keychain ([`months`](super::months)) |
 //! | `account-left/` | the same after somebody has signed out here, until it is deleted |
+//! | `account-erased/<device>/` | what a computer that was taken out does, and what it has sealed ([`taken_out`](super::taken_out)) |
 //! | the keychain ([`AccountFolder::with_keys`]) | the keys of this computer, and a new account or a new person until the servers have it |
 
 use std::{
@@ -19,11 +21,12 @@ use std::{
 };
 
 use azlin_client::{
-    enroll::{NewAccount, NoEntry, OwnDevice},
+    enroll::{NewAccount, NoEntry, NoKeys, OwnDevice},
     first::{begin, AccountAddress, AccountNumber, AzlinText, Begun, StorageAddress, Way},
     Client, ClientSettings, NoStart, NotDone, Trouble,
 };
-use azlin_seams::{MemberId, SpaceId};
+use azlin_keys::strong::{KeyBundle, StrongKeys, StrongPublic};
+use azlin_seams::{DeviceId, MemberId, SpaceId};
 use azul_storage::{
     footprint::KeyEntry,
     keyring::{KeyringNamespace, KeyringStore},
@@ -37,15 +40,17 @@ use super::fault::Fault;
 use crate::{
     lock::{HeldLock, LockDir},
     shared::SharedKeyring,
-    state::{create_private_dir, read_json, write_json, StateDir},
+    state::{create_private_dir, read_json, write_atomic, write_json, StateDir},
     vault::{LocalVault, VaultSeal},
 };
 
 const DIR: &str = "account";
 const LEFT: &str = "account-left";
+const ERASED: &str = "account-erased";
 const RECORD: &str = "account.json";
 const CREDENTIAL: &str = "credential";
 const PEOPLE: &str = "people.json";
+const PERSON: &str = "person-key";
 const CLIENT: &str = "client";
 const SPACES: &str = "spaces";
 const LOCKS: &str = "locks";
@@ -275,6 +280,13 @@ impl Record {
     }
 }
 
+/// Whose folder it is ([`AccountFolder::is_of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum IsOf {
+    This,
+    Another,
+}
+
 /// Which secret of the account.
 #[derive(Clone, Copy)]
 enum Named {
@@ -364,6 +376,33 @@ impl AccountFolder {
 
     pub(super) fn people(&self) -> PathBuf {
         self.dir().join(PEOPLE)
+    }
+
+    /// Keeps the public key of the person, for the day on which somebody takes this computer out. No server gives it a key any more then.
+    pub(super) fn keeps_person_key(&self, newest: &KeyBundle) -> Result<(), Fault> {
+        let keys = StrongKeys::from_bundle(newest).and_then(|keys| keys.public());
+        let public = keys.map_err(NoKeys::from)?.to_bytes();
+        let file = self.dir().join(PERSON);
+        if std::fs::read(&file).is_ok_and(|kept| kept == public) {
+            return Ok(());
+        }
+        write_atomic(&file, &public, true).map_err(|why| Fault::Computer(why.to_string()))
+    }
+
+    /// The public key of the person, as this computer has seen it last. `None`: it has never read her keys, or the file is damaged.
+    pub(super) fn person_key(&self) -> Option<StrongPublic> {
+        let kept = std::fs::read(self.dir().join(PERSON)).ok()?;
+        StrongPublic::from_bytes(&kept).ok()
+    }
+
+    /// Where the computers that were taken out here have a folder each. It lies beside the folder of the account, because that one is deleted.
+    pub(super) fn erased(&self) -> PathBuf {
+        self.state.path().join(ERASED)
+    }
+
+    /// Whether `other` lies in the folder of this program's own files, or the other way round.
+    pub(super) fn overlaps(&self, other: &Path) -> bool {
+        self.state.overlaps(other)
     }
 
     /// What was paid for `address`, as this computer has it, and its name.
@@ -700,6 +739,20 @@ impl AccountFolder {
                     .delete(&self.entry(named, &address))
                     .map_err(Fault::Keychain)
             })
+    }
+
+    /// Whether the folder still belongs to this computer as `device`. Somebody can have signed out here since, and come in anew as another one.
+    pub(super) fn is_of(&self, address: &AccountAddress, device: DeviceId) -> Result<IsOf, Fault> {
+        match self.record()? {
+            Some(there) if there.stage == Stage::In && there.address.account == address.account => {
+            }
+            Some(_) | None => return Ok(IsOf::Another),
+        }
+        // Without its keys it can only be this one: a new one writes its keys before the record.
+        Ok(match self.secret(Named::Device, address)? {
+            Some(kept) if OwnDevice::from_secret_bytes(&kept)?.id() != device => IsOf::Another,
+            Some(_) | None => IsOf::This,
+        })
     }
 
     /// The keys of this computer.
