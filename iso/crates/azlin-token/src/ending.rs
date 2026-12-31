@@ -618,6 +618,15 @@ pub async fn end<H: HttpPost>(
         "update checkouts set status = 'reversed', claim_key = null where id = ? and status = 'approved'",
         args![checkout],
     ));
+    if on == On::NoApp {
+        let at = azlin_proto::time::day_start(now.get());
+        tx.push(azlin_proto::private::stmts::payment_without_money(
+            at,
+            checkout,
+            ENDED,
+            NOBODY_FETCHED,
+        ));
+    }
     books.biz.commit(&tx).await.map_err(|e| match e {
         TxError::Failed(e) => Refused::Db(e),
         TxError::Refused(_) => Refused::Moved,
@@ -738,6 +747,21 @@ async fn noted<H: HttpPost>(
         .map_err(|e| HranaError::Protocol(format!("the note of an ended order: {e}")))?;
     done.due_cents = due(order, done.value_cents);
     Ok(Some(done))
+}
+
+/// The kind of an event that ends a plan, and its reason when no app came for the months.
+const ENDED: &str = "recurring_cancelled";
+const NOBODY_FETCHED: &str = "no app fetched its months";
+
+/// Whether the order `id` ended because no app came for its months. An app says that to the person: his payment was in order.
+pub(crate) async fn nobody_fetched<H: HttpPost>(
+    biz: &Client<H>,
+    id: &str,
+) -> Result<bool, HranaError> {
+    let sql =
+        "select 1 as n from payment_events where checkout_id = ? and kind = ? and reason = ? limit 1";
+    let rows = biz.query(sql, args![id, ENDED, NOBODY_FETCHED]).await?;
+    Ok(!rows.is_empty())
 }
 
 /// Whether the order `id` was ended by hand.

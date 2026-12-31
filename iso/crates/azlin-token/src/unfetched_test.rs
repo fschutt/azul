@@ -2,10 +2,12 @@
 
 use std::sync::{Arc, Mutex};
 
+use serde_json::{json, Value};
+
 use super::*;
 use crate::ending::tests::{with_stripe, Calls};
 use crate::sqlite_db::{sqlite_service, Sqlite};
-use crate::tests::ready;
+use crate::tests::{post, ready};
 
 const DAY: i64 = 86_400;
 /// The day on which the plans of these tests begin.
@@ -115,6 +117,30 @@ fn a_deleted_account_is_not_charged_again() {
     assert_eq!((shown.value_cents, shown.due_cents), (PRICE, PRICE));
     assert_eq!(w.tick(86), Vec::<String>::new());
     assert_eq!(w.calls.lock().unwrap().len(), calls.len(), "once");
+}
+
+/// His laptop was in a drawer for two months. RED when the app can only say that the payment went back: that looks like a fault of his bank.
+#[test]
+fn who_comes_back_reads_why_his_plan_ended() {
+    let w = World::new();
+    let asks = |id: &str| {
+        let body = json!({"checkout_id": id, "issue_key": "ik", "key_id": "100GB/2026", "blinded": ["AA=="]});
+        let request = post("/v1/tokens/issue", &body.to_string());
+        let answer = ready(crate::blind::issue(&w.svc, &request, START + 90 * DAY));
+        let refusal = answer.err().expect("a refusal");
+        let said: Value = serde_json::from_slice(&refusal.body).expect("a body");
+        (refusal.status, said["error"].as_str().map(String::from))
+    };
+    for id in ["ck_1", "ck_2"] {
+        w.plan(id);
+        w.charges(id, 30);
+    }
+    assert_eq!(w.tick(56), Vec::<String>::new());
+    assert_eq!(asks("ck_1"), (409, Some("nobody_fetched".to_string())));
+    // the bank took the money of this one back
+    w.plan("ck_3");
+    w.db.exec("update checkouts set status = 'reversed' where id = 'ck_3'");
+    assert_eq!(asks("ck_3"), (409, Some("not_paid".to_string())));
 }
 
 /// RED when the plan of somebody ends who still uses his account.
