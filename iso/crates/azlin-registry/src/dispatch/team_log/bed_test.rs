@@ -23,12 +23,12 @@ use azlin_seams::{
     AccountKind, ByteCount, ChainSeq, Hash48, MemberKind, RestoreEpoch, SetVerifier,
 };
 use azlin_teamlog::{
-    account_number, canonical_of, entry_bytes, entry_hash, invite_hash, AccountRandom,
-    DecodedEntry, InviteSecret, NextMemberKeys, Op, PasskeyParty, PublicKeys, Role, Signer,
-    TeamState, WayKeys, Which, Wipe, TEAM_LOG_DOMAIN,
+    account_number, canonical_of, entry_bytes, entry_hash, invite_hash, names_hash, AccountRandom,
+    CarriedOrder, DecodedEntry, InviteSecret, NextMemberKeys, Op, OpName, PasskeyParty, PublicKeys,
+    Role, Signer, TeamState, WayKeys, Which, Wipe, TEAM_LOG_DOMAIN,
 };
 use azlin_wire::ids::Voucher;
-use azlin_wire::values::{Envelope, List, Setting, Signatures, TeamEntryBytes};
+use azlin_wire::values::{Envelope, List, SealedNames, Setting, Signatures, TeamEntryBytes};
 use azlin_wire::verbs::{
     CalledDamaged, KeyOf, KeysOf, MissingWrap, SpaceKeyGet, TeamChange, TeamEntry, WrapAdded,
     WrapKind, WrappedKey,
@@ -64,6 +64,7 @@ pub const ALICES_PAPER: u8 = 4;
 /// The key that she makes after her laptop was stolen.
 pub const ALICES_NEXT_KEY: u8 = 5;
 pub const ALICES_NEW_PAPER: u8 = 6;
+pub const ALICES_TABLET: u8 = 7;
 
 pub const BOB: u8 = 11;
 pub const BOBS_LAPTOP: u8 = 12;
@@ -79,6 +80,8 @@ pub const COMPANY: u8 = 31;
 pub const SALES: u8 = 41;
 /// The key of the group "europe".
 pub const EUROPE: u8 = 42;
+/// The key of a program that signs for the account, when somebody has let it in with a `delegate` entry.
+pub const A_PROGRAM: u8 = 51;
 
 const RANDOM: AccountRandom = AccountRandom::from_bytes([0x5a; AccountRandom::LEN]);
 
@@ -148,6 +151,8 @@ pub struct Says {
     pub along: Vec<u8>,
     pub finger: Finger,
     pub op: Op,
+    /// The sealed name that goes along, for an order that gives somebody a name.
+    pub called: Option<Vec<u8>>,
 }
 
 pub fn says(by: u8, op: Op) -> Says {
@@ -156,6 +161,7 @@ pub fn says(by: u8, op: Op) -> Says {
         along: Vec::new(),
         finger: Finger::Nobodys,
         op,
+        called: None,
     }
 }
 
@@ -164,6 +170,15 @@ pub fn alice_says(op: Op) -> Says {
     Says {
         finger: Finger::Alices,
         ..says(ALICES_LAPTOP, op)
+    }
+}
+
+/// Who signs beside the signer: a device, or whoever has the paper in his hand.
+fn beside(by: u8) -> CosignedBy {
+    match signer(by) {
+        Signer::Device(device) => CosignedBy::Device { device },
+        Signer::Recovery { member, way } => CosignedBy::Recovery { member, way },
+        other => panic!("nobody signs along like that: {other:?}"),
     }
 }
 
@@ -292,6 +307,7 @@ impl Bed {
             ALICES_PAPER,
             ALICES_NEXT_KEY,
             ALICES_NEW_PAPER,
+            ALICES_TABLET,
             BOB,
             BOBS_LAPTOP,
             BOBS_PAPER,
@@ -300,6 +316,7 @@ impl Bed {
             COMPANY,
             SALES,
             EUROPE,
+            A_PROGRAM,
         ];
         let keys: BTreeMap<u8, Keys> = all.map(|number| (number, Keys::of(number))).into();
         let mut fx = Fixture::new();
@@ -745,6 +762,77 @@ impl Bed {
         }
     }
 
+    /// The device `by` puts an order of one entry behind the newest one, byte for byte as it was signed. `said` is what was signed there. Whoever
+    /// signed it stands beside the new entry, the first signer too.
+    pub fn carries(&self, by: u8, said: &Says, order: &TeamChange, now: u64) -> TeamChange {
+        let [signed] = order.entries.as_slice() else {
+            panic!("one entry carries one order");
+        };
+        let inside = CarriedOrder::read(signed.entry.as_bytes()).expect("one that can be carried");
+        let first = Cosigner {
+            by: beside(said.by),
+            signatures: self.signs(said.by, inside.as_bytes()),
+        };
+        let all = signed.cosigners.as_slice().iter().cloned().chain([first]);
+        let new = Says {
+            called: said.called.clone(),
+            ..says(by, Op::OrderCarry { order: inside })
+        };
+        let (entry, _, _) = self.entry(self.end, self.account, &new, now);
+        let entry = TeamEntry {
+            cosigners: List::new(all.collect()).expect("a few signers"),
+            passkeys: signed.passkeys.clone(),
+            ..entry
+        };
+        TeamChange {
+            entries: List::new(vec![entry]).expect("one entry"),
+            ..order.clone()
+        }
+    }
+
+    /// The signature of a device or a paper under the bytes of an entry.
+    fn signs(&self, by: u8, bytes: &[u8]) -> SignatureSet {
+        let text = canonical_of(bytes).expect("the name of the format is in front");
+        let entropy = &mut *self.entropy.borrow_mut();
+        let set = self.known(by).sign.sign(&TEAM_LOG_DOMAIN, text, entropy);
+        set.expect("a signature")
+    }
+
+    fn signs_as(&self, by: u8) -> Signer {
+        match by {
+            A_PROGRAM => Signer::DelegateKey(self.public(by).signer().id()),
+            _ => signer(by),
+        }
+    }
+
+    /// A program may give these orders for the account. Without one it may do nothing any more.
+    pub fn program_may(&self, ops: &[OpName]) -> Op {
+        Op::Delegate {
+            key: self.public(A_PROGRAM).signer().clone(),
+            ops: ops.iter().copied().collect(),
+            expires: None,
+        }
+    }
+
+    /// A second paper for Alice, with her key for it. She signs with her laptop.
+    pub fn alice_prints_another_paper(&self, along: &[u8], now: u64) -> TeamChange {
+        let order = Says {
+            along: along.to_vec(),
+            ..says(
+                ALICES_LAPTOP,
+                self.ways_numbered(2, ALICE, ALICES_NEW_PAPER),
+            )
+        };
+        let for_it = self.wrap(
+            ALICES_LAPTOP,
+            ALICE,
+            WrapKind::Recovery,
+            1,
+            ALICES_NEW_PAPER,
+        );
+        self.change(vec![order], vec![for_it], now)
+    }
+
     /// One entry behind `end`, with its number and its hash.
     pub fn entry(
         &self,
@@ -763,24 +851,16 @@ impl Bed {
             prev,
             at: at(signed),
             epoch: self.restores,
-            signer: signer(says.by),
+            signer: self.signs_as(says.by),
             op: says.op.clone(),
-            names: None,
+            names: says.called.as_deref().map(names_hash),
         });
         let bytes = bytes.expect("a short entry");
-        let text = canonical_of(&bytes).expect("the name of the format is in front");
-        let sign = |by: u8| -> SignatureSet {
-            let entropy = &mut *self.entropy.borrow_mut();
-            let set = self.known(by).sign.sign(&TEAM_LOG_DOMAIN, text, entropy);
-            set.expect("a signature")
-        };
         let along = says.along.iter().map(|by| Cosigner {
-            by: CosignedBy::Device {
-                device: device(*by),
-            },
-            signatures: sign(*by),
+            by: beside(*by),
+            signatures: self.signs(*by, &bytes),
         });
-        let signatures = sign(says.by).as_bytes().to_vec();
+        let signatures = self.signs(says.by, &bytes).as_bytes().to_vec();
         let hash = entry_hash(&bytes);
         let passkeys = match says.finger {
             Finger::Nobodys => Vec::new(),
@@ -790,7 +870,10 @@ impl Bed {
             cosigners: List::new(along.collect()).expect("a few signers"),
             signatures: Signatures::new(signatures).expect("one set of signatures"),
             passkeys: List::new(passkeys).expect("one passkey at most"),
-            names: Setting::Unset,
+            names: match &says.called {
+                Some(name) => Setting::Is(SealedNames::new(name.clone()).expect("a short name")),
+                None => Setting::Unset,
+            },
             entry: TeamEntryBytes::new(bytes.clone()).expect("a short entry"),
         };
         (entry, seq, hash)

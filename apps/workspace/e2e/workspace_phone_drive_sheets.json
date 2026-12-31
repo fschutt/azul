@@ -323,7 +323,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Removes the file request, the bucket and the folder from the app. Nothing changes on the server."
+        "text": "Removes the file request and the bucket from the app. Nothing changes on the server."
       },
       {
         "op": "assert_response",

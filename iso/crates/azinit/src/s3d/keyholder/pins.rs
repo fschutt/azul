@@ -12,7 +12,8 @@
 //!   metadata disk). At the start every copy that is good counts, and of each number the highest.
 //! - **No old copy stays.** A place that did not take the newest numbers loses the ones that it has, and gets the newest at the next look
 //!   ([`Pins::catch_up`]). An example: the mirror took "key 5" and then breaks, key 5 is revoked, and the first disk burns. The mirror's
-//!   copy would be the only one then, and it would bring key 5 back.
+//!   copy would be the only one then, and it would bring key 5 back. The older copy gets another name ([`OUTDATED`]). It says nothing
+//!   about the keys there, and it still says that this server had numbers, also when a store that was taken over calls the server new.
 //! - **Missing is a no.** A server that has the database and no numbers does not begin with zeros ([`Pinned::Missing`]). Only a server that
 //!   has taken part in no cluster yet begins, and it writes that down before it reads its first map.
 //! - **Only this server writes it.** The file has a tag from the server's seed and its number. A file of another server, or one that
@@ -29,12 +30,25 @@ use azlin_proto::placement::{ClusterMap, ServerId};
 use azlin_regbase::{KeyEpoch, MapMark, MetaGroupId};
 use azlin_registry::canon::{from_slice, to_vec};
 use azlin_registry::keys::{EpochPin, KeyPins, KeyRows, Pinned};
+use serde::{Deserialize, Serialize};
 
 use crate::s3d::map::MapState;
-use crate::util::durable::DurableFile;
+use crate::util::durable::{rename_synced, DurableFile};
 
 /// The name of the file, in each place that keeps one.
 pub const FILE: &str = "group-keys.pins";
+
+/// The name that a copy gets when newer numbers are on another disk and not on this one. A disk that is full takes no new file, and still
+/// takes a new name.
+pub const OUTDATED: &str = "group-keys.pins.outdated";
+
+/// Whether `folder` says that this server had numbers. A folder that cannot be looked at may say so.
+#[must_use]
+pub fn were_in(folder: &Path) -> bool {
+    [FILE, OUTDATED]
+        .iter()
+        .any(|name| folder.join(name).try_exists().unwrap_or(true))
+}
 
 /// The first bytes of the file, and what its tag is for.
 const LABEL: &str = "azlin node key pins v1";
@@ -44,7 +58,8 @@ const TAG: usize = 64;
 const FILE_MAX: u64 = 1024;
 
 /// Whether this server has taken part in the cluster before this start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Before {
     /// It has no log, no database and no map.
     New,
@@ -88,9 +103,32 @@ struct State {
 }
 
 /// The numbers could not be written in any place, so they do not count and neither does what raised them.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 #[error("the numbers of the group's keys are not on a disk: {0}")]
 pub struct NotKept(String);
+
+impl NotKept {
+    /// For somebody who asks for the numbers over a line, or who has rows that do not read.
+    #[must_use]
+    pub fn because(why: impl std::fmt::Display) -> NotKept {
+        NotKept(why.to_string())
+    }
+}
+
+/// Whoever remembers the numbers of the keys. The state machine says which keys the database has before an entry about one of them counts.
+pub trait Remembers: Send + Sync {
+    /// The numbers rise to `rows`, and are on a disk when this returns.
+    ///
+    /// # Errors
+    /// They are on no disk. The entry is tried again later.
+    fn remember(&self, rows: &KeyRows) -> Result<(), NotKept>;
+}
+
+impl Remembers for Pins {
+    fn remember(&self, rows: &KeyRows) -> Result<(), NotKept> {
+        self.looked_at(rows).map(drop)
+    }
+}
 
 /// The numbers of this server and the places where they lie.
 pub struct Pins {
@@ -121,7 +159,7 @@ impl Pins {
             crate::event!(
                 log::Level::Error,
                 "group_keys",
-                "this server does not know which keys of the metadata group were given out: {why}. It opens no key and lets nobody in"
+                "this server does not know which keys of the metadata group were given out: {why}. It opens no key and lets nobody in. Take it out of the map and let it join as a new server, with another number"
             );
         }
         pins.now = Mutex::new(now);
@@ -251,16 +289,25 @@ impl Pins {
         let mut behind = Vec::new();
         for (place, why) in failed {
             // the newest numbers are on another disk by now
-            match DurableFile::secret(place).remove() {
+            let renamed = match kept {
+                // a copy there says the same: no map has named this server
+                Kept::NotNamed => Ok(()),
+                Kept::Numbers(_) => rename_synced(place, &place.with_file_name(OUTDATED)),
+            };
+            let renamed = match renamed {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                other => other,
+            };
+            match renamed {
                 Ok(()) => crate::event!(
                     log::Level::Warn,
                     "group_keys",
-                    "one copy of the numbers of the group's keys is not written, and the older one there is removed: {why}"
+                    "one copy of the numbers of the group's keys is not written, and the older one there does not count any more: {why}"
                 ),
                 Err(stays) => crate::event!(
                     log::Level::Error,
                     "group_keys",
-                    "one copy of the numbers of the group's keys is an old one, and it can be neither written ({why}) nor removed ({stays}). Replace that disk before the other one"
+                    "one copy of the numbers of the group's keys is an old one, and it can be neither written ({why}) nor renamed ({stays}). Replace that disk before the other one"
                 ),
             }
             behind.push(place.clone());
@@ -316,13 +363,21 @@ impl Pins {
             Kept::NotNamed => None,
         });
         let named = numbers.reduce(|so_far, pins| so_far.raised_to(&pins));
-        let kept = match (named, bad.first(), good.first(), before) {
-            (Some(pins), _, _, _) => Kept::Numbers(pins),
+        let mut outdated = self.places.iter().map(|p| p.with_file_name(OUTDATED));
+        let outdated = outdated.find(|p| p.try_exists().unwrap_or(true));
+        let kept = match (named, bad.first(), outdated, good.first(), before) {
+            (Some(pins), _, _, _, _) => Kept::Numbers(pins),
             // what stood in it may have been numbers
-            (None, Some(why), _, _) => return lost(why.clone()),
-            (None, None, Some(_), _) => Kept::NotNamed,
-            (None, None, None, Before::New) => Kept::NotNamed,
-            (None, None, None, Before::Known) => {
+            (None, Some(why), _, _, _) => return lost(why.clone()),
+            (None, None, Some(older), _, _) => {
+                return lost(format!(
+                    "the newest numbers were on a disk that is gone, and {} is older",
+                    older.display()
+                ))
+            }
+            (None, None, None, Some(_), _) => Kept::NotNamed,
+            (None, None, None, None, Before::New) => Kept::NotNamed,
+            (None, None, None, None, Before::Known) => {
                 return lost(format!(
                     "the file {FILE} is gone, and this server was in the cluster before"
                 ))

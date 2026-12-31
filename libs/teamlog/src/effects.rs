@@ -19,7 +19,8 @@ use crate::devices::Device;
 use crate::groups::Group;
 use crate::members::Member;
 use crate::ops::{
-    AppName, GroupKind, GroupRole, GroupState, NextGroupKey, Op, OpName, PolicyScope, Which, Wipe,
+    AppName, GroupKind, GroupRole, GroupState, NameOf, Names, NextGroupKey, Op, OpName,
+    PolicyScope, Which, Wipe,
 };
 use crate::state::{Delegation, EntitlementFacts, PendingOpen, RefusedKey};
 use crate::waiting::{WaitEnd, Waiting};
@@ -92,6 +93,11 @@ pub struct Notice {
 /// Caller: `apply.rs` (the notice of every applied entry).
 pub fn subject_of(op: &Op) -> (Subject, Audience) {
     let subject = match op {
+        Op::OrderCarry { order } => return subject_of(&order.says().op),
+        Op::Rename { who } => match who {
+            NameOf::Member { member } => Subject::Member(*member),
+            NameOf::Device { device } => Subject::Device(*device),
+        },
         Op::Genesis { owner, .. } => Subject::Member(*owner),
         Op::DeviceAdd { device, .. }
         | Op::DeviceRefuse { device, .. }
@@ -241,6 +247,13 @@ pub enum RegistryDelta {
     },
     /// A `reg_device` row, whole.
     Device(Device),
+    /// The name of a device, after a `rename`. The rest of its row stays as it was, also the entry that brought it.
+    DeviceName {
+        /// The device.
+        device: DeviceId,
+        /// The sealed name.
+        name: Names,
+    },
     /// A `reg_group` row, whole.
     Group(Group),
     /// `reg_group.kind`, `state` and `ends_at` of a group, and the position of the entry in `log_seq`:

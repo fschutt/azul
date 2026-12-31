@@ -1,0 +1,25 @@
+# row: ACCOUNT-ROW
+# why: bytes that cannot be counted are none, and the account stores its whole plan a second time
+# killers: azinit:s3d::meta::registry::account::tests::bytes_that_cannot_be_read_are_not_zero
+# replay: iso/scripts/mutants.sh --patch iso/mutants/uncounted-bytes-are-none.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/meta/registry/account.rs
++++ b/iso/crates/azinit/src/s3d/meta/registry/account.rs
+@@ -86,7 +86,7 @@
+     let Some(row) = rows.account(id).map_err(|error| rows.why(error))? else {
+         return Ok(None);
+     };
+-    let stored = rows.stored(id).map_err(|error| rows.why(error))?;
++    let stored = rows.stored(id).unwrap_or_default();
+     let bucket = Bucket::of(id);
+     let own = counted(db.held(bucket.as_str()), "what an account has")?;
+     let retained = counted(db.retained(bucket.as_str()), "what an account has deleted")?;
+@@ -99,8 +99,7 @@
+ }
+ 
+ fn counted(read: Read<u64>, what: &str) -> Result<u64, MetaError> {
+-    read.required(what)
+-        .map_err(|why| MetaError::Unread(why.to_string()))
++    Ok(read.required(what).unwrap_or(0))
+ }
+ 
+ #[cfg(test)]

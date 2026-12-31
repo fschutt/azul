@@ -24,6 +24,7 @@ use azlin_seams::{
 };
 
 use crate::account::AccountRandom;
+use crate::carry::CarriedOrder;
 use crate::devices::PublicKeys;
 use crate::members::AppSpec;
 use crate::passkeys::PasskeyKey;
@@ -189,11 +190,15 @@ pub enum OpName {
     AccountDelete,
     /// `member_resume`: somebody who was suspended comes back.
     MemberResume,
+    /// `order_carry`: brings in an order that was signed when the log stood at an earlier place.
+    OrderCarry,
+    /// `rename`: another name for a person or a device.
+    Rename,
 }
 
 impl OpName {
     /// Every op, each once, in the order of the authority table.
-    pub const ALL: [OpName; 32] = [
+    pub const ALL: [OpName; 34] = [
         OpName::Genesis,
         OpName::DeviceAdd,
         OpName::DeviceRemove,
@@ -226,6 +231,8 @@ impl OpName {
         OpName::Stop,
         OpName::AccountDelete,
         OpName::MemberResume,
+        OpName::OrderCarry,
+        OpName::Rename,
     ];
 
     /// The word of the op on the wire (`app` for every app op).
@@ -263,6 +270,8 @@ impl OpName {
             OpName::Stop => "stop",
             OpName::AccountDelete => "account_delete",
             OpName::MemberResume => "member_resume",
+            OpName::OrderCarry => "order_carry",
+            OpName::Rename => "rename",
         }
     }
 
@@ -486,6 +495,25 @@ impl fmt::Debug for InviteSecret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("InviteSecret(***)")
     }
+}
+
+/// Who or what gets another name.
+///
+/// Implements planning/architecture.md section 5.9 (`rename`).
+///
+/// Caller: `Op::Rename`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum NameOf {
+    /// A person or an app. Example: Anna Huber marries and is Anna Maier now.
+    Member {
+        /// The member.
+        member: MemberId,
+    },
+    /// A device. Example: "Laptop 2" becomes "Laptop in the office".
+    Device {
+        /// The device.
+        device: DeviceId,
+    },
 }
 
 /// Which devices a `device_remove` takes out.
@@ -947,9 +975,43 @@ pub enum Op {
         /// The subject.
         member: MemberId,
     },
+    /// `order_carry`: an order that several people have signed goes in, although others have written into the log meanwhile.
+    /// The device of one of them signs this entry, and beside it stand the signatures and the passkeys of all of them, over
+    /// the order. What it does is what the order in it does ([`Op::order_in_it`]).
+    ///
+    /// Example: Anna sends Bob an order at ten, he signs it at noon, and at eleven a trainee was invited.
+    OrderCarry {
+        /// The signed bytes of the order.
+        order: CarriedOrder,
+    },
+    /// `rename`: a person or a device gets another name. The new name is sealed and stands beside the entry, as in every
+    /// other one with a name.
+    ///
+    /// A member does not change his own name. Example: Mallory calls himself "Anna Huber", and Bob shares a folder with the
+    /// wrong one. So whoever may change the role of a member also says what he is called. A person names her own devices, and
+    /// nobody else does.
+    Rename {
+        /// Who gets the name.
+        who: NameOf,
+    },
 }
 
 impl Op {
+    /// The order that this one brings in, when it is an `order_carry`. Every other one is the order itself.
+    ///
+    /// Whoever shows an entry or sends a notice about it asks for this. [`RawEntry::order_in_it`](crate::RawEntry::order_in_it)
+    /// says also who signed it first.
+    ///
+    /// Implements planning/architecture.md section 5.9 (`order_carry`).
+    ///
+    /// Caller: whoever shows an entry, sends a notice about it, or asks what an entry does.
+    pub fn order_in_it(&self) -> &Op {
+        match self {
+            Op::OrderCarry { order } => &order.says().op,
+            op => op,
+        }
+    }
+
     /// Who or what the names beside this order are about; `None`: the order names nobody, and an entry with one
     /// signs no names.
     ///
@@ -967,6 +1029,11 @@ impl Op {
                 Some(About::Device(*device))
             }
             Op::GroupCreate { group, .. } | Op::GroupRename { group } => Some(About::Group(*group)),
+            Op::Rename { who } => Some(match who {
+                NameOf::Member { member } => About::Member(*member),
+                NameOf::Device { device } => About::Device(*device),
+            }),
+            Op::OrderCarry { order } => order.says().op.names_about(),
             Op::DeviceRemove { .. }
             | Op::MemberRole { .. }
             | Op::MemberSuspend { .. }
@@ -1035,6 +1102,8 @@ impl Op {
             Op::Stop { .. } => OpName::Stop,
             Op::AccountDelete => OpName::AccountDelete,
             Op::MemberResume { .. } => OpName::MemberResume,
+            Op::OrderCarry { .. } => OpName::OrderCarry,
+            Op::Rename { .. } => OpName::Rename,
         }
     }
 }

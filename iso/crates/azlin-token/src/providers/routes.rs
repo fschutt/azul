@@ -1087,7 +1087,7 @@ pub(crate) async fn end_plan<H: HttpPost>(
             &e,
         ));
     }
-    end_recurring(svc, &c.id, "ended by the operator", now, None).await
+    end_recurring(svc, &c.id, "its order has ended", now, None).await
 }
 
 async fn end_recurring<H: HttpPost>(

@@ -17,7 +17,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use azcloud_kit::{
     devices::{
         connect, here, AccountFolder, AnswerSeen, AzlinText, CameIn, Colleague, ColleagueStands, Compared, Decided, Fault, GivenRole, Here, Invitation,
-        InvitedAs, Invitee, Name, NameIs, Needs, NotChanged, PersonComing, RightStands, SharedAs, SharedWith, Sooner, ThisDevice,
+        InvitedAs, Invitee, Later, LaterIs, Name, NameIs, Needs, NotChanged, PersonComing, RightStands, SharedAs, SharedWith, Sooner, ThisDevice,
     },
     state::OutFile,
 };
@@ -35,8 +35,8 @@ use crate::this_program;
 const DIGITS: usize = 8;
 
 static USAGE: &str = "azdrive cloud people [invite --name NAME [--mail ADDRESS] [--as member|guest] --out FILE | let-in --code-file FILE [--words WORDS] \
-                      [--out FILE] | withdraw PERSON --yes | role PERSON owner|admin|member|guest --yes | suspend PERSON --yes | remove PERSON --yes | \
-                      come ...]. Nothing was done";
+                      [--out FILE] | withdraw PERSON --yes | role PERSON owner|admin|member|guest --yes | suspend PERSON --yes | resume PERSON --yes | \
+                      remove PERSON --yes | come ...]. Nothing was done";
 
 /// Whether somebody lacks a key now, or has one that he must not have any more. Then the program looks after the keys next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +49,8 @@ pub(super) enum Keys {
 pub(super) fn people(device: &ThisDevice, args: &Args) -> Result<(Output, Keys)> {
     let words: Vec<&str> = args.rest().iter().map(String::as_str).collect();
     let keys = match words.as_slice() {
-        ["suspend" | "remove", _] => Keys::ToLookAfter,
+        // Whoever goes on lacks the keys that were made in the meantime.
+        ["suspend" | "resume" | "remove", _] => Keys::ToLookAfter,
         _ => Keys::AreGood,
     };
     Ok((does(device, args, &words)?, keys))
@@ -74,9 +75,13 @@ fn does(device: &ThisDevice, args: &Args, words: &[&str]) -> Result<Output> {
         }
         ["suspend", said] => {
             let (member, name) = person(device, said)?;
-            let warns = format!("this locks every device of {name} out. No order ends it: whoever is suspended can only be removed afterwards");
-            asked(args, &warns)?;
+            asked(args, &format!("this locks every device of {name} out until an owner or an administrator runs azdrive cloud people resume"))?;
             said_of(member, &name, "is suspended", device.suspend_person(member)?)
+        }
+        ["resume", said] => {
+            let (member, name) = person(device, said)?;
+            asked(args, &format!("this lets {name} go on with the devices, groups and rights of before"))?;
+            said_of(member, &name, "is no longer suspended", device.resume_person(member)?)
         }
         ["remove", said] => {
             let (member, name) = person(device, said)?;
@@ -112,17 +117,31 @@ fn list(device: &ThisDevice) -> Result<Output> {
                 ColleagueStands::Suspended => ("suspended", ", suspended"),
             };
             let me = if row.is_me { ", you" } else { "" };
-            text.push_str(&format!("{} ({}), {}{me}{says}\n", name_of(row), row.member, row.role));
+            let (later, says_later): (Vec<Value>, Vec<String>) = row.later.iter().map(comes_later).unzip();
+            text.push_str(&format!("{} ({}), {}{me}{says}{}\n", name_of(row), row.member, row.role, says_later.concat()));
             json!({
                 "member": row.member.to_string(),
                 "name": row.name.as_ref().map(Name::as_str),
                 "role": row.role.to_string(),
                 "stands": stands,
                 "is_me": row.is_me,
+                "later": later,
             })
         })
         .collect();
     Ok((json!({"ok": true, "people": rows}), text))
+}
+
+/// An order that waits, for example `; from 2027-01-02T09:00:00Z on: out of the account`.
+fn comes_later(later: &Later) -> (Value, String) {
+    let from = azul_storage::time::iso8601(later.from.as_secs());
+    let (is, role, says) = match later.is {
+        LaterIs::Role(role) => ("role", Some(role.to_string()), role.to_string()),
+        LaterIs::Suspended => ("suspended", None, String::from("suspended")),
+        LaterIs::In => ("in", None, String::from("no longer suspended")),
+        LaterIs::Out => ("out", None, String::from("out of the account")),
+    };
+    (json!({"is": is, "role": role, "from": from}), format!("; from {from} on: {says}"))
 }
 
 /// A name for a text. Somebody without one is no empty line.
@@ -185,7 +204,7 @@ fn said_of(member: MemberId, name: &str, done: &str, decided: Decided) -> Result
     }
 }
 
-fn missing(needs: Needs) -> String {
+pub(super) fn missing(needs: Needs) -> String {
     match needs {
         Needs::People { have, need } => format!("{have} of {need} people have signed this, and azdrive cannot ask the others for it: use AzDrive"),
         Needs::Passkeys => String::from("this takes a passkey, and azdrive cannot ask for one: use AzDrive"),
@@ -198,6 +217,7 @@ fn missing(needs: Needs) -> String {
             }
         }
         Needs::OnlySending => String::from("the order was made and not sent"),
+        Needs::InTheLog { .. } => String::from("this is done already"),
     }
 }
 

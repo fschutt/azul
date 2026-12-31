@@ -1,6 +1,5 @@
 //! What the bridge says about mails that stay in the storage, and how it asks for the line of the other computer.
 
-use azcloud_kit::devices::Fault;
 use azlin_regbase::DropId;
 use azul_storage::{keyring::MemoryKeyring, testing::TempDir};
 
@@ -41,6 +40,17 @@ fn a_mail_on_its_way_is_no_news_and_one_that_stopped_in_the_middle_is() {
     assert_eq!(said.len(), 2, "a mail that is in its folder is never said: {said:?}");
     assert!(said[0].contains("only 1 of its 3 pieces"), "{}", said[0]);
     assert!(told.news(&late).is_empty());
+}
+
+#[test]
+fn what_is_wrong_with_the_keys_is_said_once_while_it_lasts() {
+    let mut told = Told::default();
+    let waits = || Some(String::from("a manager has to be on"));
+    assert_eq!(told.keys(None), None);
+    assert_eq!(told.keys(waits()), waits());
+    assert_eq!(told.keys(waits()), None);
+    assert_eq!(told.keys(None), None);
+    assert_eq!(told.keys(waits()), waits(), "it came back");
 }
 
 #[test]

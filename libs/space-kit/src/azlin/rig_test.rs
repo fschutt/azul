@@ -54,7 +54,6 @@ pub(super) enum Next {
 }
 
 /// What the servers have. They have the same, besides those that lie.
-#[derive(Default)]
 struct Server {
     rows: Vec<Shown>,
     /// What the server with this number shows instead. A device asks server 0 first, and the next one when it doubts that.
@@ -72,6 +71,23 @@ struct Server {
     read_from_the_beginning: usize,
     /// So many records were sent.
     sent: usize,
+}
+
+impl Server {
+    /// A new storage: no record, no pack, and nobody has put a copy back.
+    const fn new() -> Server {
+        Server {
+            rows: Vec::new(),
+            lies: BTreeMap::new(),
+            restore: RestoreEpoch::ZERO,
+            in_packs: None,
+            packs: BTreeMap::new(),
+            next: VecDeque::new(),
+            hidden: Vec::new(),
+            read_from_the_beginning: 0,
+            sent: 0,
+        }
+    }
 }
 
 struct Lists {
@@ -162,7 +178,7 @@ impl Room {
     /// The persons with these numbers may write from the beginning on.
     pub(super) fn with(people: &[u8]) -> Arc<Room> {
         Arc::new(Room {
-            server: Mutex::new(Server::default()),
+            server: Mutex::new(Server::new()),
             lists: Mutex::new(Lists {
                 persons: people.iter().map(|number| (*number, None)).collect(),
                 changes: Vec::new(),

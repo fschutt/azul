@@ -8,7 +8,8 @@ use azlin_regbase::{CosignedBy, SignerId, Way};
 use azlin_seams::{ChainSeq, DeviceId, GroupId, MemberId, Stamp};
 use azlin_teamlog::rows::{is_in, is_in_everyone, GroupRow, NoRow, RowId, RowWay, Shown, TeamRows};
 use azlin_teamlog::{
-    GroupKind, MemberState, Op, OpName, RawEntry, Role, Signer, TeamState, WaySet, MAX_GROUP_DEPTH,
+    GroupKind, MemberKeyNow, MemberState, Op, OpName, RawEntry, Role, Signer, TeamState, WaySet,
+    MAX_GROUP_DEPTH,
 };
 use azlin_wire::limits::{PROOF_ENTRIES_MOST, PROOF_MOST, PROOF_ROWS_MOST};
 use azlin_wire::values::{List, Setting, TeamStateRow, TreePlace, TreeRows};
@@ -105,6 +106,7 @@ pub fn show<E>(
         WhoIs::Member { member } => {
             if team.member(member).is_some() {
                 answer.needs([Need::Member(*member)])?;
+                answer.his_key(rows, *member)?;
             } else {
                 answer.has.nobody = Some(RowId::Member(*member));
             }
@@ -144,6 +146,13 @@ pub(crate) struct Has {
     nobody: Option<RowId>,
 }
 
+/// Whether something still fitted into the answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Room {
+    Taken,
+    Full,
+}
+
 pub(crate) struct Answer<'a, E> {
     pub(crate) team: &'a TeamState,
     /// The answer is a proof without rows, about an entry at this place. Roles that somebody got later are left out, and the
@@ -171,7 +180,9 @@ impl<E> Answer<'_, E> {
                     let mut places = self.team.places_of_device(&id);
                     let (came, _) = places.next().ok_or(NotShown::NoEntry { what })?;
                     open.push(Need::Member(device.member));
-                    self.back_from(came, what, &mut open, |entry| brings_device(&entry.op, id))?;
+                    self.back_from(came, what, &mut open, |entry| {
+                        brings_device(entry.op.order_in_it(), id)
+                    })?;
                 }
                 Need::Member(_) | Need::Device(_) => {}
                 Need::Key { id, before } => self.what_a_key_may(id, before, &mut open)?,
@@ -199,7 +210,9 @@ impl<E> Answer<'_, E> {
             }
             let is_new = role.is_none();
             if is_new {
-                self.back_from(place, what, open, |entry| brings_member(&entry.op, id))?;
+                self.back_from(place, what, open, |entry| {
+                    brings_member(entry.op.order_in_it(), id)
+                })?;
             }
             if !has_joined && then.state == MemberState::Active {
                 has_joined = true;
@@ -222,6 +235,29 @@ impl<E> Answer<'_, E> {
         Ok(())
     }
 
+    /// The entry that names his newest key, for whoever wants to seal something to him.
+    ///
+    /// When there is no room for it, it is left out. The answer then still says whether he is there, and to the one who asks
+    /// his key is not known. An older key or one that is due is of no use to anybody, so those are not shown.
+    fn his_key(&mut self, rows: &TeamRows, id: MemberId) -> Result<(), NotShown<E>> {
+        let from = match self.team.member_key_now(&id) {
+            MemberKeyNow::Good { at, .. } => at,
+            MemberKeyNow::Due(_) | MemberKeyNow::NobodyThere => return Ok(()),
+        };
+        // The keys with which he joined stand in the entry that is there already.
+        if self.has.entries.contains_key(&from) {
+            return Ok(());
+        }
+        let (sent, entry) = self.entry(from)?;
+        if !names_keys(entry.op.order_in_it(), id) {
+            let what = RowId::Member(id);
+            return Err(NotShown::NoEntry { what });
+        }
+        match self.if_there_is_room(rows, sent, entry)? {
+            Room::Taken | Room::Full => Ok(()),
+        }
+    }
+
     /// The order that gave a member a role that he has from `place` on.
     fn role_from(
         &mut self,
@@ -230,7 +266,7 @@ impl<E> Answer<'_, E> {
         role: Role,
         open: &mut Vec<Need>,
     ) -> Result<(), NotShown<E>> {
-        let gives_it = |entry: &RawEntry| matches!(&entry.op, Op::MemberRole { member, role: new, .. } if *member == id && *new == role);
+        let gives_it = |entry: &RawEntry| matches!(entry.op.order_in_it(), Op::MemberRole { member, role: new, .. } if *member == id && *new == role);
         self.back_from(place, RowId::Member(id), open, gives_it)
     }
 
@@ -245,8 +281,7 @@ impl<E> Answer<'_, E> {
         let Some(from) = from.or_else(|| earlier(before)) else {
             return Err(NotShown::NoEntry { what: RowId::State });
         };
-        let gives_it =
-            |entry: &RawEntry| matches!(&entry.op, Op::Delegate { key, .. } if key.id() == id);
+        let gives_it = |entry: &RawEntry| matches!(entry.op.order_in_it(), Op::Delegate { key, .. } if key.id() == id);
         self.back_from(from, RowId::State, open, gives_it)
     }
 
@@ -269,7 +304,7 @@ impl<E> Answer<'_, E> {
         };
         let from = from.ok_or(NotShown::NoEntry { what })?;
         let sets_it = |entry: &RawEntry| {
-            matches!(&entry.op, Op::RecoverySet { member, ways, .. }
+            matches!(entry.op.order_in_it(), Op::RecoverySet { member, ways, .. }
                 if *member == id && ways.contains_key(&way) && Some(entry.seq) != waited)
         };
         self.back_from(from, what, open, sets_it)
@@ -343,7 +378,7 @@ impl<E> Answer<'_, E> {
         if self.until.is_some() {
             self.why_he_may(&entry, open)?;
         }
-        let mut cosigners = Vec::new();
+        let mut cosigners = self.of_a_carried(&sent, &entry, open)?;
         if let Op::MemberJoin { member, .. } = &entry.op {
             let (device, cosigner) = self.confirmed(&sent, place, *member)?;
             open.push(Need::Device(device));
@@ -357,6 +392,45 @@ impl<E> Answer<'_, E> {
         };
         self.has.entries.insert(place, (sent, entry));
         Ok(())
+    }
+
+    /// The signatures beside an entry that carries an order, as far as somebody needs them to check it: the one of whoever gave the
+    /// order, and when somebody else has put it in, his. Of every other entry the signer stands in it, and there is none.
+    pub(crate) fn of_a_carried(
+        &self,
+        sent: &TeamEntry,
+        entry: &RawEntry,
+        open: &mut Vec<Need>,
+    ) -> Result<Vec<Cosigner>, NotShown<E>> {
+        let (Op::OrderCarry { order }, Signer::Device(carrier)) = (&entry.op, entry.signer) else {
+            return Ok(Vec::new());
+        };
+        let place = entry.seq;
+        let not_there = || NotShown::NotAnEntry { place };
+        let owner_of = |device: &DeviceId| self.team.device(device).map(|device| device.member);
+        let signer = order.says().signer;
+        let giver = match signer {
+            Signer::Device(device) => owner_of(&device),
+            Signer::Recovery { member, .. } => Some(member),
+            Signer::DelegateKey(_) | Signer::PaymentsKey => None,
+        };
+        let first = order.signed_first().ok_or_else(not_there)?;
+        let all = sent.cosigners.as_slice();
+        let given = all.iter().find(|cosigner| cosigner.by == first);
+        let mut needed = vec![given.ok_or_else(not_there)?.clone()];
+        let carrier = owner_of(&carrier).ok_or_else(not_there)?;
+        if giver != Some(carrier) {
+            let his = all.iter().find_map(|cosigner| match cosigner.by {
+                CosignedBy::Device { device } if owner_of(&device) == Some(carrier) => {
+                    Some((device, cosigner.clone()))
+                }
+                CosignedBy::Device { .. } | CosignedBy::Recovery { .. } => None,
+            });
+            let (device, his) = his.ok_or_else(not_there)?;
+            open.push(Need::Device(device));
+            needed.push(his);
+        }
+        Ok(needed)
     }
 
     /// The device that confirmed a join: one of whoever invited, or of an owner or administrator when a
@@ -376,7 +450,7 @@ impl<E> Answer<'_, E> {
         let (_, invitation) = self.entry(invited)?;
         let team = self.team;
         let owner_of = |device: &DeviceId| team.device(device).map(|device| device.member);
-        let inviter = match invitation.signer {
+        let inviter = match invitation.order_in_it().signer {
             Signer::Device(device) => Some(owner_of(&device).ok_or(NotShown::NoEntry { what })?),
             Signer::DelegateKey(_) | Signer::PaymentsKey | Signer::Recovery { .. } => None,
         };
@@ -473,24 +547,38 @@ impl<E> Answer<'_, E> {
             }
             let (sent, entry) = self.entry(place)?;
             // A guest does not go by one that a service signed.
-            if !is_about_a_group(entry.op.name()) || !matches!(entry.signer, Signer::Device(_)) {
+            let order = entry.order_in_it();
+            if !is_about_a_group(order.op.name()) || !matches!(order.signer, Signer::Device(_)) {
                 continue;
             }
-            let before = self.has.clone();
-            let mut open = Vec::new();
-            let taken = self
-                .take(sent, entry, &mut open)
-                .and_then(|()| self.needs(open));
-            match taken {
-                Ok(()) if self.fits(rows) => {}
-                Ok(()) | Err(NotShown::TooLong) => {
-                    self.has = before;
-                    break;
-                }
-                Err(other) => return Err(other),
+            match self.if_there_is_room(rows, sent, entry)? {
+                Room::Taken => {}
+                Room::Full => break,
             }
         }
         Ok(())
+    }
+
+    /// Takes an entry with everything that shows who signed it, or takes none of it.
+    fn if_there_is_room(
+        &mut self,
+        rows: &TeamRows,
+        sent: TeamEntry,
+        entry: RawEntry,
+    ) -> Result<Room, NotShown<E>> {
+        let before = self.has.clone();
+        let mut open = Vec::new();
+        let taken = self
+            .take(sent, entry, &mut open)
+            .and_then(|()| self.needs(open));
+        match taken {
+            Ok(()) if self.fits(rows) => Ok(Room::Taken),
+            Ok(()) | Err(NotShown::TooLong) => {
+                self.has = before;
+                Ok(Room::Full)
+            }
+            Err(other) => Err(other),
+        }
     }
 
     /// Whether the answer still has room (est.: the rows are counted with the longest way that this tree has).
@@ -552,11 +640,18 @@ impl<E> Answer<'_, E> {
     }
 }
 
-/// Whoever has to be shown because he signed this entry. The payment service says what is paid for, and its key stands in
-/// no log.
-pub(crate) fn who_signed(entry: &RawEntry) -> Option<Need> {
+/// Whoever has to be shown because he gave the order of this entry, and whoever has put it in when that is another device. The
+/// payment service says what is paid for, and its key stands in no log.
+pub(crate) fn who_signed(entry: &RawEntry) -> Vec<Need> {
+    let giver = entry.order_in_it().signer;
+    let carrier = Some(entry.signer).filter(|carrier| *carrier != giver);
+    let signers = std::iter::once(giver).chain(carrier);
+    signers.filter_map(|signer| signs(entry, signer)).collect()
+}
+
+fn signs(entry: &RawEntry, signer: Signer) -> Option<Need> {
     let place = entry.seq;
-    match entry.signer {
+    match signer {
         Signer::Device(device) => Some(Need::Device(device)),
         Signer::DelegateKey(id) => Some(Need::Key { id, before: place }),
         Signer::Recovery { member, way } => Some(Need::Way {
@@ -575,6 +670,16 @@ pub(crate) fn earlier(place: ChainSeq) -> Option<ChainSeq> {
 
 fn brings_member(op: &Op, id: MemberId) -> bool {
     matches!(op, Op::Genesis { owner: member, .. } | Op::MemberInvite { member, .. } if *member == id)
+}
+
+fn names_keys(op: &Op, id: MemberId) -> bool {
+    matches!(
+        op,
+        Op::Genesis { owner: member, .. }
+            | Op::MemberJoin { member, .. }
+            | Op::MemberRekey { member, .. }
+            if *member == id
+    )
 }
 
 fn brings_device(op: &Op, id: DeviceId) -> bool {

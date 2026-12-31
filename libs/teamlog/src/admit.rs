@@ -40,31 +40,32 @@ use azlin_policy::{
     apply as apply_patch, check_tightens, effective, next_epoch, quorum_met, AdminQuorum, Loosened,
     PolicyPatch, QuorumClass, Signatory,
 };
-use azlin_regbase::{CosignedBy, SignerId, SignerPublic, Way};
+use azlin_regbase::{CosignedBy, Place, SignerId, SignerPublic, Way};
 use azlin_seams::{
     mutant, AccountId, ByteCount, ChainSeq, DeviceId, GroupId, Hash48, MemberId, MemberKind,
     RestoreEpoch, Span, Stamp,
 };
 
 use crate::account::account_number;
-use crate::apply::{Actor, Admitted, Bars, EntryMeta, Link, Seen};
+use crate::apply::{apply, Actor, Admitted, Bars, EntryMeta, Link, Seen};
 use crate::authority::{
     role_assignable, role_touchable, row, Gives, Grant, Person, PersonFacts, QuorumFacts, Reach,
     Row,
 };
+use crate::carry::{first_signer, still_counts, CarriedOrder};
 use crate::delegate::{is_delegable, live_delegation};
 use crate::devices::{Device, DeviceState};
 use crate::invite::{check_join, JoinArgs};
 use crate::members::{Member, MemberState, MOST_AWAY};
 use crate::ops::{
-    names_hash, AppName, EntitlementVersion, EscrowReason, GroupKind, GroupRole, GroupState, Op,
-    OpName, PolicyScope, UnknownOp, Wipe, APP_BODY_MAX,
+    names_hash, AppName, EntitlementVersion, EscrowReason, GroupKind, GroupRole, GroupState,
+    NameOf, Op, OpName, PolicyScope, UnknownOp, Wipe, APP_BODY_MAX,
 };
 use crate::order::{
     counts_in_the_order, counts_in_the_order_from, has_the_role_above, since_when, whom_it_is_about,
 };
 use crate::passkeys::PasskeyRefusal;
-use crate::proposal::{Proposal, RawEntry, VerifiedSigner};
+use crate::proposal::{Comes, Proposal, RawEntry, VerifiedSigner};
 use crate::roles::{at_most, is_admin_class, needs_scope, outranks, Role};
 use crate::settle::settled_to;
 use crate::state::{
@@ -350,6 +351,28 @@ pub enum Refusal {
     /// Another order of this kind waits already, and those who began it stand at least as high.
     #[error("another order of this kind waits already")]
     AnotherOneWaits,
+    /// The order was signed before this entry, and the entry is about somebody who signed it, about whom it is about, or about
+    /// the rules. For the end of a wait it is the entry with the order that waited. Everybody looks at the order once more and
+    /// signs again.
+    #[error("entry {} of the log came after the order was signed, and it changes what the order is about", .entry.seq)]
+    ChangedSince {
+        /// The entry.
+        entry: Place,
+    },
+    /// The order was signed more than a day ago, or so many entries ago that nobody can say what happened since. Everybody
+    /// signs again.
+    #[error("the order was signed more than a day ago")]
+    OrderTooOld,
+    /// The order stands in the log. That is no fault: the devices of two people who signed it may bring it in at the same
+    /// moment.
+    #[error("the order stands in entry {} of the log already", .entry.seq)]
+    CountedAlready {
+        /// The entry.
+        entry: Place,
+    },
+    /// The order names an entry that does not stand in this log, or the storage was restored since.
+    #[error("the order was signed for another log, or before a restore of the storage")]
+    NotOfThisLog,
     /// The owners have deleted this account.
     #[error("the account is deleted")]
     AccountDeleted,
@@ -423,6 +446,10 @@ impl Refusal {
             | Refusal::LastDevice
             | Refusal::KeyRefused
             | Refusal::AnotherOneWaits
+            | Refusal::ChangedSince { .. }
+            | Refusal::OrderTooOld
+            | Refusal::CountedAlready { .. }
+            | Refusal::NotOfThisLog
             | Refusal::AccountDeleted
             | Refusal::PolicyForbids(_)
             | Refusal::LastOwner
@@ -1016,6 +1043,7 @@ fn what_it_does(state: &TeamState, op: &Op) -> Gives {
         | Op::App { .. }
         | Op::GroupKind { .. }
         | Op::GroupRename { .. }
+        | Op::Rename { .. }
         | Op::GroupState { .. }
         | Op::GroupRole { .. }
         | Op::MemberRekey { .. }
@@ -1023,6 +1051,7 @@ fn what_it_does(state: &TeamState, op: &Op) -> Gives {
         | Op::PasskeysSet { .. }
         | Op::RecoverySet { .. }
         | Op::AccountDelete => false,
+        Op::OrderCarry { order } => return what_it_does(state, &order.says().op),
     };
     if takes {
         Gives::Takes
@@ -1032,7 +1061,7 @@ fn what_it_does(state: &TeamState, op: &Op) -> Gives {
 }
 
 /// The time that the signer gave does not lie ahead of the leader's stamp ([`MAX_AHEAD`]).
-fn check_signed_time(signed: Stamp, now: Stamp) -> Result<(), Refusal> {
+pub(crate) fn check_signed_time(signed: Stamp, now: Stamp) -> Result<(), Refusal> {
     match now.checked_add(MAX_AHEAD) {
         Some(latest) if signed > latest => Err(Refusal::SignedAhead { signed, stamp: now }),
         Some(_) | None => Ok(()),
@@ -1066,6 +1095,7 @@ fn signs_with_a_way_back(op: OpName) -> MaySign {
         | OpName::GroupMove
         | OpName::GroupKind
         | OpName::GroupRename
+        | OpName::Rename
         | OpName::GroupState
         | OpName::GroupRole
         | OpName::GroupRekey
@@ -1081,7 +1111,8 @@ fn signs_with_a_way_back(op: OpName) -> MaySign {
         | OpName::MemberRekey
         | OpName::PasskeysSet
         | OpName::RecoverySet
-        | OpName::AccountDelete => MaySign::No,
+        | OpName::AccountDelete
+        | OpName::OrderCarry => MaySign::No,
     }
 }
 
@@ -1134,7 +1165,7 @@ fn resolve_signer<'a>(
     p: &'a Proposal,
     now: Stamp,
 ) -> Result<Who<'a>, Refusal> {
-    let op = &p.entry().op;
+    let op = p.entry().order_in_it().op;
     match p.signer() {
         VerifiedSigner::Payments => {
             if matches!(op, Op::Entitlement { .. }) {
@@ -1240,17 +1271,175 @@ pub fn admit(state: &TeamState, p: &Proposal, now: Stamp) -> Result<Admitted, Re
     let settled = settled_to(state, now);
     let state: &TeamState = &settled;
     let e = p.entry();
-    let meta = EntryMeta {
+    let meta = meta_of(e);
+    check_chain(state, &meta, now)?;
+    check_first_entry(state, e)?;
+    match (&e.op, p.comes()) {
+        (Op::OrderCarry { order }, Comes::Carried { by, key }) => {
+            still_counts(state, order, e.cosigs.iter().map(|(by, _)| by), now)?;
+            if order.says().names != e.names {
+                return Err(args("an entry has the names of the order that it carries"));
+            }
+            let admitted = ordered(state, p, meta, now)?;
+            carried_by_a_signer(state, (by, key), &admitted, now)?;
+            Ok(admitted)
+        }
+        (Op::OrderCarry { .. }, Comes::ByItself) | (_, Comes::Carried { .. }) => {
+            Err(Refusal::Invalid(Invalid::StateDamaged(
+                "a proposal that carries no order, or an order that nobody carries",
+            )))
+        }
+        (_, Comes::ByItself) => ordered(state, p, meta, now),
+    }
+}
+
+fn meta_of(e: &RawEntry) -> EntryMeta {
+    EntryMeta {
         account: e.account,
         seq: e.seq,
         prev: e.prev,
         hash: e.hash,
         epoch: e.epoch,
         at: e.at,
+        order: e.order_in_it().hash,
+    }
+}
+
+/// Whether the device that brings an order in is active and belongs to somebody whose signature counts for it: the first signer,
+/// or one of the others whom the order needs.
+///
+/// A signature that the order does not need gives no such right. Everybody who gets hold of the text can put his own beside it.
+fn carried_by_a_signer(
+    state: &TeamState,
+    (device, key): (DeviceId, SignerId),
+    order: &Admitted,
+    now: Stamp,
+) -> Result<(), Refusal> {
+    if state.device_key(device).map(SignerPublic::id) != Some(key) {
+        // The signature was verified against another state of the log.
+        return Err(Refusal::BadSignature);
+    }
+    let Who::Member { member, .. } = acting_device(state, &device, now)? else {
+        return Err(Refusal::SignerUnknown);
     };
-    check_chain(state, &meta, now)?;
-    check_first_entry(state, e)?;
-    let gives = what_it_does(state, &e.op);
+    let is_first = order.actor().member() == Some(member.id);
+    if is_first || order.counted().contains(&member.id) {
+        Ok(())
+    } else {
+        Err(Refusal::RoleMaySignNo {
+            op: OpName::OrderCarry,
+            role: Some(member.role),
+        })
+    }
+}
+
+/// How an order goes to the servers.
+///
+/// Implements planning/architecture.md section 5.9 (`order_carry`).
+///
+/// Caller: `IfSent::goes`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goes {
+    /// It is the next entry of the log.
+    ByItself,
+    /// Others have written into the log since it was signed. The device of somebody who signed it puts it into an entry of its
+    /// own (`order_carry`).
+    Carried,
+}
+
+/// What would happen if an order went to the servers now.
+///
+/// Implements planning/architecture.md section 5.9 (`order_carry`).
+///
+/// Caller: the device on which somebody signs an order beside others.
+#[derive(Clone, Debug)]
+pub struct IfSent {
+    /// How it has to go.
+    pub goes: Goes,
+    /// What it does; [`Gives::Gives`] also when it waits. See [`Admitted::gives`].
+    pub gives: Gives,
+    /// The team with it. An order that waits stands there under its own hash.
+    pub after: TeamState,
+}
+
+/// Whether an order can still go to the servers, and how. It looks at the log only, and not at who has signed the order.
+///
+/// # Errors
+///
+/// The log has gone on, and the order cannot be carried ([`Refusal::Chain`]), or it does not count any more, for example
+/// [`Refusal::ChangedSince`].
+///
+/// Implements planning/architecture.md section 5.9 (`order_carry`).
+///
+/// Caller: [`if_sent`]; a device before it looks at the signatures of an order.
+pub fn how_it_goes(state: &TeamState, order: &RawEntry, now: Stamp) -> Result<Goes, Refusal> {
+    let settled = settled_to(state, now);
+    let Err(why) = check_chain(&settled, &meta_of(order), now) else {
+        return Ok(Goes::ByItself);
+    };
+    // One that cannot be carried goes in by itself or not at all.
+    let Ok(carried) = CarriedOrder::read(&order.preimage) else {
+        return Err(why);
+    };
+    let first = first_signer(&order.signer);
+    let beside = order.cosigs.iter().map(|(by, _)| by);
+    still_counts(&settled, &carried, first.iter().chain(beside), now)?;
+    Ok(Goes::Carried)
+}
+
+/// Asks the rules about an order that is still with the people who sign it. `p` is the order itself, checked against `state`.
+///
+/// A device asks this before anybody sends something, and also when it belongs to nobody who has signed yet. Example: Anna's
+/// order comes to Bob at noon, and since then a trainee was invited. His program says "1 of 2 people have signed" and shows the
+/// order to him. If Carol, whom it is about, had been suspended meanwhile, it would say that.
+///
+/// The answer is a copy of the team and nothing that a server could put into its log.
+///
+/// # Errors
+///
+/// What the servers would say, for example [`Refusal::QuorumShort`] or [`Refusal::ChangedSince`].
+///
+/// Implements planning/architecture.md section 5.9 (`order_carry`).
+///
+/// Caller: `azul-storage-client` (`AdminOrder`).
+pub fn if_sent(state: &TeamState, p: &Proposal, now: Stamp) -> Result<IfSent, Refusal> {
+    let e = p.entry();
+    let goes = how_it_goes(state, e, now)?;
+    let mut after = settled_to(state, now).into_owned();
+    let admitted = match goes {
+        Goes::ByItself => admit(&after, p, now)?,
+        Goes::Carried => {
+            let full = Refusal::Chain(ChainRefusal::Full);
+            let last = after.head().ok_or(Refusal::NotOfThisLog)?;
+            let next = EntryMeta {
+                seq: last.seq.next().ok_or(full)?,
+                prev: last.hash,
+                epoch: after.tip().epoch(),
+                ..meta_of(e)
+            };
+            ordered(&after, p, next, now)?
+        }
+    };
+    let gives = admitted.gives();
+    if apply(&mut after, admitted).applied {
+        Ok(IfSent { goes, gives, after })
+    } else {
+        Err(Refusal::Invalid(Invalid::StateDamaged(
+            "an admitted entry did not apply",
+        )))
+    }
+}
+
+/// What the rules say about the order of an entry whose place in the log is right. `meta` is that place.
+fn ordered(
+    state: &TeamState,
+    p: &Proposal,
+    meta: EntryMeta,
+    now: Stamp,
+) -> Result<Admitted, Refusal> {
+    let e = p.entry();
+    let op = e.order_in_it().op;
+    let gives = what_it_does(state, op);
     match gives {
         Gives::Gives => check_signed_time(e.at, now)?,
         Gives::Takes => {}
@@ -1264,8 +1453,8 @@ pub fn admit(state: &TeamState, p: &Proposal, now: Stamp) -> Result<Admitted, Re
         state,
         now,
         account: e.account,
-        seq: e.seq,
-        op: &e.op,
+        seq: meta.seq,
+        op,
         names: e.names,
         cosigners: p.cosigners(),
         persons: p.persons(),
@@ -1283,7 +1472,7 @@ pub fn admit(state: &TeamState, p: &Proposal, now: Stamp) -> Result<Admitted, Re
     }
     let helpers = person::helpers(&c, &counted);
     let bars = orders::bars(&c);
-    let admitted = Admitted::new(meta, now, c.actor(), counted, e.op.clone(), e.names_here());
+    let admitted = Admitted::new(meta, now, c.actor(), counted, op.clone(), e.names_here());
     Ok(admitted
         .counting(when, gives, helpers, person::seen(&c))
         .barring(bars))
@@ -1347,6 +1536,7 @@ pub(crate) fn still_allowed(
         | Op::App { .. }
         | Op::GroupKind { .. }
         | Op::GroupRename { .. }
+        | Op::Rename { .. }
         | Op::GroupState { .. }
         | Op::GroupRole { .. }
         | Op::DeviceRefuse { .. }
@@ -1354,7 +1544,8 @@ pub(crate) fn still_allowed(
         | Op::GroupRekey { .. }
         | Op::PasskeysSet { .. }
         | Op::Stop { .. }
-        | Op::AccountDelete => {
+        | Op::AccountDelete
+        | Op::OrderCarry { .. } => {
             let c = again(signer_again(state, waiting, now)?);
             let counted = authorize(&c)?;
             person::waited_long_enough(&c, waiting)?;
@@ -1454,6 +1645,7 @@ fn authorize(c: &Ctx<'_>) -> Result<Vec<MemberId>, Refusal> {
         Op::GroupMove { group, new_parent } => group_move(c, group, new_parent),
         Op::GroupKind { group, kind } => group_kind(c, group, *kind),
         Op::GroupRename { group } => group_rename(c, group),
+        Op::Rename { who } => rename(c, who),
         Op::GroupState { group, state, ends } => group_state(c, group, *state, *ends),
         Op::GroupRole {
             group,
@@ -1483,6 +1675,9 @@ fn authorize(c: &Ctx<'_>) -> Result<Vec<MemberId>, Refusal> {
         } => orders::recovery_set(c, member, *number, ways),
         Op::Stop { entry } => orders::stop(c, entry),
         Op::AccountDelete => orders::account_delete(c),
+        Op::OrderCarry { .. } => Err(Refusal::Invalid(Invalid::StateDamaged(
+            "the order was not taken out of the entry that carries it",
+        ))),
     }
 }
 
@@ -1907,10 +2102,60 @@ fn group_rename(c: &Ctx<'_>, group: &GroupId) -> Result<Vec<MemberId>, Refusal> 
     if c.state.groups().kind_of(group) == GroupKind::Everyone {
         return Err(args("the everyone group is never renamed"));
     }
-    if c.names.is_none_or(|name| name == names_hash(&[])) {
-        return Err(args("a rename signs a new name"));
-    }
+    signs_a_new_name(c)?;
     Ok(Vec::new())
+}
+
+/// An order that changes a name and has none beside it would leave the old one there, and everybody would think that it is new.
+fn signs_a_new_name(c: &Ctx<'_>) -> Result<(), Refusal> {
+    if c.names.is_none_or(|name| name == names_hash(&[])) {
+        Err(args("a rename signs a new name"))
+    } else {
+        Ok(())
+    }
+}
+
+/// `rename` | a member: whoever may change his role, so an owner or admin, or a group admin for somebody of his subtree, and
+/// for himself only an owner; the device of a person: that person; the device of an app: as for a member | the entry signs the
+/// hash of a new name | none.
+///
+/// Example: an admin who names the devices of others could call his own phone "Anna's phone" and hers "old, please lock".
+fn rename(c: &Ctx<'_>, who: &NameOf) -> Result<Vec<MemberId>, Refusal> {
+    match who {
+        NameOf::Member { member } => may_name(c, member)?,
+        NameOf::Device { device } => {
+            let found = c.state.device(device).ok_or(Refusal::SubjectUnknown)?;
+            if found.state == DeviceState::Revoked {
+                return Err(Refusal::Invalid(Invalid::DeviceRevoked));
+            }
+            match c.subject(&found.member)?.kind {
+                MemberKind::App => may_name(c, &found.member)?,
+                MemberKind::Person => match gate(c, row(OpName::Rename), Some(&found.member))? {
+                    Gate::Own => {}
+                    Gate::Role(_) | Gate::ByGroupRole | Gate::Delegate => return Err(c.no_role()),
+                },
+            }
+        }
+    }
+    signs_a_new_name(c)?;
+    Ok(Vec::new())
+}
+
+/// Whether the signer may say what this member is called.
+fn may_name(c: &Ctx<'_>, member: &MemberId) -> Result<(), Refusal> {
+    let g = gate(c, row(OpName::Rename), None)?;
+    let subject = c.subject(member)?;
+    if subject.state == MemberState::Removed {
+        return Err(Refusal::Invalid(Invalid::WrongMemberState(subject.state)));
+    }
+    if !reach_member(c, &g, member) {
+        return Err(c.out_of_scope());
+    }
+    let signer = c.signer_role().ok_or_else(|| c.no_role())?;
+    if !role_touchable(signer, subject.role) {
+        return Err(c.no_role());
+    }
+    not_too_new(c, subject)
 }
 
 /// `group_state` | admin; group_admin for a group of its subtree; an owner of the group or of one above it

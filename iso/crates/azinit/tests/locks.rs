@@ -3,8 +3,8 @@
 //!
 //! A lock holds for the whole process and for good, and it can only be closed while there is one thread.
 //! The harness of `cargo test` has several, so this test has a `main` of its own. It starts itself again
-//! as the store, as the door or as the log shipper, over the supervisor of init. The number of the node in the
-//! settings says what that child does ([`linux::Part`]).
+//! as the store, as the door, as the log shipper or as the program with the keys, over the supervisor of init.
+//! The number of the node in the settings says what that child does ([`linux::Part`]).
 //!
 //! Users and mounts need root. Without it those cases are left out, and the test says so; with
 //! `AZLIN_REQUIRE_LOCKS=1` that is a failure.
@@ -22,6 +22,7 @@ fn main() {
 #[cfg(target_os = "linux")]
 mod linux {
     use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixStream;
     use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
@@ -38,6 +39,7 @@ mod linux {
     use azinit::init::ring::DISK_DIR;
     use azinit::init::supervisor::{proc_creds, Beside, Supervisor, S3D_UID};
     use azinit::init::{data_disk, disks, sys};
+    use azinit::s3d::keyholder::program::KeysSettings;
     use azinit::s3d::platform::Platform;
     use azinit::util::sys_raw::line_to_init;
     use azlin_syscalls::reach::{self, reads, Connects, Reach, Sends, Tcp, Udp, WITH_SIGNALS};
@@ -95,6 +97,7 @@ mod linux {
             Some(roles::S3D) => play::<StoreSettings>(|s| s.node.node_id, store_tries),
             Some(roles::LOGSHIP) => play::<LogSettings>(|s| s.node_id, log_shipper_tries),
             Some(roles::DOOR) => play::<DoorSettings>(|s| s.node_id, door_tries),
+            Some(roles::KEYS) => play::<KeysSettings>(|s| s.node_id, keys_tries),
             Some(WITH_ROOT) => with_root(),
             // a runner that asks for the list of tests
             _ if args.iter().any(|a| a == "--list") => {
@@ -152,7 +155,8 @@ mod linux {
                 settings.check(&handed).expect("the right lines");
                 assert!(handed.native.is_empty(), "a socket of the door");
                 let names = handed.lines.names();
-                assert!(names.starts_with(&[LineName::Connections, LineName::Proofs]));
+                assert!(names.contains(&LineName::Connections));
+                assert!(!names.contains(&LineName::Proofs), "it could prove itself");
             }
         }
     }
@@ -211,9 +215,17 @@ mod linux {
         Path::new(files::DISK_RINGS).join("azlin-data1")
     }
 
+    /// The folder of the program with the keys. Both programs are started as the server with the number of this part.
+    fn folder_of_the_keys() -> PathBuf {
+        Path::new(DISK).join(data_disk::keys_dir(Part::TriesEverything as u64))
+    }
+
     /// The store reaches its disk. It reaches neither what init keeps for itself nor the log on that disk.
     fn store_tries(_: Handed) {
         std::fs::write(object(), "bytes of a customer").expect("the store writes on its disk");
+        // the other programs may pass through the root of the disk
+        let written = std::fs::metadata(object()).expect("the object");
+        assert_eq!(written.permissions().mode() & 0o777, 0o600);
         refused("node.toml of init", std::fs::read(files::NODE_TOML));
         refused(
             "the log shipper's folder",
@@ -230,6 +242,16 @@ mod linux {
             std::fs::write(log.join("line"), "forged"),
         );
         refused("the log, removed", std::fs::remove_file(log.join("line")));
+        // which keys were revoked stands there
+        let keys = folder_of_the_keys();
+        refused(
+            "the numbers of the keys",
+            std::fs::read(keys.join("numbers")),
+        );
+        refused(
+            "the folder of the keys, moved",
+            std::fs::rename(&keys, object().with_extension("keys")),
+        );
         refused("init's state", std::fs::read("/proc/1/status"));
         no_program_starts();
     }
@@ -265,6 +287,27 @@ mod linux {
         no_program_starts();
         // init hands the same line to the next door
         for name in [LineName::Connections, LineName::Proofs] {
+            let line = handed.lines.take(name).expect("the line");
+            let shut = rustix::net::shutdown(&line, rustix::net::Shutdown::Both);
+            refused("the line, shut", shut.map_err(std::io::Error::from));
+        }
+    }
+
+    /// It has the seed of the server, and nobody to whom it could say it but the store and the door.
+    fn keys_tries(mut handed: Handed) {
+        let own = folder_of_the_keys();
+        std::fs::write(own.join("numbers"), "1").expect("its own folder");
+        refused("its own state", std::fs::read("/proc/self/status"));
+        refused("node.toml of init", std::fs::read(files::NODE_TOML));
+        refused("the data disk", std::fs::read_dir(DISK));
+        refused("a file", std::fs::write("/tmp/of-the-keys", "1"));
+        refused(
+            "a connection",
+            std::net::TcpStream::connect(("127.0.0.1", 9)),
+        );
+        refused("another socket", std::net::UdpSocket::bind("127.0.0.1:0"));
+        no_program_starts();
+        for name in [LineName::Keys, LineName::Proofs] {
             let line = handed.lines.take(name).expect("the line");
             let shut = rustix::net::shutdown(&line, rustix::net::Shutdown::Both);
             refused("the line, shut", shut.map_err(std::io::Error::from));
@@ -348,6 +391,13 @@ mod linux {
             let node = self.node(part, DOOR);
             let door = Supervisor::beside(Beside::Door, &node, &Arc::default());
             supervise(door.for_a_test(&self.this))
+        }
+
+        fn keys(&self, part: Part) -> Seen {
+            let node = self.node(part, DOOR);
+            let mut keys = Supervisor::beside(Beside::Keys, &node, &Arc::default());
+            keys.set_data_dirs(&[DISK.to_string()]);
+            supervise(keys.for_a_test(&self.this))
         }
 
         fn log_shipper(&self, part: Part) -> Seen {
@@ -492,6 +542,9 @@ mod linux {
         std::fs::write(line, "kept").expect("init writes its log");
         std::fs::write(files::NODE_TOML, "the seed").expect("init's node.toml");
 
+        case("the_program_with_the_keys_reaches_its_folder_alone", || {
+            at.keys(Part::TriesEverything).served_and_done();
+        });
         case("the_store_reaches_its_disk_and_no_more", || {
             at.store(Part::TriesEverything, "").served_and_done();
         });

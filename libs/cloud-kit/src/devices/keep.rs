@@ -4,9 +4,8 @@
 //! and a server that somebody has broken into could give him the next files. So the next computer of a manager that is awake makes a new key,
 //! and everybody who is in the space gets it.
 //!
-//! A program calls this before it writes, and once in each round of its work. When there is something to do for other people as well, and it
-//! was another computer that took somebody out, a program in the background first waits for `azlin_client::new_keys::wait_first`. Otherwise
-//! all computers of a company would make the same key at the same moment.
+//! A program that has the account open for longer calls [`ThisDevice::key_round`](super::ThisDevice::key_round), which does all of it. The two
+//! functions here are for a program that does one thing and ends, before it writes.
 //!
 //! | step | when |
 //! |---|---|
@@ -17,18 +16,17 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
-use azlin_chain::Restores;
 use azlin_client::{
     enroll::{NewWays, NoEntry, NoPersonKey, Renewed},
     new_keys::{
-        keep_groups, keep_space, names::keep_names, JustRead, NoNewKey, NotKept, ReadSoFar, Round,
-        TeamJustRead,
+        due_in_space, keep_groups, keep_space, names::keep_names, JustRead, NoNewKey, NotKept,
+        ReadSoFar, Round, TeamJustRead,
     },
 };
 use azlin_seams::{DeviceId, MemberId, OsEntropy, SpaceId, Stamp};
 use azlin_space_log::UpTo;
 use azlin_teamlog::{MemberKeyNow, TeamState};
-use azul_storage::runtime::block_on;
+use azul_storage::{runtime::block_on, DriveError};
 
 use super::{
     change::{may_be_there, Sends, TRIES},
@@ -57,22 +55,13 @@ pub enum KeysNow {
 pub enum SpaceKeyNow {
     /// Only people who are in the space have it.
     Good,
-    /// Somebody who is out has it as well, and this computer cannot make the next one. The servers give him nothing, so a program writes on with
-    /// the key that is there and says it.
-    OthersHaveIt(NextKeyBy),
+    /// Somebody who is out has it as well, and this person may not make the next one. A computer of somebody who manages the space makes it as soon
+    /// as it is awake. The servers give him nothing until then, so a program writes on with the key that is there and says it.
+    OthersHaveIt,
     /// As [`KeysNow::NoSignedTime`]. Whether a new key is due, nobody can say now. A program writes on and says it.
     NoSignedTime,
     /// The space belongs to another account, and this person is a guest there. The devices of that account make the keys. A program writes on.
     OfAnotherAccount,
-}
-
-/// Who makes the next key of a space.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NextKeyBy {
-    /// A computer of somebody who manages the space, as soon as it is awake.
-    AManager,
-    /// Nobody, as long as somebody of another account is in the space: his keys cannot be read here yet.
-    NobodyWithAGuest,
 }
 
 impl ThisDevice {
@@ -146,10 +135,26 @@ impl ThisDevice {
     ///
     /// The lists cannot be read, or the storage does not answer. That this person cannot make the key is no error, see [`SpaceKeyNow`].
     pub fn keep_keys_of(&self, space: SpaceId, drive: &SpaceDrive) -> Result<SpaceKeyNow, Fault> {
-        or_no_time(self.keeps_space(space, drive), SpaceKeyNow::NoSignedTime)
+        self.keeps_space(space, &|| drive.read_up_to())
     }
 
-    fn keeps_space(&self, space: SpaceId, drive: &SpaceDrive) -> Result<SpaceKeyNow, Fault> {
+    /// The same. `read_up_to` is called only when a new key is due, so a round over many spaces opens the drives of a few.
+    pub(super) fn keeps_space(
+        &self,
+        space: SpaceId,
+        read_up_to: &dyn Fn() -> Result<UpTo, DriveError>,
+    ) -> Result<SpaceKeyNow, Fault> {
+        or_no_time(
+            self.keeps_space_in_time(space, read_up_to),
+            SpaceKeyNow::NoSignedTime,
+        )
+    }
+
+    fn keeps_space_in_time(
+        &self,
+        space: SpaceId,
+        read_up_to: &dyn Fn() -> Result<UpTo, DriveError>,
+    ) -> Result<SpaceKeyNow, Fault> {
         let mut ent = OsEntropy;
         let mut how = HowNew::Now;
         let mut refused_for = None;
@@ -159,20 +164,25 @@ impl ThisDevice {
             if seen.list.account() != seen.team.account() {
                 return Ok(SpaceKeyNow::OfAnotherAccount);
             }
-            let restores = Arc::new(Restores::new());
+            // The keys of guests stand in the logs of their own accounts, and the servers show them. Whoever is not shown now gets the key of the
+            // space from a later round, and nobody waits for him.
+            let seen = self.guest_keys(&seen).unwrap_or(seen);
+            let restores = Arc::clone(seen.list.restores());
             let now = self.now()?;
             let lists = JustRead::of(&seen.team, &seen.list, restores, self.own(), now);
             let lists = lists.map_err(Fault::NoNewKey)?;
-            let is_due = !lists.space_key_due().map_err(Fault::NoNewKey)?.is_empty();
+            let due = block_on(due_in_space(self.client(), &lists))?;
+            let due = due.map_err(Fault::NoNewKey)?;
+            let is_due = !due.is_empty();
             // Only a new key names a place, so without one nobody looks at the head of the space for it.
             let files = if is_due {
-                drive.read_up_to().map_err(Fault::Drive)?
+                read_up_to().map_err(Fault::Drive)?
             } else {
                 UpTo::Nothing
             };
             // A drive reads no conversation. For those the entry names the end that the servers have.
             let read = ReadSoFar { files, logs: &[] };
-            let round = keep_space(self.client(), &lists, &seen.keys, &read, &mut ent);
+            let round = keep_space(self.client(), &lists, &seen.keys, &due, &read, &mut ent);
             match block_on(round)? {
                 Ok(Round::Done) if !is_due => return Ok(SpaceKeyNow::Good),
                 Ok(Round::Done) => {
@@ -180,14 +190,11 @@ impl ThisDevice {
                     // key after they were read once more, it is the first.
                     let epoch = seen.list.state().key_epoch();
                     if refused_for == Some(epoch) {
-                        return Ok(SpaceKeyNow::OthersHaveIt(NextKeyBy::AManager));
+                        return Ok(SpaceKeyNow::OthersHaveIt);
                     }
                     refused_for = Some(epoch);
                 }
                 Ok(Round::ReadAgain) => {}
-                Err(NotKept::Key(NoNewKey::GuestNotRead { .. })) => {
-                    return Ok(SpaceKeyNow::OthersHaveIt(NextKeyBy::NobodyWithAGuest))
-                }
                 Err(NotKept::Asked(why)) if may_be_there(&why) => {}
                 Err(why) => return Err(why.into()),
             }

@@ -232,7 +232,7 @@ pub(crate) fn has_the_role_above(other: &Member, subject: &Member) -> bool {
 
 /// The member whom an order is about, when it is about one.
 pub(crate) fn whom_it_is_about(state: &TeamState, op: &Op) -> Option<MemberId> {
-    use crate::ops::Which;
+    use crate::ops::{NameOf, Which};
     match op {
         Op::Genesis { owner, .. } => Some(*owner),
         Op::DeviceRemove { which, .. } => match which {
@@ -269,6 +269,11 @@ pub(crate) fn whom_it_is_about(state: &TeamState, op: &Op) -> Option<MemberId> {
         | Op::DeviceRefuse { .. }
         | Op::Stop { .. }
         | Op::AccountDelete => None,
+        Op::OrderCarry { order } => whom_it_is_about(state, &order.says().op),
+        Op::Rename { who } => match who {
+            NameOf::Member { member } => Some(*member),
+            NameOf::Device { device } => state.device(device).map(|found| found.member),
+        },
     }
 }
 

@@ -20,8 +20,9 @@ use std::{
 use anyhow::{anyhow, bail, Context, Result};
 use azcloud_kit::{
     devices::{
-        connect, here, sign_out, words, AccountAddress, AccountFolder, AccountKind, AzlinText, Called, CameBack, Cards, ComingBack, Counts, EntryNames, Fault, FilesThere, Here, IfClosed, Joining, KeysNow,
-        MadeWays, Name, NewKey, NewWay, NextKeyBy, OthersThatWait, Paper, PaperNow, Returned, SeenCode, SignUp, SignedOut, SpaceKeyNow, StillHas, StillOnTheWay, StorageAddress, ThisDevice, Voucher, Way, Whom, Wipe,
+        connect, here, sign_out, words, AccountAddress, AccountFolder, AccountKind, AzlinText, Called, CameBack, Cards, ComingBack, Counts, Decided, EntryNames, Fault, FilesThere, Here, IfClosed, Joining,
+        KeyRound, KeysNow, MadeWays, Name, NewKey, NewWay, OthersThatWait, Paper, PaperNow, Returned, SeenCode, SignUp, SignedOut, SpaceKeyNow, StillHas, StillOnTheWay, StorageAddress, ThisDevice, Voucher, Way, Whom,
+        Wipe,
     },
     settings::Settings,
     space::SpaceDrive,
@@ -167,12 +168,13 @@ fn with_drive<T>(settings: &Settings, args: &Args, work: impl FnOnce(&SpaceDrive
 
 fn drive_of(device: &ThisDevice, settings: &Settings, args: &Args) -> Result<(SpaceId, SpaceDrive)> {
     let space = device.first_space()?;
-    Ok((space, drive_of_space(device, space, settings, args)?))
+    let drive = device.drive(space, &device_name(settings, args)?, Some(device.folder_of(space)))?;
+    Ok((space, drive))
 }
 
-fn drive_of_space(device: &ThisDevice, space: SpaceId, settings: &Settings, args: &Args) -> Result<SpaceDrive> {
-    let name = open_state(settings, args)?.device(args.value("--device-name"))?.name;
-    Ok(device.drive(space, &name, Some(device.folder_of(space)))?)
+/// It stands in the names of conflict copies.
+fn device_name(settings: &Settings, args: &Args) -> Result<String> {
+    Ok(open_state(settings, args)?.device(args.value("--device-name"))?.name)
 }
 
 /// The same for a command that writes.
@@ -189,21 +191,18 @@ fn writes(settings: &Settings, args: &Args, work: impl FnOnce(&SpaceDrive) -> Re
 ///
 /// The answer is what she has to know. Nothing in it stops her from saving the file: the servers give Bob nothing more, with whatever key it is sealed.
 fn keys_first(device: &ThisDevice, space: SpaceId, drive: &SpaceDrive) -> Vec<String> {
-    let mut says = Vec::from_iter(account_keys(device));
-    says.extend(space_keys(device, space, drive));
+    let mut says = Vec::from_iter(of_the_account(device.keep_keys()));
+    says.extend(of_a_space(device.keep_keys_of(space, drive)));
     says.dedup();
     says
 }
 
-/// The same for every space, after somebody has been taken out. A space that nobody opens for a month would keep its old key that long.
+/// The same for every space, after somebody has been taken out. A space that nobody opens for a month would keep its old key that long. The windows
+/// make the same round.
 fn all_keys(device: &ThisDevice, settings: &Settings, args: &Args) -> Result<Vec<String>> {
-    let mut says = Vec::from_iter(account_keys(device));
-    for space in device.spaces()? {
-        match drive_of_space(device, space, settings, args) {
-            Ok(drive) => says.extend(space_keys(device, space, &drive)),
-            Err(why) => says.push(format!("the space {space}: {why:#}")),
-        }
-    }
+    let KeyRound { account, spaces } = device.key_round(&device_name(settings, args)?);
+    let mut says = Vec::from_iter(of_the_account(account));
+    says.extend(spaces.into_values().filter_map(of_a_space));
     says.dedup();
     Ok(says)
 }
@@ -218,8 +217,8 @@ fn and_keys(device: &ThisDevice, settings: &Settings, args: &Args, (done, keys):
 
 const NO_TIME: &str = "the servers do not know the time now, so new keys wait until they do";
 
-fn account_keys(device: &ThisDevice) -> Option<String> {
-    match device.keep_keys() {
+fn of_the_account(now: Result<KeysNow, Fault>) -> Option<String> {
+    match now {
         Ok(KeysNow::Good) => None,
         Ok(KeysNow::NoSignedTime) => Some(String::from(NO_TIME)),
         Ok(KeysNow::NobodyHasHerKey) => Some(String::from(
@@ -230,16 +229,11 @@ fn account_keys(device: &ThisDevice) -> Option<String> {
     }
 }
 
-fn space_keys(device: &ThisDevice, space: SpaceId, drive: &SpaceDrive) -> Option<String> {
-    let says = match device.keep_keys_of(space, drive) {
+fn of_a_space(now: Result<SpaceKeyNow, Fault>) -> Option<String> {
+    let says = match now {
         Ok(SpaceKeyNow::Good | SpaceKeyNow::OfAnotherAccount) => return None,
         Ok(SpaceKeyNow::NoSignedTime) => NO_TIME,
-        Ok(SpaceKeyNow::OthersHaveIt(NextKeyBy::AManager)) => {
-            "somebody who is out still has the key of these files; it changes when a computer of a manager is on"
-        }
-        Ok(SpaceKeyNow::OthersHaveIt(NextKeyBy::NobodyWithAGuest)) => {
-            "somebody who is out still has the key of these files; it cannot change while a guest from another account is in the space"
-        }
+        Ok(SpaceKeyNow::OthersHaveIt) => "somebody who is out still has the key of these files; it changes when a computer of a manager is on",
         Err(why) => return Some(format!("the keys of the files: {why}")),
     };
     Some(String::from(says))
@@ -623,19 +617,28 @@ fn invite(device: &ThisDevice, args: &Args) -> Result<Output> {
         Some(name) => same.called(name),
         None => same,
     };
-    let line = device.let_in(&same)?.to_string();
+    let (counts_from, comes_in) = match device.let_in(&same)? {
+        Decided::Counts => (Value::Null, String::from("the new computer is let in")),
+        Decided::Waits { until } => {
+            let until = azul_storage::time::iso8601(until.as_secs());
+            let text = format!("the order is signed. The new computer comes in from {until} on, if nobody stops it until then");
+            (json!(until), text)
+        }
+        Decided::NotSent(needs) => bail!("{}. Nothing was sent", people::missing(needs)),
+    };
+    let line = device.address().to_string();
     match out {
         Some(out) => {
             out.write(format!("{line}\n").as_bytes()).with_context(|| format!("{}", out.path().display()))?;
             let file = out.path().display().to_string();
             Ok((
-                json!({"ok": true, "line_file": file}),
-                format!("the new computer is let in. Give it the line in {file}\n"),
+                json!({"ok": true, "line_file": file, "counts_from": counts_from}),
+                format!("{comes_in}. Give it the line in {file}\n"),
             ))
         }
         None => Ok((
-            json!({"ok": true, "line": line}),
-            format!("the new computer is let in. Paste this line there:\n{line}\n"),
+            json!({"ok": true, "line": line, "counts_from": counts_from}),
+            format!("{comes_in}. Paste this line there:\n{line}\n"),
         )),
     }
 }

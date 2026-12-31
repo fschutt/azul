@@ -33,6 +33,13 @@
 //! sees no name: they are sealed beside the entry, and the answer leaves them out. That somebody is not there is
 //! shown by two rows of others, and these come closed, as two hashes each.
 //!
+//! ## The key to which something is sealed for a guest
+//!
+//! Anna's laptop makes the next key of the folder, and Carol has to get it. The row of Carol names the entry that brought her
+//! newest key, the id of that key, and whether it is still good. The answer brings the entry, which one of her own devices has
+//! signed, and the public key is taken only from there ([`Account::key_now`]). So a hacked server can hold back her newest key
+//! for as long as it can hold back that she has left, and it cannot put its own key in the place of hers.
+//!
 //! ## The third proof: a right has ended
 //!
 //! A server tells Anna's laptop that it is out, and to delete everything on its disk. The laptop does nothing of that
@@ -67,6 +74,7 @@ mod account;
 mod by_orders;
 mod entries;
 mod line;
+mod order;
 mod own;
 mod refuse;
 mod right;
@@ -79,7 +87,7 @@ mod take;
 #[allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 pub mod testkit;
 
-pub use account::Account;
+pub use account::{Account, KeyNow};
 pub use own::{compare, OwnRoot};
 pub use refuse::{NoProof, SignedLie, WhoIsWrong};
 pub use right::{Disk, Heads, Me, OrderedBy, Out, OwnList, OwnLog, Reader, What};

@@ -125,7 +125,7 @@ fn an_order_of_somebody_who_left_counts_from_the_time_when_he_was_there() {
     let bob = colleague(&ours, 6);
     let says = |team_log| {
         let at = Position {
-            team_log,
+            team_log: named(team_log),
             ..folder.place(&ours)
         };
         folder.standing(&[], &[&carols.knows], &bob, &at, ours.now())
@@ -197,7 +197,7 @@ fn a_proof_says_of_an_author_what_the_log_says() {
         let mut is_open = 0;
         for team_log in places() {
             let at = Position {
-                team_log,
+                team_log: named(team_log),
                 ..folder.place(&ours)
             };
             let by_the_log = folder.standing(&[&log], &[], &author, &at, ours.now());

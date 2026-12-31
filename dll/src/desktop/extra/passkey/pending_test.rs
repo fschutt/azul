@@ -27,7 +27,7 @@ fn an_ended_create_resumes_with_a_registration_and_a_get_with_an_assertion() {
     let OptionPasskeyRegistration::Some(registration) = PasskeyRegistration::downcast(created) else {
         panic!("a create resumes with a PasskeyRegistration");
     };
-    assert_eq!(registration.status, PasskeyStatus::NotAllowed);
+    assert_eq!(registration.status, PasskeyStatus::TimedOut);
     assert_eq!(registration.message.as_str(), "the passkey request timed out");
 
     let raw = RawAssertion { signature: vec![9; 4], ..RawAssertion::default() };

@@ -6,8 +6,8 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_chain::{
-    verify_record, ChainRefusal, RestoreNotice, RestoreRecord, RestoreRefusal, RestoreRow,
-    RestoreRows, RestoreTrust, Restores,
+    verify_record, ChainRefusal, Head, RestoreNotice, RestoreRecord, RestoreRefusal, RestoreRow,
+    RestoreRows, RestoreTrust, Restores, VerifiedRestore,
 };
 use azlin_known::{Read, Why};
 use azlin_policy::Policy;
@@ -17,9 +17,9 @@ use azlin_seams::{
     KeyId, MemberKind, RestoreEpoch, SigAlg, SignatureVerifier, UnixTime, VerifyError,
 };
 use azlin_space_log::{
-    check, Author, Before, Body, EntryName, EntryNumber, EntryRef, FilesRoot, Home, Kind, MayWrite,
-    Members, NotTaken, Place, Position, Refusal, Sealed, ShownHead, Space, Taken, Unknown,
-    Versions, WithTheKey, Writer,
+    check, Author, Before, Body, EndOfList, EntryName, EntryNumber, EntryRef, FilesRoot, Fits,
+    Home, Kind, Losses, MayWrite, Members, NotTaken, Place, Position, ReadSoFar, Refusal, Sealed,
+    ShownHead, Space, Taken, Unknown, Waits, WhichList, WithTheKey, Writer,
 };
 use azlin_spaces::{
     access, admit, settle, Due, DueReason, GrantRole, GrantTo, Grantee, HistoryMode, Obligation,
@@ -82,6 +82,18 @@ impl RestoreTrust for EveryRecord {
     fn check(&self, _record: &RestoreRecord) -> Result<(), RestoreRefusal> {
         Ok(())
     }
+}
+
+/// The record of the restore `number`, from a copy in which one list ends with `head`. The copy was made after the
+/// restore `before`.
+fn from_a_copy(number: u64, head: Head, before: RestoreEpoch) -> VerifiedRestore {
+    let rows = RestoreRows::new([RestoreRow::Chain { head, before }]).expect("one row");
+    let number = RestoreEpoch::new(number);
+    let notice = RestoreNotice {
+        record: rows.record(number, at(1_000)).expect("a later restore"),
+        rows: rows.show(|_| true).expect("one row"),
+    };
+    verify_record(&notice, &EveryRecord).expect("the row stands in the tree")
 }
 
 /// The log of a team, made of signed and checked entries.
@@ -236,17 +248,9 @@ impl Team {
     fn is_set_back_to(&mut self, last: u64) {
         let kept = last as usize + 1;
         let mut state = self.after[last as usize].clone();
-        let row = RestoreRow::Chain {
-            head: state.head().expect("a genesis"),
-            before: state.tip().epoch(),
-        };
-        let rows = RestoreRows::new([row]).expect("one row");
-        let number = RestoreEpoch::new(self.state.tip().epoch().get() + 1);
-        let notice = RestoreNotice {
-            record: rows.record(number, at(1_000)).expect("a later restore"),
-            rows: rows.show(|_| true).expect("one row"),
-        };
-        let restore = verify_record(&notice, &EveryRecord).expect("the row stands in the tree");
+        let number = self.state.tip().epoch().get() + 1;
+        let head = state.head().expect("a genesis");
+        let restore = from_a_copy(number, head, state.tip().epoch());
         state.raise_floor(&restore).expect("a later restore");
         self.restores.add(restore).expect("the only one");
         self.entries.truncate(kept);
@@ -293,10 +297,33 @@ fn author(n: u8) -> Author {
     }
 }
 
+/// A place of one of the lists, as somebody names it who knows no restore. Whether the hash is the right one is asked by whoever holds the
+/// entries of the list ([`ReadSoFar`]), and not here.
+fn named(number: u64) -> azlin_regbase::Place {
+    azlin_regbase::Place {
+        seq: seq(number),
+        hash: hash_of_fill(0x5A),
+        restores: RestoreEpoch::ZERO,
+    }
+}
+
 fn places(space_chain: u64, team_log: u64) -> Position {
     Position {
-        space_chain: seq(space_chain),
-        team_log: seq(team_log),
+        space_chain: named(space_chain),
+        team_log: named(team_log),
+    }
+}
+
+/// The answer of a device that finds every place in its lists.
+struct FindsAll;
+
+impl ReadSoFar for FindsAll {
+    fn fits(&self, _: WhichList, _: &azlin_regbase::Place) -> Fits {
+        Fits::Same
+    }
+
+    fn end(&self, _: WhichList) -> Option<EndOfList> {
+        None
     }
 }
 
@@ -412,7 +439,7 @@ fn a_right_of_somebody_else_does_not_help() {
         let guest = Author {
             home: Home::Elsewhere {
                 account: account(home),
-                log: seq(other.place()),
+                log: named(other.place()),
             },
             ..author(5)
         };
@@ -450,7 +477,7 @@ fn a_guest_is_looked_up_in_the_log_of_his_own_account() {
     let guest = |log: u64| Author {
         home: Home::Elsewhere {
             account: account(2),
-            log: seq(log),
+            log: named(log),
         },
         ..author(GUEST)
     };
@@ -597,7 +624,8 @@ fn a_place_that_went_with_a_restore_is_forgotten() {
     assert!(may(&w.state, &team, &author(5), places(1, kept)));
     // Whoever has not read the record of the restore cannot know what was lost.
     let teams = [&team.state];
-    let writers = Writers::new(&w.state, &teams, &Restores::new(), LATER);
+    let no_record = Restores::new();
+    let writers = Writers::new(&w.state, &teams, &no_record, LATER);
     assert_eq!(
         writers.writer(&author(5), &places(1, kept)),
         Read::NotKnown(Why::NoAnswer)
@@ -639,7 +667,7 @@ fn a_guest_is_looked_up_no_earlier_than_at_the_place_of_his_grant() {
         let guest = Author {
             home: Home::Elsewhere {
                 account: account(2),
-                log: seq(with_laptop),
+                log: named(with_laptop),
             },
             ..author(GUEST)
         };
@@ -759,7 +787,10 @@ impl Laptop {
             key_epoch: Epoch::FIRST,
             restore_epoch: RestoreEpoch::ZERO,
             made_at: UnixTime::from_secs(2_000),
-            kind: Kind::Change(Versions::Listed(Sealed::of(b"a sealed list"))),
+            kind: Kind::Change {
+                rows: Sealed::of(b"a sealed list"),
+                losses: Losses::none(0),
+            },
         };
         let written = body.sign(&self.key, &mut self.dice).expect("it is signed");
         Shown {
@@ -777,7 +808,9 @@ fn look(w: &World, team: &Team, now: UnixTime, shown: &Shown) -> Result<Taken, N
         id: space(1),
         place: Place::OneAfterTheOther,
         members: &writers,
+        lists: &FindsAll,
         restores: &[],
+        waits: &Waits::new(),
     };
     let entry = &shown.entry;
     let head = ShownHead::from_server(entry.number(), RestoreEpoch::ZERO, &entry.to_head_value())
@@ -1151,6 +1184,27 @@ fn a_key_from_before_a_restore_does_not_know_what_came_after_it() {
     assert_eq!(due(&w, &[&team], LATER), Read::Known(Vec::new()));
 }
 
+/// Anna makes a new key and names place 11 of the team log. Then the servers are set back to a copy that ends with entry 9. Every author is
+/// looked up at the place of the key once more, and nobody waits until the log has an entry 11 again.
+#[test]
+fn a_key_from_before_a_restore_stops_nobody() {
+    let (mut w, mut team) = an_office(&[(g(2), SpaceRole::Editor)]);
+    let kept = team.place();
+    team.joins(9, 1_000);
+    w.clock = 2_000;
+    gets_a_key(&mut w, &team, 2);
+    team.is_set_back_to(kept);
+    let key = w.state.key_changes().last().expect("the new key").at;
+    assert!(kept < key.team_log.seq.get());
+    for n in [5, 7] {
+        assert!(may(&w.state, &team, &author(n), key), "member {n}");
+    }
+    let records = std::mem::replace(&mut team.restores, Restores::new());
+    let unread = Read::NotKnown(Why::NoAnswer);
+    assert_eq!(answer(&w.state, &team, &author(5), key), unread);
+    team.restores = records;
+}
+
 /// The key names no place in the log of a guest's own account, so there the time says whether it knew.
 #[test]
 fn a_guest_who_left_his_own_team_makes_a_new_key_due() {
@@ -1409,6 +1463,100 @@ fn since_when_somebody_may_not_write_is_known() {
         Writers::new(&w.state, &[], &team.restores, LATER).still(&bob),
         Read::NotKnown(Why::NoAnswer)
     );
+}
+
+/// Bob (5) is out of the group from 2,000 to 3,000, and Carol (7) is suspended from then on until a day after an
+/// administrator has taken it back. Their entries that name a place from before they came back can be from the time in
+/// between, so the managers get to see them.
+#[test]
+fn an_entry_from_before_somebody_came_back_is_not_beyond_doubt() {
+    const A_DAY: u64 = 86_400;
+    let laptop = Laptop::new();
+    let still_at = |w: &World, team: &Team, now: u64, n: u8, named: Position| {
+        let teams = [&team.state];
+        let writers = Writers::new(&w.state, &teams, &team.restores, at(now));
+        writers.still_at(&author(n), &named)
+    };
+    let was_out = Read::Known(MayWrite::WasOut { since: at(2_000) });
+    let still = Read::Known(MayWrite::Still);
+
+    let (mut w, mut team) = a_group_until_friday(&laptop);
+    let before = team.place();
+    assert_eq!(still_at(&w, &team, 1_500, 5, places(2, before)), still);
+    team.puts(5, 2, false, 2_000);
+    let out = team.place();
+    let gone = still_at(&w, &team, 2_500, 5, places(2, before));
+    assert_eq!(gone, Read::Known(MayWrite::NoMore { since: at(2_000) }));
+    team.puts(5, 2, true, 3_000);
+    let again = team.place();
+    let bobs = |w: &World, place: u64| still_at(w, &team, 4_000, 5, places(2, place));
+    assert_eq!(bobs(&w, before), was_out);
+    assert_eq!(bobs(&w, out), was_out);
+    assert_eq!(bobs(&w, again), still);
+    assert_eq!(bobs(&w, again + 1), Read::NotKnown(Why::NoAnswer));
+    let carols = still_at(&w, &team, 4_000, 7, places(2, before));
+    assert_eq!(carols, still, "she was never out");
+
+    // Somebody has made a new key before Bob came back, and had read that he was out. By this key each entry of his that
+    // names an older place is refused, so nobody has to look at one.
+    w.account.log.newest = seq(out);
+    w.clock = 2_500;
+    w.do_by(1, rekey_op(2, 2));
+    assert_eq!(bobs(&w, before), still);
+
+    // No entry of the log comes on the day on which Carol is back.
+    let (w, mut team) = a_group_until_friday(&laptop);
+    let before = team.place();
+    team.adds(1, &[], Op::MemberSuspend { member: member(7) }, 2_000);
+    team.adds(1, &[], Op::MemberResume { member: member(7) }, 3_000);
+    let taken_back = team.place();
+    team.joins(8, 3_000 + A_DAY + 60);
+    let after = team.place();
+    let now = 3_000 + 2 * A_DAY;
+    let carols = |place| still_at(&w, &team, now, 7, places(2, place));
+    assert_eq!(carols(before), was_out);
+    assert_eq!(carols(taken_back), was_out);
+    assert_eq!(carols(after), still);
+}
+
+/// Bob wrote on Friday and named places that burned with the servers. The record of the restore says with which entries the
+/// lists end now, so his entry is looked up there, and no new key waits for a place that never comes back.
+#[test]
+fn an_entry_that_names_a_lost_place_holds_up_no_new_key() {
+    let laptop = Laptop::new();
+    let bob = |w: &World, team: &Team, restores: &Restores, named: Position| {
+        let teams = [&team.state];
+        let writers = Writers::new(&w.state, &teams, restores, at(4_000));
+        writers.still_at(&author(5), &named)
+    };
+    let still = Read::Known(MayWrite::Still);
+    let was_out = Read::Known(MayWrite::WasOut { since: at(2_000) });
+    let unread = Read::NotKnown(Why::NoAnswer);
+
+    // The end of the team log is gone.
+    let (w, mut team) = a_group_until_friday(&laptop);
+    team.puts(5, 2, false, 2_000);
+    team.puts(5, 2, true, 3_000);
+    let again = team.place();
+    team.joins(9, 3_500);
+    let on_friday = places(2, team.place());
+    team.is_set_back_to(again);
+    assert_eq!(bob(&w, &team, &team.restores, on_friday), still);
+    assert_eq!(bob(&w, &team, &Restores::new(), on_friday), unread);
+
+    // The end of the member list is gone, and nobody has written an entry there since.
+    let (w, mut team) = a_group_until_friday(&laptop);
+    let before = team.place();
+    team.puts(5, 2, false, 2_000);
+    team.puts(5, 2, true, 3_000);
+    let end = w.state.chain_head().expect("a first entry");
+    let gone = |team_log| places(end.seq.get() + 3, team_log);
+    let mut restores = Restores::new();
+    assert_eq!(bob(&w, &team, &restores, gone(before)), unread);
+    let copy = from_a_copy(1, end, RestoreEpoch::ZERO);
+    restores.add(copy).expect("the only one");
+    assert_eq!(bob(&w, &team, &restores, gone(before)), was_out);
+    assert_eq!(bob(&w, &team, &restores, gone(team.place())), still);
 }
 
 /// Bob (5) leaves the group and comes back. A manager reads the team log from a server that is behind, and
@@ -1758,7 +1906,7 @@ fn a_guest_has_the_role_of_his_grant_and_no_rank() {
     let guest = |home_account: u8, log: u64| Author {
         home: Home::Elsewhere {
             account: account(home_account),
-            log: seq(log),
+            log: named(log),
         },
         ..author(GUEST)
     };
@@ -1822,7 +1970,7 @@ fn a_guest_who_left_during_the_wait_writes_nothing() {
         let author = Author {
             home: Home::Elsewhere {
                 account: account(2),
-                log: seq(from),
+                log: named(from),
             },
             ..author(GUEST)
         };

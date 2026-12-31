@@ -41,6 +41,7 @@ pub enum Source {
     Door,
     Rows,
     Copy,
+    Keys,
 }
 
 impl Source {
@@ -53,6 +54,7 @@ impl Source {
             Source::Door => "door",
             Source::Rows => "rows",
             Source::Copy => "copy",
+            Source::Keys => "keys",
         }
     }
     pub fn parse(s: &str) -> Option<Source> {
@@ -64,6 +66,7 @@ impl Source {
             "door" => Some(Source::Door),
             "rows" => Some(Source::Rows),
             "copy" => Some(Source::Copy),
+            "keys" => Some(Source::Keys),
             _ => None,
         }
     }

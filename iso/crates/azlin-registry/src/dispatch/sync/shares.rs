@@ -1,4 +1,4 @@
-//! What one person may use of the things that all people of an account share: the room in the logs, and how fast new heads come.
+//! What one person may use of the things that all people of an account share: the room in the logs, how fast new heads come, and the number of spaces.
 //!
 //! Without this one editor could write messages until the logs are full, and for weeks nobody else could write any. Or his program could write a
 //! head every second for a year, and each of them has to be kept until the history of the space is over.
@@ -17,12 +17,15 @@
 //! **The heads.** Everybody can write [`HEADS_AT_ONCE`] heads at once, and one more every 30 seconds. Whoever is faster hears how long he has to
 //! wait. No head is ever left out: somebody who has overwritten everything could hide the good state that way.
 //!
-//! Both are counted for a person and not for a device or a space, so a second laptop brings no second share.
+//! **The spaces.** Each one leaves some rows in the registry for good, also when it is archived. One person makes [`SPACES_OF_ONE`] at most, and all
+//! people of an account [`SPACES_OF_ALL`], so one of them alone cannot take them away from the others.
+//!
+//! All three are counted for a person and not for a device or a space, so a second laptop brings no second share.
 
 use std::collections::BTreeMap;
 
 use azlin_chain::Home;
-use azlin_regbase::{AccountId, LeaderTime};
+use azlin_regbase::{AccountId, MemberId};
 use azlin_seams::{ByteCount, Span};
 use azlin_sync_node::{RecordAuthor, RecordText, LOG_CAP};
 use azlin_wire::head::Header;
@@ -32,8 +35,8 @@ use super::records::Room;
 use super::refused::{BadRecord, NoSync};
 use super::step::{after, Step, Stop, OTHER_ROW};
 use crate::error::StoreError;
-use crate::store::RegistryRead;
-use crate::sync_rows::{AccountLogs, Person, PersonRow, RecordRow, SyncFact, SyncRow, SyncRowKey};
+use crate::store::{Change, RegistryRead};
+use crate::sync_rows::{AccountUses, Person, PersonRow, RecordRow, SyncFact, SyncRow, SyncRowKey};
 
 /// The bytes that all logs of an account can have here. What lies only in packs does not count.
 pub const LOGS_OF_ALL: ByteCount = LOG_CAP;
@@ -43,6 +46,21 @@ pub const HEADS_AT_ONCE: u32 = 10_000;
 
 /// After them he can write one more each time that so much time has passed.
 pub const HEAD_EVERY: Span = Span::secs(30);
+
+/// How many spaces a person can make in an account.
+pub const SPACES_OF_ONE: u32 = 10_000;
+
+/// How many spaces all people of an account can make together.
+pub const SPACES_OF_ALL: u32 = 100_000;
+
+/// There are as many spaces as there can be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SpacesFull {
+    #[error("this person has made {SPACES_OF_ONE} spaces")]
+    OfOne,
+    #[error("the people of this account have made {SPACES_OF_ALL} spaces")]
+    OfAll,
+}
 
 /// Whose record it is. A log has none of the group itself.
 pub(super) fn author_of(space_of: AccountId, author: &RecordAuthor) -> Result<Person, NoSync> {
@@ -68,30 +86,67 @@ fn wrote(space_of: AccountId, row: &RecordRow) -> Result<Person, StoreError> {
 }
 
 fn row_of<V: RegistryRead>(step: &Step<'_, V>, person: Person) -> Result<PersonRow, StoreError> {
-    let key = SyncRowKey::Person(person);
-    let row = step.rows.sync_row(&step.account.account, &key)?;
+    used_by(&step.rows, &step.account.account, person)
+}
+
+/// What one person uses in an account.
+fn used_by(
+    rows: &(impl RegistryRead + ?Sized),
+    account: &AccountId,
+    person: Person,
+) -> Result<PersonRow, StoreError> {
+    let row = rows.sync_row(account, &SyncRowKey::Person(person))?;
     match row.map(|row| row.fact) {
-        None => Ok(PersonRow {
-            person,
-            logs: ByteCount::ZERO,
-            heads: LeaderTime::from_secs(0),
-        }),
+        None => Ok(PersonRow::new(person)),
         Some(SyncFact::Person(row)) => Ok(row),
         Some(_) => Err(OTHER_ROW),
     }
 }
 
-/// The bytes of all logs of an account.
-pub(super) fn bytes_of_logs(
+/// What all people of an account use together.
+pub(super) fn used_by_all(
     rows: &(impl RegistryRead + ?Sized),
     account: &AccountId,
-) -> Result<ByteCount, StoreError> {
+) -> Result<AccountUses, StoreError> {
     let row: Option<SyncRow> = rows.sync_row(account, &SyncRowKey::Account)?;
     match row.map(|row| row.fact) {
-        None => Ok(ByteCount::ZERO),
-        Some(SyncFact::Account(logs)) => Ok(logs.bytes),
+        None => Ok(AccountUses::NOTHING),
+        Some(SyncFact::Account(uses)) => Ok(uses),
         Some(_) => Err(OTHER_ROW),
     }
+}
+
+/// Counts one more space for somebody of the account who makes it: the rows that say so.
+///
+/// # Errors
+///
+/// The outer one: a row cannot be read. The inner one: this person, or the account, has made as many as it can.
+///
+/// Caller: the step that takes the first entry of a space ([`crate::dispatch::spaces`]).
+pub(in crate::dispatch) fn one_more_space(
+    rows: &(impl RegistryRead + ?Sized),
+    account: AccountId,
+    member: MemberId,
+) -> Result<Result<[Change; 2], SpacesFull>, StoreError> {
+    let own = used_by(rows, &account, Person::Member { account, member })?;
+    let all = used_by_all(rows, &account)?;
+    if own.spaces >= SPACES_OF_ONE {
+        return Ok(Err(SpacesFull::OfOne));
+    }
+    if all.spaces >= SPACES_OF_ALL {
+        return Ok(Err(SpacesFull::OfAll));
+    }
+    let put = |fact| Change::PutSyncRow(SyncRow { account, fact });
+    Ok(Ok([
+        put(SyncFact::Account(AccountUses {
+            spaces: all.spaces.saturating_add(1),
+            ..all
+        })),
+        put(SyncFact::Person(PersonRow {
+            spaces: own.spaces.saturating_add(1),
+            ..own
+        })),
+    ]))
 }
 
 /// Counts one more record for its author, or refuses it when he has no room for it.
@@ -101,7 +156,8 @@ pub(super) fn logs_grow<V: RegistryRead>(
     size: ByteCount,
     room: Room,
 ) -> Result<(), Stop> {
-    let used = bytes_of_logs(&step.rows, &step.account.account)?;
+    let all = used_by_all(&step.rows, &step.account.account)?;
+    let used = all.bytes;
     let row = row_of(step, person)?;
     let logs = row.logs.saturating_add(size);
     let bytes = used.saturating_add(size);
@@ -111,7 +167,7 @@ pub(super) fn logs_grow<V: RegistryRead>(
         }
         Room::OfTheAccount | Room::Unbounded => {}
     }
-    step.put(SyncFact::Account(AccountLogs { bytes }));
+    step.put(SyncFact::Account(AccountUses { bytes, ..all }));
     step.put(SyncFact::Person(PersonRow { logs, ..row }));
     Ok(())
 }
@@ -151,14 +207,15 @@ pub(super) fn logs_shrink<V: RegistryRead>(
     step: &mut Step<'_, V>,
     freed: Freed,
 ) -> Result<(), StoreError> {
-    let mut bytes = bytes_of_logs(&step.rows, &step.account.account)?;
+    let all = used_by_all(&step.rows, &step.account.account)?;
+    let mut bytes = all.bytes;
     for (person, freed) in freed.0 {
         bytes = bytes.saturating_sub(freed);
         let row = row_of(step, person)?;
         let logs = row.logs.saturating_sub(freed);
         step.put(SyncFact::Person(PersonRow { logs, ..row }));
     }
-    step.put(SyncFact::Account(AccountLogs { bytes }));
+    step.put(SyncFact::Account(AccountUses { bytes, ..all }));
     Ok(())
 }
 

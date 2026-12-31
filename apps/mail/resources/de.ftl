@@ -363,7 +363,7 @@ azmail-space-way-token = Laufwerkstoken
 azmail-space-way-account = Azlin-Konto
 azmail-space-connect = Dieses Gerät verbinden
 azmail-space-connect-again = Erneut verbinden
-azmail-space-connecting = Bitte warten…
+azmail-space-connecting = Verbindung wird hergestellt…
 azmail-space-connected = Dieses Gerät gehört zum Konto.
 azmail-space-counts-from = Dieses Gerät wurde hinzugefügt. Es zählt ab { $when }.
 azmail-space-counts-later = Dieses Gerät wurde hinzugefügt und muss noch warten, bis es zählt.
@@ -375,12 +375,19 @@ azmail-space-continue = Weiter
 azmail-space-no-line = Das ist nicht die Zeile vom anderen Computer. Kopieren Sie sie noch einmal.
 azmail-space-not-let-in = Der andere Computer hat diesen noch nicht hinzugefügt.
 azmail-space-not-connected = Dieses Gerät ist nicht in das Konto gekommen: { $why }
+azmail-space-closed = Der Speicher meldet, dass dieses Konto geschlossen ist. Wenn Sie es von diesem Gerät entfernen und es wieder geöffnet wird, muss ein anderer Computer dieses Gerät neu hinzufügen.
+azmail-space-remove = Von diesem Gerät entfernen
 azmail-space-connect-first = Verbinden Sie zuerst dieses Gerät.
 azmail-space-summary = Ihr Azlin-Konto
 azmail-space-still-sends = { $count ->
     [one] 1 Datei dieses Geräts ist noch auf dem Weg zum Server. Senden und empfangen Sie zuerst.
    *[other] { $count } Dateien dieses Geräts sind noch auf dem Weg zum Server. Senden und empfangen Sie zuerst.
 }
+azmail-keys-alarm = Der Speicher hat etwas gezeigt, das nicht stimmen kann: { $why }. AzMail richtet sich nicht danach.
+azmail-keys-hers = Keines Ihrer Geräte hat den Schlüssel Ihres Kontos. Sie finden ihn mit Ihrem Papierschlüssel auf einem Computer, der im Konto ist: azdrive cloud new-key --paper DATEI --yes
+azmail-keys-failed = Die Schlüssel des Kontos konnten nicht erneuert werden: { $why }. AzMail versucht es erneut.
+azmail-keys-no-time = Der Speicher nennt keine Uhrzeit, daher kann niemand neue Schlüssel erstellen. AzMail versucht es erneut.
+azmail-keys-manager = Jemand, der entfernt wurde, hat noch den Schlüssel dieses Laufwerks. Er wird geändert, sobald ein Computer einer Person läuft, die das Laufwerk verwaltet.
 azmail-space-false-key = { $count ->
     [one] 1 neue E-Mail ist mit einem Schlüssel verschlossen, der nicht aus Ihrem Konto stammt. Vielleicht liest jemand Ihre neuen E-Mails mit. Prüfen Sie den Mailserver.
    *[other] { $count } neue E-Mails sind mit einem Schlüssel verschlossen, der nicht aus Ihrem Konto stammt. Vielleicht liest jemand Ihre neuen E-Mails mit. Prüfen Sie den Mailserver.

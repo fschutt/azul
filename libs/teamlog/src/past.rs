@@ -374,6 +374,7 @@ impl Past {
                 | RegistryDelta::EscrowOpen(_)
                 | RegistryDelta::EscrowOpenStopped(_)
                 | RegistryDelta::DeviceRefused(_)
+                | RegistryDelta::DeviceName { .. }
                 | RegistryDelta::Waiting(_)
                 | RegistryDelta::WaitingOver { .. } => {}
             }
@@ -547,6 +548,7 @@ impl TeamState {
             | Op::Entitlement { .. }
             | Op::App { .. }
             | Op::GroupRename { .. }
+            | Op::Rename { .. }
             | Op::DeviceRefuse { .. }
             | Op::MemberRekey { .. }
             | Op::GroupRekey { .. }
@@ -554,6 +556,7 @@ impl TeamState {
             | Op::RecoverySet { .. }
             | Op::Stop { .. }
             | Op::AccountDelete => Reach::default(),
+            Op::OrderCarry { order } => self.reach_of(&order.says().op, now),
         }
     }
 

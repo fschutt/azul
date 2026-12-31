@@ -439,8 +439,11 @@ fn enrolled_of(e: tl::EnrolledBy) -> Option<Enrolled> {
 }
 
 /// The model's kind of op of a production op name; `None` for an op that the model has no row for: the four
-/// group ops (`group_kind`, `group_rename`, `group_state`, `group_role`), `member_resume`, and the seven orders about the
+/// group ops (`group_kind`, `group_rename`, `group_state`, `group_role`), `member_resume`, `rename`, and the seven orders about the
 /// keys of a person, a group and the account.
+///
+/// The model has no word for `order_carry` either, an entry with an order inside that two people signed while the log went
+/// on. Its rule is tested in `libs/teamlog` (`carry_tests.rs`).
 pub fn opkind_of(n: tl::OpName) -> Option<OpKind> {
     let kind = match n {
         tl::OpName::Genesis => OpKind::Genesis,
@@ -474,7 +477,9 @@ pub fn opkind_of(n: tl::OpName) -> Option<OpKind> {
         | tl::OpName::PasskeysSet
         | tl::OpName::RecoverySet
         | tl::OpName::Stop
-        | tl::OpName::AccountDelete => return None,
+        | tl::OpName::AccountDelete
+        | tl::OpName::OrderCarry
+        | tl::OpName::Rename => return None,
     };
     Some(kind)
 }

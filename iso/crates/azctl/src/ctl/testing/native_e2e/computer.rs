@@ -1,6 +1,6 @@
 //! A computer of a person, as the client process has it: its folder, its sign-in, and what it shows a node.
 //!
-//! The functions of `azlin_cloud_kit::devices` do all of it, the same ones that `azdrive` and the windows call.
+//! The functions of `azcloud_kit::devices` do all of it, the same ones that `azdrive` and the windows call.
 //! They wait for the network on the thread that calls them, so each call here goes to a thread of its own.
 //!
 //! | in the folder of a device | what |
@@ -15,9 +15,9 @@ use azlin_client::{
     Account, ClientSettings, ClientVersion, HelloNeeds, Holder, Introduction, Limits, NoCredential,
     NodeAt, NotDone, Platform, Uploads,
 };
-use azlin_cloud_kit::devices::{AccountFolder, Fault, ThisDevice, Way};
-use azlin_cloud_kit::space::{Lists, ListsNow};
-use azlin_cloud_kit::state::StateDir;
+use azcloud_kit::devices::{AccountFolder, Fault, ThisDevice, Way};
+use azcloud_kit::space::{Lists, ListsNow};
+use azcloud_kit::state::StateDir;
 use azlin_regbase::{sign_hello_proof, AccountId, DocumentKey, Exporter, HelloFrom};
 use azlin_seams::{OsEntropy, SpaceId};
 use azlin_space_log::Author;
@@ -315,6 +315,9 @@ pub fn may_go_better(why: &Fault) -> bool {
         | Fault::BadCredential(_)
         | Fault::NoPersonKey(_)
         | Fault::NotOpened(_)
+        | Fault::OtherKind { .. }
+        | Fault::NoRestore(_)
+        | Fault::Passkey(_)
         | Fault::NotLetIn(_)
         | Fault::NotTakenOut(_)
         | Fault::NoSpace(_)

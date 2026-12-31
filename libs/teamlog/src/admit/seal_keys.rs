@@ -44,6 +44,7 @@ pub(super) fn can_be_sealed_to(op: &Op) -> Result<(), Refusal> {
         | Op::GroupMove { .. }
         | Op::GroupKind { .. }
         | Op::GroupRename { .. }
+        | Op::Rename { .. }
         | Op::GroupState { .. }
         | Op::GroupRole { .. }
         | Op::PolicySet { .. }
@@ -56,6 +57,7 @@ pub(super) fn can_be_sealed_to(op: &Op) -> Result<(), Refusal> {
         | Op::PasskeysSet { .. }
         | Op::Stop { .. }
         | Op::AccountDelete => Ok(()),
+        Op::OrderCarry { order } => can_be_sealed_to(&order.says().op),
     }
 }
 

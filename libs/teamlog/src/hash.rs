@@ -22,14 +22,15 @@
 use azlin_policy::{
     LinkPolicy, LinkPolicyPatch, Policy, PolicyPatch, RequestPolicy, RequestPolicyPatch,
 };
-use azlin_regbase::{ClientVersion, CosignedBy, Way};
+use azlin_regbase::{ClientVersion, CosignedBy, Place, Way};
 use azlin_seams::{hash48, Hash48};
 
 use crate::apply::Actor;
+use crate::carry::{Row, What, Whom};
 use crate::devices::{Device, DeviceState, PublicKeys};
 use crate::groups::{Group, Groups};
 use crate::members::{AppSpec, Away, InRole, Invite, KeyStands, LogMoment, Member, WaySet};
-use crate::ops::{Names, NextGroupKey, WayKeys};
+use crate::ops::{NameOf, Names, NextGroupKey, WayKeys};
 use crate::state::{Delegation, EntitlementFacts, Life, PendingOpen, RefusedKey, TeamState};
 use crate::waiting::Waiting;
 
@@ -567,6 +568,76 @@ fn refused_key(enc: &mut Enc, value: &RefusedKey) {
     enc.u64(log_seq.get());
 }
 
+fn place_of(enc: &mut Enc, value: &Place) {
+    let Place {
+        seq,
+        hash,
+        restores,
+    } = value;
+    enc.u64(seq.get());
+    enc.raw(hash.as_bytes());
+    enc.u64(restores.get());
+}
+
+/// A row of the last day. Whether a carried order counts depends on it, so a server that leaves one out has another hash.
+fn row_of_the_last_day(enc: &mut Enc, value: &Row) {
+    let Row {
+        place,
+        at,
+        what,
+        about,
+    } = value;
+    place_of(enc, place);
+    enc.u64(at.as_secs());
+    match what {
+        What::Entry { order } => {
+            enc.u8(1);
+            enc.raw(order.as_bytes());
+        }
+        What::WaitOver => enc.u8(2),
+    }
+    enc.count(about.len());
+    for one in about {
+        whom(enc, one);
+    }
+}
+
+fn whom(enc: &mut Enc, value: &Whom) {
+    match value {
+        Whom::Member(id) => {
+            enc.u8(1);
+            enc.raw(id.as_bytes());
+        }
+        Whom::Device(id) => {
+            enc.u8(2);
+            enc.raw(id.as_bytes());
+        }
+        Whom::Group(id) => {
+            enc.u8(3);
+            enc.raw(id.as_bytes());
+        }
+        Whom::Rules => enc.u8(4),
+        Whom::AuditKey => enc.u8(5),
+        Whom::App(name) => {
+            enc.u8(6);
+            enc.str(name.as_str());
+        }
+        Whom::Account => enc.u8(7),
+        Whom::Order(asked) => {
+            enc.u8(8);
+            enc.u64(asked.get());
+        }
+        Whom::Name(NameOf::Member { member }) => {
+            enc.u8(9);
+            enc.raw(member.as_bytes());
+        }
+        Whom::Name(NameOf::Device { device }) => {
+            enc.u8(10);
+            enc.raw(device.as_bytes());
+        }
+    }
+}
+
 /// The order itself stands in the entry, and the hash in the place says which entry.
 fn waiting(enc: &mut Enc, value: &Waiting) {
     let Waiting {
@@ -578,9 +649,7 @@ fn waiting(enc: &mut Enc, value: &Waiting) {
         counts_from,
         names: its_names,
     } = value;
-    enc.u64(place.seq.get());
-    enc.raw(place.hash.as_bytes());
-    enc.u64(place.restores.get());
+    place_of(enc, place);
     match by {
         Actor::Device { device, member } => {
             enc.u8(1);
@@ -672,6 +741,7 @@ impl TeamState {
             group_keys,
             refused_keys,
             waiting: orders_that_wait,
+            last_day,
             // Not hashed: see the module documentation.
             past: _,
         } = self;
@@ -688,14 +758,15 @@ impl TeamState {
             }
         }
         enc.opt(genesis_hash.as_ref(), |enc, hash| enc.raw(hash.as_bytes()));
-        // The chain: the head (the chain id is the account's), the leader's stamp of the newest entry
-        // and the restore epoch.
+        // The chain: the head (the chain id is the account's), the leader's stamp of the newest entry,
+        // the restore epoch and the stamps of all entries.
         enc.opt(tip.head(), |enc, head| {
             enc.u64(head.seq.get());
             enc.raw(head.hash.as_bytes());
         });
         enc.opt(tip.last_at(), |enc, at| enc.u64(at.as_secs()));
         enc.u64(tip.epoch().get());
+        enc.opt(tip.times(), |enc, times| enc.raw(times.as_bytes()));
         enc.count(members.len());
         for value in members.values() {
             member(&mut enc, value);
@@ -750,6 +821,11 @@ impl TeamState {
         enc.count(orders_that_wait.len());
         for value in orders_that_wait.values() {
             waiting(&mut enc, value);
+        }
+        let rows = last_day.rows();
+        enc.count(rows.len());
+        for row in rows {
+            row_of_the_last_day(&mut enc, row);
         }
         group_facts(&mut enc, groups);
         enc.0

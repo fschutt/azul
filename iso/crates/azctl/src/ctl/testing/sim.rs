@@ -174,7 +174,7 @@ impl Host {
     fn apply(&self, index: u64, req: &RaftRequest) -> RaftResponse {
         let r = self.with_db(|db| {
             let tx = db.conn.transaction().expect("tx");
-            let r = MetaDb::apply(&tx, index, req)
+            let r = MetaDb::apply_logged(&tx, index, None, req, &db.checker)
                 .unwrap_or_else(|e| RaftResponse::Error(e.to_string()));
             tx.commit().expect("commit");
             r

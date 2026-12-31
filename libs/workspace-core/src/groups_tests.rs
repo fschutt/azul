@@ -365,7 +365,7 @@ fn an_admin_of_a_group_acts_on_it_and_below_and_nowhere_else() {
         assert_eq!(key(t.ws.can(&c, action, Some(&t.eng))), "azworkspace-groups-not-allowed", "{action:?} above");
         assert_eq!(key(t.ws.can(&c, action, Some(&t.sales))), "azworkspace-groups-not-allowed", "{action:?} beside");
     }
-    for action in [GroupAction::ArchiveGroup, GroupAction::DeleteGroup, GroupAction::SetMemberRole] {
+    for action in [GroupAction::ArchiveGroup, GroupAction::DeleteGroup, GroupAction::SetMemberRole, GroupAction::EndProject] {
         assert!(t.ws.can(&c, action, Some(&t.docs)).is_err(), "{action:?} needs an owner");
     }
     assert!(t.ws.can(&c, GroupAction::CreateGroup, None).is_err(), "the top level is for admins of the workspace");
@@ -420,7 +420,7 @@ fn only_an_owner_of_the_group_names_admins_and_takes_one_out() {
 fn the_permission_table_has_a_row_for_every_action_and_the_rule_is_one_constant() {
     let rows = permission_rows();
     assert_eq!(rows.len(), GROUP_PERMISSIONS.len());
-    assert_eq!(rows.len(), 9);
+    assert_eq!(rows.len(), 10);
     assert!(rows.iter().all(|r| r.label.key.starts_with("azworkspace-groups-act-")));
     let delete = GROUP_PERMISSIONS.iter().find(|(a, _, _)| *a == GroupAction::DeleteGroup).unwrap();
     assert_eq!((delete.1, delete.2), (GroupRole::Owner, Role::Admin));
@@ -469,12 +469,13 @@ fn a_group_makes_a_rule_stricter_and_never_looser() {
     assert!(t.ws.set_group_policy(&c, &t.eng, patch_devices(5)).unwrap().is_empty());
     assert_eq!(key(t.ws.set_group_policy(&c, &t.docs, patch_devices(6))), "azworkspace-groups-policy-loosens");
     assert!(t.ws.set_group_policy(&c, &t.docs, patch_devices(4)).is_ok());
-    let looser_hours = PolicyPatch { credential_hours: Some(24), ..PolicyPatch::default() };
-    assert_eq!(key(t.ws.set_group_policy(&c, &t.eng, looser_hours.clone())), "azworkspace-groups-policy-loosens");
-    assert_eq!(t.ws.loosening_fields(&t.eng, &looser_hours), [PolicyField::CredentialHours]);
-    let mixed = PolicyPatch { browser_devices: Some(true), passkey_recovery: Some(true), audit: Some(Audit::None), device_approval: Some(Approval::SelfOrQuorum), ..PolicyPatch::default() };
-    assert_eq!(t.ws.loosening_fields(&t.eng, &mixed), [PolicyField::PasskeyRecovery, PolicyField::Audit], "the same value as above is not looser");
-    let stricter = PolicyPatch { sso_required: Some(true), passkey_recovery: Some(false), audit: Some(Audit::AccessFull), device_approval: Some(Approval::SelfOnly), browser_devices: Some(false), ..PolicyPatch::default() };
+    assert!(t.ws.set_group_policy(&c, &t.eng, PolicyPatch { credential_hours: Some(4), ..patch_devices(5) }).is_ok());
+    let looser_hours = PolicyPatch { credential_hours: Some(8), ..PolicyPatch::default() };
+    assert_eq!(key(t.ws.set_group_policy(&c, &t.docs, looser_hours.clone())), "azworkspace-groups-policy-loosens");
+    assert_eq!(t.ws.loosening_fields(&t.docs, &looser_hours), [PolicyField::CredentialHours]);
+    let mixed = PolicyPatch { browser_devices: Some(true), audit: Some(Audit::None), device_approval: Some(Approval::SelfOrQuorum), ..PolicyPatch::default() };
+    assert_eq!(t.ws.loosening_fields(&t.eng, &mixed), [PolicyField::Audit], "the same value as above is not looser");
+    let stricter = PolicyPatch { sso_required: Some(true), audit: Some(Audit::AccessFull), device_approval: Some(Approval::SelfOnly), browser_devices: Some(false), ..PolicyPatch::default() };
     assert!(t.ws.set_group_policy(&c, &t.sales, stricter).unwrap().is_empty());
     assert_eq!(key(t.ws.set_group_policy(&c, EVERYONE_ID, patch_devices(1))), "azworkspace-groups-everyone-fixed");
 }
@@ -485,9 +486,9 @@ fn a_value_out_of_range_is_refused_with_the_range() {
     let limits = Limits::default();
     let anna = addr("anna");
     let c = ctx(&anna, &limits);
-    for n in [0u8, 65] {
+    for n in [0u8, 1, 51] {
         let words = t.ws.set_group_policy(&c, &t.eng, patch_devices(n)).unwrap_err();
-        assert_eq!((words.key.as_str(), words.get("min"), words.get("max")), ("azworkspace-groups-policy-range", Some("1"), Some("64")));
+        assert_eq!((words.key.as_str(), words.get("min"), words.get("max")), ("azworkspace-groups-policy-range", Some("2"), Some("50")));
     }
     let hours = PolicyPatch { credential_hours: Some(0), ..PolicyPatch::default() };
     assert_eq!(key(t.ws.set_group_policy(&c, &t.eng, hours)), "azworkspace-groups-policy-range");
@@ -578,13 +579,11 @@ fn stricter_of_two_is_the_strictest_in_every_field() {
     b.max_devices = 3;
     b.credential_hours = 6;
     b.sso_required = true;
-    b.passkey_recovery = true;
     b.audit = Audit::AccessFull;
     b.browser_devices = false;
     b.device_approval = Approval::SelfOnly;
     let both = a.stricter_of(&b);
     assert_eq!((both.max_devices, both.credential_hours, both.sso_required, both.audit, both.browser_devices, both.device_approval), (3, 6, true, Audit::AccessFull, false, Approval::SelfOnly));
-    assert!(!both.passkey_recovery, "off is the stricter value");
     assert_eq!(both, b.stricter_of(&a));
 }
 

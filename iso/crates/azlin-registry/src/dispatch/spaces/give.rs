@@ -25,11 +25,12 @@ use azlin_wire::verbs::{
     KeyOf, KeysOf, MissingWrap, Rest, SpaceKeyGet, WrapKind, WrapPlace, WrappedKey,
 };
 
-use super::fetch::{self, may_fetch, Begin, Part, Reader, KEYS_PART};
+use super::fetch::{self, may_fetch, Begin, Bringer, MayFetch, Part, Reader, KEYS_PART};
 use super::keys::id_of;
 use super::list_now;
 use crate::check::Who;
-use crate::dispatch::team_log::{team_now, NoTeam};
+use crate::damaged::Room;
+use crate::dispatch::team_log::{later, team_now, NoTeam};
 use crate::dispatch::Checks;
 use crate::entries::EntriesLimit;
 use crate::error::StoreError;
@@ -364,7 +365,12 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
                 match self.rows.team_row(&self.account, &key)?.map(|row| row.fact) {
                     None => {}
                     Some(TeamFact::Key(key)) => first.take(&key),
-                    Some(TeamFact::Note(..) | TeamFact::Way(_)) => return Err(OTHER_ROW),
+                    Some(
+                        TeamFact::Note(..)
+                        | TeamFact::Way(_)
+                        | TeamFact::Newest(_)
+                        | TeamFact::Gone(_),
+                    ) => return Err(OTHER_ROW),
                 }
             }
             if first.is_full() {
@@ -382,7 +388,11 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
         let page = self.rows.team_rows_page(&self.account, &from, one)?;
         Ok(page.into_iter().next().and_then(|row| match row.fact {
             TeamFact::Key(key) if key.of == of => Some(key.place.epoch),
-            TeamFact::Key(_) | TeamFact::Note(..) | TeamFact::Way(_) => None,
+            TeamFact::Key(_)
+            | TeamFact::Note(..)
+            | TeamFact::Way(_)
+            | TeamFact::Newest(_)
+            | TeamFact::Gone(_) => None,
         }))
     }
 
@@ -399,7 +409,9 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
         match row.map(|row| row.fact) {
             None => Err(NONE.into()),
             Some(TeamFact::Note(_, note)) => Ok(Given::Note(note)),
-            Some(TeamFact::Key(_) | TeamFact::Way(_)) => Err(OTHER_ROW.into()),
+            Some(TeamFact::Key(_) | TeamFact::Way(_) | TeamFact::Newest(_) | TeamFact::Gone(_)) => {
+                Err(OTHER_ROW.into())
+            }
         }
     }
 
@@ -419,13 +431,19 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
                     account: self.by.account,
                     member: self.by.member,
                 };
-                let may = may_fetch(&by, &list, self.team, self.now);
-                if !may.is_ok_and(|may| may.has_the_key()) {
-                    return Err(NotGiven::NoRight.into());
-                }
+                let may = may_fetch(&by, &list, self.team, self.now).ok();
+                let may = may.filter(MayFetch::has_the_key);
+                let may = may.ok_or(NotGiven::NoRight)?;
                 is_newest(from.oldest, list.key_epoch())?;
                 let keys = self.keys_now()?;
-                fetch::missing(self.rows, &list, &keys, after.as_ref(), MISSING_PART)?
+                let asks = self.by.device.map(|device| Bringer {
+                    team: self.team,
+                    device,
+                    may: &may,
+                    now: self.now,
+                });
+                let after = after.as_ref();
+                fetch::missing(self.rows, &list, &keys, asks.as_ref(), after, MISSING_PART)?
             }
             KeyOf::Member { member } => {
                 let should = self.should_have_the_key_of(&member, from.oldest)?;
@@ -534,7 +552,16 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
             .collect())
     }
 
-    /// Those of them for whom no wrap lies here, from the one behind `after` on.
+    /// Whether the device that asks could put a new wrap into this place. Whoever asks without a device brings none.
+    fn room_beside(&self, lies: &TeamKey) -> Result<Room, StoreError> {
+        match &self.by.device {
+            Some(device) => later::may_replace(self.team, device, lies, self.now),
+            None => Ok(Room::Taken),
+        }
+    }
+
+    /// Those of them for whom no wrap lies here, from the one behind `after` on. Of one that does not open only a device hears that may bring the next
+    /// one: else it would do so again and again.
     fn without(
         &self,
         of: TeamKeyOf,
@@ -554,10 +581,15 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
             };
             let key = TeamRowKey::Key { of, place };
             match self.rows.team_row(&self.account, &key)?.map(|row| row.fact) {
-                // One that somebody calls damaged is given out, and counts as missing.
-                Some(TeamFact::Key(key)) if !key.called.is_missing() => continue,
-                Some(TeamFact::Key(_)) | None => {}
-                Some(TeamFact::Note(..) | TeamFact::Way(_)) => return Err(OTHER_ROW),
+                Some(TeamFact::Key(lies)) => match self.room_beside(&lies)? {
+                    // Somebody calls it damaged. It is given out, and counts as missing.
+                    Room::Open(_) => {}
+                    Room::Taken => continue,
+                },
+                None => {}
+                Some(
+                    TeamFact::Note(..) | TeamFact::Way(_) | TeamFact::Newest(_) | TeamFact::Gone(_),
+                ) => return Err(OTHER_ROW),
             }
             if wraps.len() >= MISSING_PART {
                 return Ok((wraps, Rest::More));

@@ -17,7 +17,7 @@ use azlin_wire::verbs::{
 use bytes::Bytes;
 use tokio::sync::mpsc;
 
-use super::allowed::objects::Sought;
+use super::allowed::objects::{Shows, Sought};
 use super::allowed::orders::other_reply;
 use super::allowed::{may, About, Allowed, Asked, Part};
 use super::answer::Refused;
@@ -114,7 +114,53 @@ pub(super) async fn object_get<S: Store>(
         // only a restore has no name
         (_, None) => return Err(Refused::NotReadable),
     };
-    let found = allowed.row(&what, "looking for an object").await?;
+    match shown(&allowed, &ask, what).await? {
+        Shown::NoBytes(answer) => Reply::header(answer),
+        Shown::Bytes(found) => {
+            let rest = allowed.on_the_way(found.part, found.whole, found.rest);
+            let rest = rest.await?;
+            sent(allowed, Found { rest, ..found }).await
+        }
+    }
+}
+
+/// Gives a file that came in through a request to somebody who may take it into the space. Nobody gets here with a link, so there is no count of
+/// bytes to keep.
+pub(super) async fn request_file_get<S: Store>(
+    allowed: Allowed<S, may::Change>,
+    ask: ObjectGet,
+) -> Result<Reply<S>, Refused> {
+    // the record of a restore has no name, and it goes with another right
+    let what = named(&ask.object).ok_or(Refused::NotReadable)?;
+    match shown(&allowed, &ask, what).await? {
+        Shown::NoBytes(answer) => Reply::header(answer),
+        Shown::Bytes(found) => sent(allowed, found).await,
+    }
+}
+
+/// What a question for an object finds.
+enum Shown<S: Store> {
+    /// The object is there, and the part that he wants has no bytes.
+    NoBytes(ObjectGetAnswer),
+    Bytes(Found<S>),
+}
+
+struct Found<S: Store> {
+    answer: ObjectGetAnswer,
+    /// From the first number up to and without the second.
+    part: (u64, u64),
+    /// How long the whole object is.
+    whole: u64,
+    rest: mpsc::Receiver<Result<Bytes, NodeError>>,
+    turn: S::Turn,
+}
+
+async fn shown<S: Store, R: Shows>(
+    allowed: &Allowed<S, R>,
+    ask: &ObjectGet,
+    what: ObjectName,
+) -> Result<Shown<S>, Refused> {
+    let found = allowed.shown(&what).await?;
     let found = found.ok_or_else(|| Refused::NoObjects(vec![what]))?;
     let row = found.object();
     let Some(Mark { hash, .. }) = Mark::parse(&row.etag) else {
@@ -122,21 +168,42 @@ pub(super) async fn object_get<S: Store>(
         return Err(Refused::NotReadable);
     };
     let whole = row.size.get();
-    let (from, to) = part_of(&ask, whole);
+    let (from, to) = part_of(ask, whole);
     let answer = answer(whole, hash, (from, to))?;
     let length = to.saturating_sub(from);
     if length == 0 {
-        return Reply::header(answer);
+        return Ok(Shown::NoBytes(answer));
     }
     let turn = allowed.turn(Way::Out, ByteSize::new(length)).await?;
-    let mut rest = allowed.bytes(&found, from, to)?;
+    let rest = allowed.bytes(&found, from, to)?;
+    Ok(Shown::Bytes(Found {
+        answer,
+        part: (from, to),
+        whole,
+        rest,
+        turn,
+    }))
+}
+
+/// The answer begins when its first bytes are there. So "this server cannot read it" still is an answer, and not one that breaks off.
+async fn sent<S: Store, R: Shows>(
+    allowed: Allowed<S, R>,
+    found: Found<S>,
+) -> Result<Reply<S>, Refused> {
+    let Found {
+        answer,
+        part: (from, to),
+        whole: _,
+        mut rest,
+        turn,
+    } = found;
     let first = first_piece(&mut rest).await?;
     let (share, seat) = allowed.leaves()?;
     let object = Object {
         share,
         first,
         rest,
-        length,
+        length: to.saturating_sub(from),
         seat,
         turn,
     };
@@ -179,10 +246,6 @@ pub(super) async fn object_delete<S: Store>(
     body: &mut impl Body,
 ) -> Result<Reply<S>, Refused> {
     allowed.may_delete()?;
-    if allowed.deletes_from().is_some() {
-        // somebody came back into the account with a recovery code, and for some days nobody deletes there
-        return Err(Refused::ReadOnly);
-    }
     let record: Record = read_body(body, Record::MOST).await?;
     let order = SyncCmd::Order(GivenOrder {
         account: allowed.account(),
@@ -203,9 +266,9 @@ pub(super) async fn object_delete<S: Store>(
     }
 }
 
-/// The objects of a space in the order of their names.
-pub(super) async fn object_list<S: Store>(
-    allowed: Allowed<S, may::Read>,
+/// The objects of a space in the order of their names. The files that came in through requests are for those who may change the space.
+pub(super) async fn object_list<S: Store, R: Shows>(
+    allowed: Allowed<S, R>,
     ask: ObjectList,
 ) -> Result<Reply<S>, Refused> {
     let after = match &ask.after {

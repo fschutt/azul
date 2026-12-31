@@ -27,6 +27,7 @@ use azlin_keys::{
     },
     EntropyError,
 };
+use azlin_policy::Policy as Rules;
 use azlin_regbase::{
     document_verifier, sign_key_proof, verify_key_proof, AsksFrom, CosignedBy, Cosigner, EntryRead,
     Exporter, Kept, Place, ProofError, ProofKeys, ReadList, SealPublic,
@@ -401,6 +402,36 @@ fn an_account_that_was_kept_sends_the_same_entries_again() {
     assert!(again.paper().ct_eq(new.paper()));
 }
 
+/// Anna has drawn an account for herself and printed the paper, and then the invitation of her company comes. The account begins with
+/// the rules of a team, and nothing that she has in her hands is worthless.
+#[test]
+fn an_account_that_was_drawn_for_a_person_begins_as_a_team_with_the_same_paper() {
+    let person =
+        NewAccount::draw(AccountKind::Personal, &called("Anna"), at(0), &mut drawn(1)).unwrap();
+    let kept = person.to_secret_bytes().unwrap();
+    let team = NewAccount::from_secret_bytes(&kept)
+        .unwrap()
+        .with_rules_of(AccountKind::Team);
+    // The app is closed before it has sent the account, and it goes on with what it wrote down.
+    let team = NewAccount::from_secret_bytes(&team.to_secret_bytes().unwrap()).unwrap();
+    assert_eq!(team.account(), person.account());
+    assert_eq!(team.member(), person.member());
+    assert_eq!(team.first_device().id(), person.first_device().id());
+    assert!(team.paper().ct_eq(person.paper()));
+
+    let mut server = Server::empty(person.account());
+    server.take(&first_change(&team), at(0)).unwrap();
+    // The two kinds differ in their rules. Otherwise the line below would say nothing.
+    let rules = Rules::defaults(AccountKind::Team);
+    assert_ne!(rules, Rules::defaults(AccountKind::Personal));
+    assert_eq!(server.log.policy(), &rules);
+    // The paper was printed, and the names were sealed, before the rules changed.
+    let public = public_of(person.person());
+    assert_eq!(public_of(&server.key_by_paper(&person, at(1))), public);
+    let names = names_in(&server, &person);
+    assert_eq!(names.person(&person.member()), Some(&name("Anna")));
+}
+
 /// The names as Anna reads them with what the servers have for her.
 fn names_in(server: &Server, new: &NewAccount) -> Names {
     names_with(server, new, &server.keys)
@@ -490,7 +521,8 @@ fn a_clock_that_was_wrong_at_the_beginning_costs_no_account() {
         "{ahead:?}"
     );
 
-    let change = new.first_change_at(at(0), WayForm::ForTests, &mut drawn(5));
+    let never = RestoreEpoch::ZERO;
+    let change = new.first_change_at(at(0), never, WayForm::ForTests, &mut drawn(5));
     server.take(&change.unwrap(), at(0)).unwrap();
     let public = public_of(new.person());
     assert_eq!(public_of(&server.key_by_paper(&new, at(1))), public);

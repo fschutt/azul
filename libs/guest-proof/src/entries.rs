@@ -27,18 +27,19 @@ use azlin_teamlog::authority::{role_assignable, role_touchable, row};
 use azlin_teamlog::roles::{at_most, is_admin_class};
 use azlin_teamlog::rows::MemberRow;
 use azlin_teamlog::{
-    account_number, invite_hash, read_entry, GroupKind, GroupRole, InRole, InviteSecret,
-    MemberThen, NotAnEntry, Op, OpName, RawEntry, Role, SentEntry, Signer, TeamState, WaySet,
-    NEW_IN_THE_ROLE,
+    account_number, invite_hash, read_entry, DecodedEntry, GroupKind, GroupRole, InRole,
+    InviteSecret, MemberThen, NotAnEntry, Op, OpName, PublicKeys, RawEntry, Role, SentEntry,
+    Signer, TeamState, WaySet, NEW_IN_THE_ROLE,
 };
 use azlin_wire::values::Setting;
 use azlin_wire::verbs::TeamEntry;
 
 use crate::account::{
-    Account, Brought, Delegate, Direct, GroupHeld, Invitation, Link, Machine, Person,
+    Account, Brought, Delegate, Direct, GroupHeld, Invitation, Link, Machine, NamedKeys, Person,
 };
 use crate::by_orders::{Asks, At};
 use crate::line::Line;
+use crate::order::{order_of, was_too_old, Comes, Order};
 use crate::refuse::NoProof;
 
 /// Somebody signed an entry with a device that belonged to the account before it. Whether he was still there
@@ -95,9 +96,38 @@ pub(crate) fn read(entry: &TeamEntry) -> Result<RawEntry, NotAnEntry> {
 #[derive(Debug)]
 pub(crate) enum RolesBy<'a> {
     /// In the rows of this answer, under the root in the signed head (`member_get`).
-    Rows(BTreeMap<MemberId, MemberRow>),
+    Rows(Rows),
     /// In the orders about him. A proof that a right ended has no rows.
     Orders(Orders<'a>),
+}
+
+/// The members in the rows of an answer, and the orders in its entries that gave somebody a role.
+///
+/// The orders are looked up before the entries are checked. Example: Dave was made an administrator, let Eve in, and is an
+/// employee again. His row says "employee", so whoever checks the entry about Eve has to know that the order which made him
+/// one comes later. An order that is not rightly signed is refused when its turn comes, and the whole answer with it.
+#[derive(Debug)]
+pub(crate) struct Rows {
+    members: BTreeMap<MemberId, MemberRow>,
+    orders: BTreeMap<MemberId, BTreeMap<ChainSeq, Role>>,
+}
+
+impl Rows {
+    pub(crate) fn new(members: BTreeMap<MemberId, MemberRow>, entries: &[RawEntry]) -> Rows {
+        let mut orders: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
+        for entry in entries {
+            if let Op::MemberRole { member, role, .. } = entry.op.order_in_it() {
+                orders.entry(*member).or_default().insert(entry.seq, *role);
+            }
+        }
+        Rows { members, orders }
+    }
+
+    fn role_at(&self, person: &Person, id: &MemberId, place: ChainSeq) -> Option<Role> {
+        let known = || person.row.as_ref().map(|seen| &seen.row);
+        let row = self.members.get(id).or_else(known)?;
+        person.role_after(place, row, self.orders.get(id))
+    }
 }
 
 /// What a device knows beside the entries of a proof that has no rows.
@@ -186,10 +216,7 @@ impl Check<'_> {
     /// counted before the entry came. `at` is the time at which the entry came.
     pub(crate) fn role_at(&self, person: &Person, id: &MemberId, (place, at): At) -> Option<Role> {
         match &self.roles {
-            RolesBy::Rows(rows) => {
-                let known = || person.row.as_ref().map(|seen| &seen.row);
-                person.role_after(place, rows.get(id).or_else(known)?)
-            }
+            RolesBy::Rows(rows) => rows.role_at(person, id, place),
             RolesBy::Orders(orders) => {
                 let (given, ordered) = person.roles.range(..place).next_back()?;
                 let read = orders
@@ -276,6 +303,11 @@ impl Account {
         {
             return Err(two_histories);
         }
+        // An order counts once. Nobody gives the same one again: a second one has another place or another time in it.
+        let order = entry.order_in_it().hash;
+        if self.entries.values().any(|known| known.order == order) {
+            return Err(NoProof::DoesNotFit { place });
+        }
         if self.apply(entry, check)? == Use::Used {
             self.entries.insert(
                 place,
@@ -283,6 +315,7 @@ impl Account {
                     hash: entry.hash,
                     prev: entry.prev,
                     time: check.at(entry).1,
+                    order,
                 },
             );
         }
@@ -291,15 +324,17 @@ impl Account {
 
     fn apply(&mut self, entry: &RawEntry, check: &mut Check<'_>) -> Result<Use, NoProof> {
         let place = entry.seq;
-        match &entry.op {
+        match entry.op.order_in_it() {
             Op::Genesis {
                 owner,
                 device,
+                member_keys,
                 device_keys,
                 random,
                 ..
             } => {
                 self.opened_by(entry, check, *owner, *device, device_keys.signer())?;
+                self.brings_keys(place, *owner, member_keys);
                 if account_number(device_keys.signer(), random) != self.account {
                     return Err(NoProof::AnotherAccount { came: entry.hash });
                 }
@@ -307,9 +342,9 @@ impl Account {
             Op::MemberJoin {
                 member,
                 device,
+                member_keys,
                 device_keys,
                 secret,
-                ..
             } => {
                 let inviter = self.invited(place, *member, *device, secret)?;
                 if entry.signer != Signer::Device(*device) {
@@ -321,6 +356,18 @@ impl Account {
                 let hand = self.let_in_by(entry, check, inviter)?;
                 check.hands.push(hand);
                 self.joined(place, *member, *device, device_keys.signer());
+                self.brings_keys(place, *member, member_keys);
+            }
+            Op::MemberRekey { member, keys } => {
+                // Nobody makes the keys of somebody else, not even the owner of the account: whoever does could open what
+                // others seal to her.
+                match self.signed_by(entry, check)? {
+                    By::Member { member: by, .. } if by == *member => {}
+                    By::Member { .. } | By::Service | By::Way(..) => {
+                        return Err(NoProof::NoRight { place })
+                    }
+                }
+                self.brings_keys(place, *member, &keys.keys);
             }
             Op::MemberInvite {
                 member,
@@ -340,6 +387,7 @@ impl Account {
                     joined: None,
                     roles: [(place, *role)].into(),
                     scopes: BTreeMap::new(),
+                    keys: None,
                     row: None,
                 };
                 if !self.may_bring_into(groups, &who, entry, check) {
@@ -474,7 +522,6 @@ impl Account {
             | Op::MemberResume { .. }
             | Op::MemberRemove { .. }
             | Op::MemberManaged { .. }
-            | Op::MemberRekey { .. }
             | Op::PolicySet { .. }
             | Op::EscrowSet { .. }
             | Op::EscrowOpen { .. }
@@ -483,11 +530,14 @@ impl Account {
             | Op::Entitlement { .. }
             | Op::App { .. }
             | Op::GroupRename { .. }
+            | Op::Rename { .. }
             | Op::GroupRekey { .. }
             | Op::DeviceRefuse { .. }
             | Op::PasskeysSet { .. }
             | Op::Stop { .. }
             | Op::AccountDelete => return Ok(Use::NotNeeded),
+            // There is no order in an order.
+            Op::OrderCarry { .. } => return Err(NoProof::DoesNotFit { place }),
         }
         Ok(Use::Used)
     }
@@ -539,6 +589,7 @@ impl Account {
                 joined: None,
                 roles: [(place, Role::Owner)].into(),
                 scopes: BTreeMap::new(),
+                keys: None,
                 row: None,
             },
         );
@@ -551,6 +602,19 @@ impl Account {
             person.joined = Some(place);
         }
         self.machine(place, (member, Brought::ByHimself), device, key);
+    }
+
+    /// This entry names the keys of a member. The newest ones stay: nobody seals anything to an older key.
+    fn brings_keys(&mut self, place: ChainSeq, member: MemberId, keys: &PublicKeys) {
+        let Some(person) = self.members.get_mut(&member) else {
+            return;
+        };
+        if person.keys.as_ref().is_none_or(|known| known.place < place) {
+            person.keys = Some(NamedKeys {
+                place,
+                keys: keys.clone(),
+            });
+        }
     }
 
     fn machine(
@@ -605,11 +669,94 @@ impl Account {
         Err(NoProof::SignerNotShown { place })
     }
 
-    /// Checks the signature of an entry whose signer has to be there already.
+    /// Checks the signature of whoever gave the order of an entry. He has to be there already. When somebody else has put the
+    /// order in, that device is checked as well.
     pub(crate) fn signed_by(&self, entry: &RawEntry, check: &mut Check<'_>) -> Result<By, NoProof> {
+        let order = order_of(entry)?;
+        let who = self.given_by(&order, check.at(entry), check)?;
+        match order.comes {
+            Comes::ByItself => {}
+            Comes::Carried { by, says } => {
+                self.carried_by((entry, &order), (by, says), &who, check)?
+            }
+        }
+        Ok(who)
+    }
+
+    /// The device that has put an order into an entry of its own: it has signed the entry, and it belongs to somebody whose word
+    /// the order is.
+    ///
+    /// Example: Anna and Bob have signed that Carol becomes an administrator, and then they gave it up. A hacked server has kept
+    /// the text. It cannot put it in, because neither of their devices signs an entry with it any more.
+    fn carried_by(
+        &self,
+        (entry, order): (&RawEntry, &Order<'_>),
+        (by, says): (DeviceId, &DecodedEntry),
+        first: &By,
+        check: &mut Check<'_>,
+    ) -> Result<(), NoProof> {
         let (place, at) = check.at(entry);
+        let found = self.devices.get(&by);
+        let found = found.ok_or(NoProof::SignerNotShown { place })?;
+        if !check.holds(&found.key, entry, &entry.sig) {
+            return Err(NoProof::BadSignature { place });
+        }
+        check.hands.push(Hand {
+            device: by,
+            place,
+            at,
+        });
+        let before = says.seq.get().checked_sub(1).map(ChainSeq::new);
+        let before = before.and_then(|before| self.entries.get(&before));
+        if before.is_some_and(|before| before.hash != says.prev) {
+            return Err(NoProof::DoesNotFit { place });
+        }
+        let is_the_first = match first {
+            By::Member { member, .. } | By::Way(member, _) => *member == found.member,
+            By::Service => false,
+        };
+        if was_too_old(says.at, at) {
+            return Err(NoProof::NoRight { place });
+        }
+        if is_the_first {
+            return Ok(());
+        }
+        let along = self.signed_along(found.member, order, (place, at), check);
+        let device = along.ok_or(NoProof::NoRight { place })?;
+        check.hands.push(Hand { device, place, at });
+        Ok(())
+    }
+
+    /// The device with which this owner or administrator has signed an order beside the first signer. `None`: he has not, or he is
+    /// neither. Whoever gets hold of a text can put his signature beside it, and only theirs is ever needed.
+    fn signed_along(
+        &self,
+        member: MemberId,
+        order: &Order<'_>,
+        at: At,
+        check: &Check<'_>,
+    ) -> Option<DeviceId> {
+        let role = check.role_at(self.members.get(&member)?, &member, at)?;
+        let mut his = order.beside.iter().filter_map(|(by, set)| match by {
+            CosignedBy::Device { device } => {
+                let found = self.devices.get(device)?;
+                (found.member == member).then_some((*device, &found.key, *set))
+            }
+            CosignedBy::Recovery { .. } => None,
+        });
+        let (device, ..) = his.find(|(_, key, set)| check.signed(key, order.text, set))?;
+        is_admin_class(role).then_some(device)
+    }
+
+    /// Checks the signature of the first one who signed an order.
+    fn given_by(
+        &self,
+        order: &Order<'_>,
+        (place, at): At,
+        check: &mut Check<'_>,
+    ) -> Result<By, NoProof> {
         let not_shown = || NoProof::SignerNotShown { place };
-        let (key, who) = match entry.signer {
+        let (key, who) = match order.signer {
             Signer::Device(device) => {
                 let found = self.devices.get(&device).ok_or_else(not_shown)?;
                 let person = self.members.get(&found.member).ok_or_else(not_shown)?;
@@ -626,7 +773,7 @@ impl Account {
                 let given = self.delegates.get(&id).ok_or_else(not_shown)?;
                 let (_, given) = given.range(..place).next_back().ok_or_else(not_shown)?;
                 let is_over = given.expires.is_some_and(|expires| at >= expires);
-                if is_over || !given.ops.contains(&entry.op.name()) {
+                if is_over || !given.ops.contains(&order.op.name()) {
                     return Err(NoProof::NoRight { place });
                 }
                 (&given.key, By::Service)
@@ -639,7 +786,7 @@ impl Account {
                     RolesBy::Orders(orders) if !orders.has_read(place) => orders.ways_of(&member),
                     RolesBy::Orders(_) | RolesBy::Rows(_) => None,
                 };
-                let is_stop = matches!(entry.op, Op::Stop { .. });
+                let is_stop = matches!(order.op, Op::Stop { .. });
                 let is_good_for_nothing = |set: ChainSeq, key: &SignerPublic| {
                     read.is_some_and(|(read, signed)| {
                         set < read.log_seq || (!is_stop && is_barred(read, way, key, signed))
@@ -650,7 +797,8 @@ impl Account {
                 if sets.peek().is_none() {
                     return Err(not_shown());
                 }
-                let mut his = sets.filter(|(_, (key, _))| check.holds(key, entry, &entry.sig));
+                let mut his =
+                    sets.filter(|(_, (key, _))| check.signed(key, order.text, order.first));
                 return match his.next() {
                     Some((set, (key, _))) if is_good_for_nothing(*set, key) => {
                         Err(NoProof::NoRight { place })
@@ -662,7 +810,7 @@ impl Account {
             // The payment service says what is paid for and lets nobody in.
             Signer::PaymentsKey => return Err(NoProof::NoRight { place }),
         };
-        if check.holds(key, entry, &entry.sig) {
+        if check.signed(key, order.text, order.first) {
             Ok(who)
         } else {
             Err(NoProof::BadSignature { place })
@@ -847,7 +995,7 @@ impl Account {
         let may = match (self.signed_by(entry, check)?, &check.roles) {
             (By::Member { .. }, RolesBy::Rows(_)) => true,
             (By::Member { member, role, .. }, RolesBy::Orders(_)) => {
-                let order = (entry.op.name(), check.at(entry));
+                let order = (entry.op.order_in_it().name(), check.at(entry));
                 self.may_order(order, (&member, role), asks)
             }
             (By::Service | By::Way(..), RolesBy::Rows(_) | RolesBy::Orders(_)) => false,

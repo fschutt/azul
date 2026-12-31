@@ -1,10 +1,11 @@
 //! Which spaces of Alice's company nobody takes care of, with the logs of two companies as their servers keep them.
 
 use azlin_creds::{Scope, Scopes};
-use azlin_guest_proof::testkit::{group, member, Company};
+use azlin_guest_proof::testkit::{group, invitation, member, Company};
 use azlin_seams::ChainSeq;
 use azlin_spaces::{Deletes, GrantRole, GrantState, Payer, Source};
-use azlin_teamlog::Op;
+use azlin_teamlog::{AppName, AppSpec, Op, Role};
+use azlin_wire::limits::SPACES_MOST;
 use azlin_wire::verbs::SpaceIs;
 
 use super::*;
@@ -74,7 +75,7 @@ fn alice_hears(bed: &Bed, ours: &Company, without: Option<u8>) -> Vec<(SpaceId, 
     match asks(bed, &bed.credential(ours, ALICE), without, None) {
         WithoutManager::Part {
             spaces,
-            rest: Rest::End,
+            rest: SpacesRest::End,
         } => spaces.iter().map(|one| (one.space, one.others)).collect(),
         other => panic!("no whole list: {other:?}"),
     }
@@ -117,9 +118,10 @@ fn who_is_suspended_takes_care_of_nothing() {
     assert_eq!(alice_hears(&bed, &ours, None), [photos]);
 }
 
-/// Carl is out of the photos, so only Dora is left beside Bob. She counts as long as her own company has her.
+/// Carl is out of the photos, so only Dora is left beside Bob. She can open them as long as her own company has her. Also as their manager she is not the one
+/// who takes care of them: Alice can name somebody of the own company, and hears that she should.
 #[test]
-fn a_guest_counts_until_her_company_lets_her_go() {
+fn a_guest_can_open_a_space_and_does_not_take_care_of_it() {
     let (ours, mut theirs) = (alices(), doras());
     let mut bed = folders(&ours, &theirs);
     let carl = (PHOTOS, Grantee::Member(member(CARL)));
@@ -130,12 +132,60 @@ fn a_guest_counts_until_her_company_lets_her_go() {
 
     let dora = (PHOTOS, as_guest(&theirs, DORA));
     gives(&mut bed, &ours, dora, manager, GrantState::Active);
-    assert_eq!(without_bob(&bed), []);
+    assert_eq!(without_bob(&bed), [(PHOTOS, Others::SomebodyIsIn)]);
 
     let member = member(DORA);
     theirs.adds(ALICE, &[], Op::MemberRemove { member });
     bed.reads(&theirs);
     assert_eq!(without_bob(&bed), [(PHOTOS, Others::Nobody)]);
+}
+
+/// A program that sorts the photos manages them beside Bob, and it reads the diary too. Nobody can ask a program to let somebody in, and it opens
+/// a file for nobody. So Alice hears of both folders as if it were not there.
+#[test]
+fn a_program_takes_care_of_nothing_and_opens_nothing_for_anybody() {
+    const SORTER: u8 = 9;
+    let (mut ours, theirs) = (alices(), doras());
+    let program = AppSpec {
+        scopes: [AppName::new("photos").expect("a short name")].into(),
+        expires_at: None,
+    };
+    let Op::MemberInvite {
+        member: its_number,
+        role,
+        invite_hash,
+        groups,
+        ..
+    } = invitation(SORTER, Role::Member, [].into())
+    else {
+        panic!("an invitation");
+    };
+    let invitation = Op::MemberInvite {
+        member: its_number,
+        kind: MemberKind::App,
+        role,
+        invite_hash,
+        groups,
+        app: Some(program),
+    };
+    ours.adds(ALICE, &[], invitation);
+    ours.adds(SORTER, &[ALICE], ours.join(SORTER, SORTER));
+    let mut bed = folders(&ours, &theirs);
+    let sorter = Grantee::Member(its_number);
+    let active = GrantState::Active;
+    gives(
+        &mut bed,
+        &ours,
+        (PHOTOS, sorter),
+        GrantRole::Manager,
+        active,
+    );
+    gives(&mut bed, &ours, (DIARY, sorter), GrantRole::Viewer, active);
+
+    let photos = (PHOTOS, Others::SomebodyIsIn);
+    let diary = (DIARY, Others::Nobody);
+    assert_eq!(alice_hears(&bed, &ours, Some(BOB)), [photos]);
+    assert_eq!(alice_hears(&bed, &ours, Some(ERIN)), [diary]);
 }
 
 /// Bob takes care of the photos and is no administrator. The list says something about the whole company, so he does not hear it.
@@ -210,9 +260,13 @@ fn a_long_list_comes_in_parts() {
     let WithoutManager::Part { spaces, rest } = asks(&bed, &alice, None, None) else {
         panic!("Alice may ask");
     };
-    assert_eq!((spaces.len(), rest), (usize::from(most), Rest::More));
+    let SpacesRest::More { after } = rest else {
+        panic!("there is one more");
+    };
+    assert_eq!(spaces.len(), usize::from(most));
     let last = spaces.last().map(|one| one.space);
     assert_eq!(last, Some(folder(most - 1)));
+    assert!(folder(most - 1) <= after && after < folder(most));
     let one = UnmanagedSpace {
         space: folder(most),
         state: SpaceIs::Archived { since: bed.now },
@@ -220,7 +274,43 @@ fn a_long_list_comes_in_parts() {
     };
     let the_last_part = WithoutManager::Part {
         spaces: vec![one],
-        rest: Rest::End,
+        rest: SpacesRest::End,
     };
-    assert_eq!(asks(&bed, &alice, None, last), the_last_part);
+    assert_eq!(asks(&bed, &alice, None, Some(after)), the_last_part);
+}
+
+/// Every folder but the diary has a manager. The server stops after each folder, so two of the three answers name none.
+#[test]
+fn an_answer_without_a_folder_is_not_the_end() {
+    let (ours, theirs) = (alices(), doras());
+    let bed = folders(&ours, &theirs);
+    let alice = Asker::Known(Box::new(bed.credential(&ours, ALICE)));
+    let most = PartMost {
+        found: 1_000,
+        looked_at: 1,
+    };
+    let (mut parts, mut after) = (Vec::new(), None);
+    loop {
+        let walk = Walk::behind(after, most);
+        let (rows, without) = (&bed.fx.reg, Some(member(ERIN)));
+        let part = part_without(rows, &bed.teams, &alice, without, walk, bed.now);
+        let Ok(WithoutManager::Part { spaces, rest }) = part else {
+            panic!("Alice may ask");
+        };
+        parts.push(spaces.iter().map(|one| one.space).collect::<Vec<_>>());
+        match rest {
+            SpacesRest::More { after: next } => after = Some(next),
+            SpacesRest::End => break,
+        }
+    }
+    let mut all = [PHOTOS, DIARY, CONTRACTS];
+    all.sort();
+    let wanted = all.map(|space| {
+        if space == DIARY {
+            vec![space]
+        } else {
+            Vec::new()
+        }
+    });
+    assert_eq!(parts, wanted);
 }

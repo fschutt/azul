@@ -6,10 +6,10 @@ use azlin_chain::{NotFresh, PinVerdict, TeamHead};
 use azlin_guest_proof::testkit::{answer, device, invitation, member, Company, Servers, A_WEEK};
 use azlin_guest_proof::{compare, NoProof, OwnRoot, WhoIsWrong};
 use azlin_known::{Read, Why};
-use azlin_seams::{ChainSeq, Stamp};
+use azlin_seams::{ChainSeq, Epoch, Stamp};
 use azlin_space_log::Writer;
 use azlin_spaces::{Belongs, DueReason, OtherTeam, Stood};
-use azlin_teamlog::rows::{Row, RowId, TeamRows};
+use azlin_teamlog::rows::{seal_id, KeyIs, MemberKeyRow, Row, RowId, TeamRows};
 use azlin_teamlog::{Away, DecodedEntry, DeviceState, LogMoment, MemberState, Op, Role, Signer};
 use azlin_wire::verbs::TeamEntry;
 
@@ -385,6 +385,23 @@ fn an_entry_from_after_its_own_head_is_noticed() {
     );
 }
 
+/// The entries and the team are the same, and the group has signed other times than those with which this device has read
+/// the log.
+#[test]
+fn a_head_with_other_times_is_compared_too() {
+    let servers = Servers::default();
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 3, Role::Member, &[]);
+    let right = *theirs.head(&servers).told();
+    let read = |times| {
+        let head = servers.sign(TeamHead { times, ..right });
+        compare(theirs.state(), &head).expect("a tree")
+    };
+    assert_eq!(read(right.times), OwnRoot::Right);
+    let other = read(theirs.first_entry());
+    assert!(matches!(other, OwnRoot::OtherTimes(_)), "{other:?}");
+}
+
 /// The rows of these members and of their first devices.
 fn people(numbers: &[u8]) -> Vec<RowId> {
     let each = numbers.iter().flat_map(|n| {
@@ -467,6 +484,11 @@ fn brings_in(company: &Company, by: u8, n: u8) -> (ChainSeq, Forged) {
             out_from: None,
             out_at: None,
             away: Vec::new(),
+            key: Some(MemberKeyRow {
+                from: second,
+                id: seal_id(&company.member_keys(n, Epoch::FIRST)),
+                state: KeyIs::Good,
+            }),
         }),
         Row::Device(azlin_teamlog::rows::DeviceRow {
             id: device(n),

@@ -9,7 +9,7 @@ use bytes::Bytes;
 use futures::StreamExt;
 
 use super::dav::{
-    idle_bounded, Capabilities, DavError, Limits, SLOWEST_RATE, SMALL, TRANSFER_SLACK,
+    idle_bounded, Capabilities, DavError, Limits, Placed, SLOWEST_RATE, SMALL, TRANSFER_SLACK,
 };
 use super::layout::{self, State};
 use super::orders::{hear, Answer, Order, What};
@@ -52,6 +52,7 @@ fn gone(error: io::Error) -> DavError {
 fn another(answer: &Answer) -> DavError {
     let what = match answer {
         Answer::Done => "that it is done",
+        Answer::ThereAlready => "that a version is there already",
         Answer::Target(_) => "what the target is",
         Answer::Names(_) => "names",
         Answer::File => "with a file",
@@ -166,26 +167,41 @@ impl Way {
             };
             let hears = hear(&mut from);
             tokio::pin!(send, hears);
+            let broke = |why: NodeError| DavError::Http(format!("PUT {path}: {why}"));
             tokio::select! {
-                // the target can refuse a file before it has all of it
-                answer = &mut hears => answer,
+                answer = &mut hears => match answer {
+                    // Every byte can be there and the file still be wrong: the hash is compared behind the last one, and the error comes then.
+                    Ok(Answer::Done) => match send.await {
+                        Sent::All => Ok(Answer::Done),
+                        Sent::Stopped => {
+                            return Err(DavError::Http(format!(
+                                "PUT {path}: the program that copies said it is done before it heard the end"
+                            )))
+                        }
+                        Sent::Broke(why) => return Err(broke(why)),
+                    },
+                    // the target can refuse a file before it has all of it
+                    answer => answer,
+                },
                 sent = &mut send => match sent {
                     Sent::All | Sent::Stopped => hears.await,
-                    Sent::Broke(why) => return Err(DavError::Http(format!("PUT {path}: {why}"))),
+                    Sent::Broke(why) => return Err(broke(why)),
                 },
             }
         };
         match answer.map_err(gone)? {
             Answer::Done => Ok(()),
             Answer::Failed(why) => Err(why),
-            answer @ (Answer::Target(_) | Answer::Names(_) | Answer::File | Answer::NoFile) => {
-                Err(another(&answer))
-            }
+            answer @ (Answer::ThereAlready
+            | Answer::Target(_)
+            | Answer::Names(_)
+            | Answer::File
+            | Answer::NoFile) => Err(another(&answer)),
         }
     }
 
     /// The part of `to` takes its place. `from` is the name of that part.
-    pub async fn rename(&self, from: &str, to: &str) -> Result<(), DavError> {
+    pub async fn rename(&self, from: &str, to: &str) -> Result<Placed, DavError> {
         let part = layout::file(from).is_some_and(|file| file.state == State::Part);
         if !part || layout::part_of(to) != from {
             return Err(DavError::Unusable(format!(
@@ -193,7 +209,11 @@ impl Way {
             )));
         }
         let path = to.to_string();
-        self.done(What::Whole { path }).await
+        match self.ask(What::Whole { path }, SMALL).await? {
+            (Answer::Done, _) => Ok(Placed::Now),
+            (Answer::ThereAlready, _) => Ok(Placed::ThereAlready),
+            (answer, _) => Err(another(&answer)),
+        }
     }
 
     pub async fn get(

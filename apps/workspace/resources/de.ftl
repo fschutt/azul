@@ -345,11 +345,11 @@ azworkspace-groups-act-add = Person hinzufügen
 azworkspace-groups-act-remove = Person entfernen
 azworkspace-groups-act-role = Admins und Inhaber bestimmen
 azworkspace-groups-act-policy = Regeln strenger machen
+azworkspace-groups-act-end = Enddatum eines Projekts festlegen
 azworkspace-groups-rule-devices = Geräte pro Person
 azworkspace-groups-rule-signin = Dauer einer Anmeldung
 azworkspace-groups-rule-approval = Freigabe neuer Geräte
 azworkspace-groups-rule-sso = Single Sign-on
-azworkspace-groups-rule-passkey = Wiederherstellung mit Passkey
 azworkspace-groups-rule-audit = Prüfprotokoll
 azworkspace-groups-rule-browser = Geräte im Browser
 azworkspace-groups-rule-sharing = Teilen nach außen
@@ -389,6 +389,7 @@ azworkspace-groups-move-loosens = Das Verschieben würde die Regeln einer Unterg
 azworkspace-groups-move-loosened = Verschoben. { $count } Regeln sind jetzt lockerer.
 azworkspace-groups-not-empty = In der Gruppe sind noch Personen oder Gruppen.
 azworkspace-groups-project-only = Nur ein Projekt hat ein Enddatum.
+azworkspace-groups-project-over = Das Projekt ist beendet. Legen Sie zuerst ein späteres Enddatum fest.
 azworkspace-groups-date-past = Das Datum muss in der Zukunft liegen.
 azworkspace-groups-date-far = Das Datum darf höchstens { $days } Tage in der Zukunft liegen.
 azworkspace-groups-guest-only-projects = Ein Gast kann nur in einem Projekt sein.
@@ -625,6 +626,7 @@ azworkspace-open-mail = Mail öffnen
 azworkspace-open-website = Website öffnen
 azworkspace-open-network = Netzwerk öffnen
 azworkspace-open-people = Personen öffnen
+azworkspace-open-group = Gruppe öffnen
 azworkspace-open-runners = Runner öffnen
 azworkspace-open-updates = Updates anzeigen
 azworkspace-open-versions = Versionen anzeigen
@@ -2012,6 +2014,16 @@ azworkspace-groups-counts-once = jede Person zählt einmal
 azworkspace-groups-fold = Gruppe einklappen
 azworkspace-groups-unfold = Gruppe ausklappen
 azworkspace-groups-ends = Endet am { $date }
+azworkspace-groups-over = Beendet seit { $date }
+azworkspace-groups-held-out = Kein Zugriff, bis das Enddatum verschoben wird
+azworkspace-project-ends-line = { $count ->
+    [one] Endet am { $date }. Dann verliert 1 Person den Zugriff
+   *[other] Endet am { $date }. Dann verlieren { $count } Personen den Zugriff
+}
+azworkspace-project-over-line = { $count ->
+    [one] Beendet seit { $date }. 1 Person hat keinen Zugriff mehr
+   *[other] Beendet seit { $date }. { $count } Personen haben keinen Zugriff mehr
+}
 azworkspace-groups-end-none = Kein Enddatum
 azworkspace-groups-end-30 = In 30 Tagen
 azworkspace-groups-end-90 = In 90 Tagen
@@ -3080,7 +3092,8 @@ azworkspace-drive-bucket-placeholder = zum Beispiel mail-drops
 azworkspace-drive-region = Region des Buckets
 azworkspace-drive-region-placeholder = auto
 azworkspace-drive-save = Speichern
-azworkspace-drive-remove-lead = Entfernt Dateianfrage, Bucket und Ordner aus der App. Auf dem Server ändert sich nichts.
+azworkspace-drive-remove-lead = Entfernt Dateianfrage und Bucket aus der App. Auf dem Server ändert sich nichts.
+azworkspace-drive-remove-access = Der Mailserver kann weiterhin E-Mails im Laufwerk speichern. Dieser Befehl beendet das, auf einem Computer, der beim Laufwerk angemeldet ist: azdrive cloud mail-server { $request } --end --yes
 azworkspace-drive-remove-go = Entfernen
 
 # ---- Schlüssel des Mailservers für den Speicher (ws_drive_key.rs) ----

@@ -265,6 +265,7 @@ fn by_the_order(c: &Ctx<'_>, counted: &[MemberId]) -> Result<When, Refusal> {
         | Op::App { .. }
         | Op::GroupKind { .. }
         | Op::GroupRename { .. }
+        | Op::Rename { .. }
         | Op::GroupState { .. }
         | Op::GroupRole { .. }
         | Op::DeviceRefuse { .. }
@@ -272,7 +273,8 @@ fn by_the_order(c: &Ctx<'_>, counted: &[MemberId]) -> Result<When, Refusal> {
         | Op::GroupRekey { .. }
         | Op::PasskeysSet { .. }
         | Op::Stop { .. }
-        | Op::AccountDelete => Err(Refusal::Invalid(Invalid::StateDamaged(
+        | Op::AccountDelete
+        | Op::OrderCarry { .. } => Err(Refusal::Invalid(Invalid::StateDamaged(
             "the table asks for the order of section 7.5 where there is none",
         ))),
     }
@@ -436,6 +438,7 @@ fn facts(c: &Ctx<'_>) -> PersonFacts {
         | Op::App { .. }
         | Op::GroupKind { .. }
         | Op::GroupRename { .. }
+        | Op::Rename { .. }
         | Op::GroupState { .. }
         | Op::GroupRole { .. }
         | Op::DeviceRefuse { .. }
@@ -444,7 +447,8 @@ fn facts(c: &Ctx<'_>) -> PersonFacts {
         | Op::PasskeysSet { .. }
         | Op::RecoverySet { .. }
         | Op::Stop { .. }
-        | Op::AccountDelete => (None, None),
+        | Op::AccountDelete
+        | Op::OrderCarry { .. } => (None, None),
     };
     PersonFacts {
         had,
@@ -493,6 +497,7 @@ fn gives(c: &Ctx<'_>) -> Gives {
         | Op::App { .. }
         | Op::GroupKind { .. }
         | Op::GroupRename { .. }
+        | Op::Rename { .. }
         | Op::GroupState { .. }
         | Op::GroupRole { .. }
         | Op::DeviceRefuse { .. }
@@ -500,7 +505,8 @@ fn gives(c: &Ctx<'_>) -> Gives {
         | Op::GroupRekey { .. }
         | Op::RecoverySet { .. }
         | Op::Stop { .. }
-        | Op::AccountDelete => false,
+        | Op::AccountDelete
+        | Op::OrderCarry { .. } => false,
     };
     if takes {
         Gives::Takes

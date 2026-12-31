@@ -47,3 +47,18 @@ fn the_name_of_a_box_key_is_the_golden_one() {
     // the suite is part of the name: the same bytes of another suite are another key
     assert_ne!(BoxId::of(&box_key(5, 7)).to_string(), want);
 }
+
+/// The DNS has names of 253 characters at most, and 63 between two dots. RED when a longer one counts, or when the longest does not.
+#[test]
+fn the_name_of_a_host_is_as_long_as_the_dns_has_it() {
+    let label = "a".repeat(63);
+    let of_253 = format!("{label}.{label}.{label}.{}", &label[2..]);
+    assert_eq!(of_253.len(), 253);
+    let good = HostName::parse(&of_253).expect("the longest name");
+    assert_eq!(good.as_str(), of_253);
+    let of_254 = format!("{label}.{label}.{label}.{}", &label[1..]);
+    let label_of_64 = format!("{label}a.example");
+    for other in [of_254, label_of_64] {
+        assert_eq!(HostName::parse(&other), Err(NotAHostName), "{other}");
+    }
+}

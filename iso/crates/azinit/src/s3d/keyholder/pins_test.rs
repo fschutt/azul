@@ -239,10 +239,17 @@ fn an_older_copy_is_never_the_last_one() {
         assert!(!mirror.exists(), "the older copy is gone");
         pins
     };
-    let disks = Disks::new();
-    drop(failed(&disks));
-    std::fs::remove_file(disks.home.path().join(FILE)).unwrap();
-    assert_eq!(disks.start(Before::Known).now(), Pinned::Missing);
+    // also when a store that was taken over says that this server is new
+    for before in [Before::Known, Before::New] {
+        let disks = Disks::new();
+        drop(failed(&disks));
+        std::fs::remove_file(disks.home.path().join(FILE)).unwrap();
+        for start in ["first", "second"] {
+            assert_eq!(disks.start(before).now(), Pinned::Missing, "{start} start");
+        }
+        let folders = disks.folders();
+        assert_eq!(folders.each_ref().map(|f| were_in(f)), [false, true]);
+    }
     // with a look in between, the mirror has the newest one
     let disks = Disks::new();
     let pins = failed(&disks);

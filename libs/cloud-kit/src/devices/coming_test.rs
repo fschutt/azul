@@ -107,9 +107,12 @@ fn a_text_from_before_a_change_is_called_too_old() {
     };
     let refused = NotDone::Refused(Claimed::of(conflict.into()));
     let too_old = Fault::Invitation(NotByInvitation::TooOld);
-    assert_eq!(not_taken(refused), too_old);
+    assert_eq!(not_taken(refused, || NotByInvitation::TooOld), too_old);
     // Nobody knows what became of these, so her text may still be good.
     for why in [NotDone::Unknown(azlin_client::Lost::Odd), NotDone::Stopped] {
-        assert_eq!(not_taken(why.clone()), Fault::NoAnswer(why));
+        assert_eq!(
+            not_taken(why.clone(), || panic!("nobody asks for it")),
+            Fault::NoAnswer(why)
+        );
     }
 }

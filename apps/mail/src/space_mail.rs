@@ -12,10 +12,13 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use azcloud_kit::{devices::Fault, StateDir};
+use azcloud_kit::{
+    devices::{self, Fault, Refused},
+    StateDir,
+};
 use azmail_core::{
     mail_in::{Stays, TakenIn},
-    space_account::{leave, Came, LeaderTime, Left, Mailbox, NotIn, NotOpened, Program},
+    space_account::{leave, leaves_if_out, Came, LeaderTime, Left, Mailbox, NotIn, NotOpened, Program, Stand},
 };
 use azul_storage::{keyring::KeyringStore, restore::RestoreNotice, Drive, DriveError};
 
@@ -24,7 +27,7 @@ use crate::{
     azlin_sync::{self, drive_error, AzlinOptions},
     store::{DriveFolder, MailStore},
     sync::{Progress, SyncError, SyncReport, Waits},
-    ui_space::{Counts, NotBegun, NotConnected},
+    ui_space::{Counts, IfClosed, NotBegun, NotConnected},
 };
 
 pub(crate) use azmail_core::space_account::Coming;
@@ -101,10 +104,12 @@ fn opened(held: &mut Option<Arc<Mailbox>>, place: &Place) -> Result<Option<Arc<M
     Ok(held.clone())
 }
 
-/// Send / Receive: the new mails go into the folders of the drive, and then the folders of this computer are brought to the same state.
+/// Send / Receive: the new mails go into the folders of the drive, and then the folders of this computer are brought to the same state. `address` is
+/// the one of the mailbox.
 pub(crate) fn sync(
     mailboxes: &Mailboxes,
     place: &Place,
+    address: &str,
     store: &MailStore,
     now: i64,
     progress: &mut dyn FnMut(Progress) -> bool,
@@ -113,7 +118,11 @@ pub(crate) fn sync(
     let taken = mailbox.receive().map_err(drive_error)?;
     let files = mailbox.files().map_err(drive_error)?;
     let restored = || mailbox.mail().drive().restore_notice();
-    sync_over(&taken, files.as_ref(), store, now, &restored, progress)
+    let mut report = sync_over(&taken, files.as_ref(), store, now, &restored, progress)?;
+    // The mail server of the team, when it has one. What the account does with it is decided at the end of Send / Receive.
+    azlin_sync::note_server_file(&mut report, mailbox.server_of(address));
+    report.keys = mailbox.keys_say();
+    Ok(report)
 }
 
 /// The part of [`sync`] that decides, over any drive. `restored` says whether the storage was set back to an older state.
@@ -172,15 +181,50 @@ fn counts_from(until: Option<LeaderTime>) -> Counts {
     Counts::From(until.map(|until| until.as_secs()))
 }
 
+/// What happens to the account of this device when its mailbox does not open and the person has pressed "Connect again".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next {
+    /// The device was let in and waits.
+    Waits(Option<LeaderTime>),
+    /// It gets a new code when a signed entry shows that it is out.
+    LeavesIfOut,
+    /// The person takes it out of an account that is closed. It gets a new code.
+    LeavesTheClosed,
+    /// The person is asked first.
+    AsksHer,
+    /// The account stays, and the person hears why its mailbox does not open.
+    Stays,
+}
+
+/// `leave` signs the end of this device as soon as one server still takes it, so it is only for a person who wants it.
+///
+/// Example: one server says that AzMail is too old for the account. The next one still takes AzMail, so `leave` would sign it out of an account in
+/// which it only needs an update.
+const fn next(why: &Fault, if_closed: IfClosed) -> Next {
+    match (why, if_closed) {
+        (Fault::Waits { until }, _) => Next::Waits(*until),
+        (Fault::SignedOut(_), _) => Next::LeavesIfOut,
+        (Fault::NoCredential(Refused::Closed(_)), IfClosed::Ask) => Next::AsksHer,
+        (Fault::NoCredential(Refused::Closed(_)), IfClosed::Remove) => Next::LeavesTheClosed,
+        (
+            Fault::NoCredential(
+                Refused::SignInAgain(_) | Refused::NotYet { .. } | Refused::Update { .. } | Refused::SignInAtTheCompany | Refused::AppEnded,
+            ),
+            _,
+        ) => Next::Stays,
+        (_another_fault, _) => Next::Stays,
+    }
+}
+
 /// Draws a code for this device. When it is in an account already and the servers still take it, there is nothing to do.
 ///
 /// A device that the servers do not take any more comes in anew. Its old keys go when the account shows the signed entry about that; until then
-/// there is no code.
+/// there is no code. No server can show an entry about an account that is closed, so the person decides about that one (`if_closed`).
 ///
 /// # Errors
 ///
 /// Why there is no code: the folder cannot be read, or nobody can say whether the device that is here still counts.
-pub(crate) fn begin(mailboxes: &Mailboxes, place: &Place) -> Result<Begun, NotBegun> {
+pub(crate) fn begin(mailboxes: &Mailboxes, place: &Place, if_closed: IfClosed) -> Result<Begun, NotBegun> {
     // Held until the end, so that no Send / Receive opens the folder while its account goes.
     let seat = mailboxes.seat(&place.account_id);
     let mut held = locked(&seat);
@@ -188,15 +232,27 @@ pub(crate) fn begin(mailboxes: &Mailboxes, place: &Place) -> Result<Begun, NotBe
     if held.as_ref().is_some_and(|open| open.files().is_err()) {
         *held = None;
     }
-    match opened(&mut held, place) {
-        Ok(None) => {}
+    let why = match opened(&mut held, place) {
+        Ok(None) => None,
         Ok(Some(_)) => return Ok(Begun::In(Counts::Now)),
-        Err(NotOpened::Fault(Fault::Waits { until })) => return Ok(Begun::In(counts_from(until))),
-        Err(NotOpened::Fault(Fault::SignedOut(_))) => match leave(&place.state()?, &place.keyring, PROGRAM)? {
-            Left::Nothing => {}
-            Left::StillSends { uploads } => return Err(NotBegun::StillSends(uploads)),
-        },
-        Err(why) => return Err(why.into()),
+        Err(NotOpened::Fault(why)) => Some(why),
+        Err(why @ NotOpened::Drive(_)) => return Err(why.into()),
+    };
+    if let Some(why) = why {
+        match next(&why, if_closed) {
+            Next::Waits(until) => return Ok(Begun::In(counts_from(until))),
+            Next::AsksHer => return Err(NotBegun::Closed),
+            Next::Stays => return Err(why.into()),
+            Next::LeavesIfOut => match leaves_if_out(&place.state()?, &place.keyring, PROGRAM)? {
+                Stand::Out => {}
+                Stand::StillIn => return Ok(Begun::In(Counts::Now)),
+            },
+            Next::LeavesTheClosed => match leave(&place.state()?, &place.keyring, PROGRAM, devices::IfClosed::RemoveAnyway)? {
+                Left::Nothing => {}
+                Left::StillSends { uploads } => return Err(NotBegun::StillSends(uploads)),
+                Left::AccountClosed => return Err(NotBegun::Closed),
+            },
+        }
     }
     let coming = Coming::begin(&place.state()?, &place.keyring, PROGRAM)?;
     Ok(Begun::Shown(Arc::new(coming)))

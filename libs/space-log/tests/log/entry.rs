@@ -6,7 +6,7 @@ use azlin_seams::{Epoch, Hash48, MemberId, RestoreEpoch, SpaceId, VerifyError};
 use azlin_space_log::testkit::{at, Log, Person};
 use azlin_space_log::{
     check, goes_on, Before, Body, Contradiction, EntryRef, GoesOn, Kind, Next, NotTaken, Place,
-    Refusal, Sealed, ShownHead, Taken, Unknown, UpTo, MOST_LEFT_OUT,
+    Refusal, Sealed, ShownHead, Taken, Unknown, UpTo, WhichList, MOST_LEFT_OUT,
 };
 
 use crate::forms::{with_signatures, Parts};
@@ -88,10 +88,12 @@ fn a_member_list_that_was_not_read_so_far_leaves_it_open() {
     let mut world = World::new();
     world.people.read_only_to(at(4, 4));
     let entry = world.anna_writes_with(|body| body.position = at(5, 4));
-    assert_eq!(
-        world.look(&entry),
-        Err(NotTaken::NotKnown(Unknown::Members(Why::NoAnswer)))
-    );
+    let not_read_yet = Unknown::NotReadYet {
+        entry: entry.point,
+        list: WhichList::Members,
+        place: at(5, 4).space_chain,
+    };
+    assert_eq!(world.look(&entry), Err(not_read_yet.into()));
 }
 
 #[test]
@@ -255,11 +257,11 @@ fn an_unreadable_entry_is_not_known_and_not_the_same() {
         Err(NotTaken::NotKnown(Unknown::NotRead(Why::Refused)))
     );
     // An entry of a program that is newer than this one.
-    let newer = Parts::of(world.log.bytes(&entry).unwrap()).with_form(2);
+    let newer = Parts::of(world.log.bytes(&entry).unwrap()).with_form(3);
     let entry = world.log.add_bytes(number(1), newer).unwrap();
     assert_eq!(
         world.look(&entry),
-        Err(NotTaken::NotKnown(Unknown::Newer { form: 2 }))
+        Err(NotTaken::NotKnown(Unknown::Newer { form: 3 }))
     );
     // A head that is none.
     let shown = ShownHead::from_server(number(1), RestoreEpoch::ZERO, b"main");

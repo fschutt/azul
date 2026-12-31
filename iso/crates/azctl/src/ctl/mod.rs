@@ -16,6 +16,7 @@ macro_rules! say {
 pub mod abroad;
 pub mod account_invite;
 pub mod account_order;
+pub mod account_set;
 pub mod acme;
 pub mod alerts;
 pub mod api;
@@ -1944,6 +1945,8 @@ pub enum GoliveCmd {
 pub enum AccountCmd {
     /// A plan for somebody who has no account yet: a link that opens one account. A new cluster takes nobody without it.
     Invite(account_invite::InviteArgs),
+    /// Another plan for an account that is there: more space, more seats, another end or none. Only what is named changes.
+    Set(account_set::SetArgs),
     #[command(flatten)]
     Order(account_order::OrderCmd),
 }
@@ -9548,6 +9551,10 @@ async fn run(
                 AccountCmd::Invite(args) => {
                     let invited = account_invite::invite(&ctl, &e, &args).await?;
                     out::emit(&invited, account_invite::text)?;
+                }
+                AccountCmd::Set(args) => {
+                    let done = account_set::set(&ctl, &e, &args).await?;
+                    out::emit(&done, |done| account_set::text(done, azinit::util::now()))?;
                 }
                 AccountCmd::Order(cmd) => {
                     live_guard_unless(&cfg, cmd.dry_run(), &e, yes).await?;

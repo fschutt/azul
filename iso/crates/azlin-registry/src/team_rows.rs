@@ -1,10 +1,13 @@
-//! What the registry keeps about the team of an account beside its log: wrapped keys, the notes for new devices, and the ways back.
+//! What the registry keeps about the team of an account beside its log: wrapped keys, the notes for new devices, the ways back, and what a
+//! copy of the storage must not bring back.
 //!
 //! | row | key inside the account | what |
 //! |---|---|---|
 //! | [`TeamFact::Key`] | whose key, which number, for whom | the key of a person, of a group or of the names in the log, wrapped to somebody. The registry cannot open it |
 //! | [`TeamFact::Note`] | the device | what a new device has to know at its first start, sealed to it |
 //! | [`TeamFact::Way`] | the member, which way | the public keys of a printed code or of two contacts, for somebody who has lost all devices |
+//! | [`TeamFact::Newest`] | the member | which set of ways back counted last. The list beside the off-site copies is written from it ([`crate::restore::out`]) |
+//! | [`TeamFact::Gone`] | half of the name of a key | a key that signed for the account without a person, and that was taken out. For the same list |
 //!
 //! Members, devices and groups have tables of their own ([`crate::rows`]). The wrapped keys of the spaces are in
 //! [`crate::space_rows`].
@@ -12,8 +15,11 @@
 //! They are one table, `reg_team_row`. The bytes of a key sort like the key itself, so a store that keeps the rows in the order of the
 //! bytes finds all wraps of one key beside each other.
 
+use azlin_erasure::{KeyHalf, SetOfWays};
 use azlin_keys::{Epoch, KeyId};
-use azlin_regbase::{AccountId, DeviceId, MemberId, SealPublic, SignerPublic, UserGroupId, Way};
+use azlin_regbase::{
+    AccountId, DayStart, DeviceId, MemberId, SealPublic, SignerPublic, UserGroupId, Way,
+};
 use azlin_seams::{ChainSeq, Hash48, Hash48Writer};
 use azlin_teamlog::WayKeys;
 use azlin_wire::limits::{ENVELOPE_MOST, NOTE_MOST};
@@ -74,6 +80,8 @@ pub enum TeamRowKey {
     Key { of: TeamKeyOf, place: WrapPlace },
     Note(DeviceId),
     Way { member: MemberId, way: Way },
+    Newest(MemberId),
+    Gone(KeyHalf),
 }
 
 impl TeamRowKey {
@@ -82,6 +90,9 @@ impl TeamRowKey {
         TeamKeyOf::Member(MemberId::from_bytes([0; 16])),
         Epoch::FIRST,
     );
+
+    /// The place of the first row that the list beside the off-site copies is written from. All that follow are of the same kind.
+    pub const FIRST_FOR_THE_LIST: TeamRowKey = TeamRowKey::Newest(MemberId::from_bytes([0; 16]));
 
     /// The place of the first wrap of a key from the number `epoch` on.
     #[must_use]
@@ -134,12 +145,54 @@ pub struct WayRow {
     pub log_seq: ChainSeq,
 }
 
+/// Which set of ways back of a member counted last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NewestWays {
+    pub member: MemberId,
+    pub set: SetOfWays,
+    /// The day on which it began to count.
+    pub day: DayStart,
+    pub stand: WaysStand,
+}
+
+/// Whether anybody can come in with the set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaysStand {
+    /// Each of its ways has a [`WayRow`].
+    Open,
+    /// Nobody comes in with it, and with no older one either. Example: the storage came back from the copy of noon, and Anna printed a new code
+    /// at one. The team log of noon has the lost code, and nobody here has the new one. Her laptop sends the entry of one o'clock again, and
+    /// that set is open.
+    Closed,
+}
+
+/// A key that signed for the account without a person, and that was taken out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GoneKey {
+    pub key: KeyHalf,
+    /// The entry that took it out.
+    pub entry: Option<u64>,
+    pub day: DayStart,
+    pub by: GoneBy,
+}
+
+/// Who knows that a key is out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GoneBy {
+    /// The team log. It takes no entry of the key, and somebody can let the key in again.
+    TheLog,
+    /// The list beside the off-site copies. The log of an older copy still takes entries of this key, so the servers refuse them.
+    TheList,
+}
+
 /// What a row says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TeamFact {
     Key(TeamKey),
     Note(DeviceId, SealedNote),
     Way(WayRow),
+    Newest(NewestWays),
+    Gone(GoneKey),
 }
 
 impl TeamFact {
@@ -155,6 +208,8 @@ impl TeamFact {
                 member: row.member,
                 way: row.way,
             },
+            TeamFact::Newest(row) => TeamRowKey::Newest(row.member),
+            TeamFact::Gone(row) => TeamRowKey::Gone(row.key),
         }
     }
 }
@@ -252,6 +307,14 @@ impl Canon for TeamRowKey {
                 w.raw(member.as_bytes());
                 way.put(w);
             }
+            TeamRowKey::Newest(member) => {
+                w.u8(4);
+                w.raw(member.as_bytes());
+            }
+            TeamRowKey::Gone(key) => {
+                w.u8(5);
+                w.raw(key.as_bytes());
+            }
         }
     }
 
@@ -266,7 +329,43 @@ impl Canon for TeamRowKey {
                 member: MemberId::from_bytes(r.array::<16>()?),
                 way: Way::get(r)?,
             }),
+            4 => Ok(TeamRowKey::Newest(MemberId::from_bytes(r.array::<16>()?))),
+            5 => Ok(TeamRowKey::Gone(KeyHalf::from_bytes(r.array::<16>()?))),
             _ => Err(CanonError::BadTag("TeamRowKey")),
+        }
+    }
+}
+
+impl Canon for WaysStand {
+    fn put(&self, w: &mut Writer) {
+        w.u8(match self {
+            WaysStand::Open => 1,
+            WaysStand::Closed => 2,
+        });
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<WaysStand, CanonError> {
+        match r.u8()? {
+            1 => Ok(WaysStand::Open),
+            2 => Ok(WaysStand::Closed),
+            _ => Err(CanonError::BadTag("WaysStand")),
+        }
+    }
+}
+
+impl Canon for GoneBy {
+    fn put(&self, w: &mut Writer) {
+        w.u8(match self {
+            GoneBy::TheLog => 1,
+            GoneBy::TheList => 2,
+        });
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<GoneBy, CanonError> {
+        match r.u8()? {
+            1 => Ok(GoneBy::TheLog),
+            2 => Ok(GoneBy::TheList),
+            _ => Err(CanonError::BadTag("GoneBy")),
         }
     }
 }
@@ -290,6 +389,16 @@ impl Canon for TeamFact {
                 row.keys.sign.put(w);
                 row.keys.seal.put(w);
                 w.u64(row.log_seq.get());
+            }
+            TeamFact::Newest(row) => {
+                w.u64(row.set.number());
+                row.day.put(w);
+                row.stand.put(w);
+            }
+            TeamFact::Gone(row) => {
+                row.entry.put(w);
+                row.day.put(w);
+                row.by.put(w);
             }
         }
     }
@@ -321,6 +430,18 @@ impl Canon for TeamFact {
                     seal: SealPublic::get(r)?,
                 },
                 log_seq: ChainSeq::new(r.u64()?),
+            })),
+            TeamRowKey::Newest(member) => Ok(TeamFact::Newest(NewestWays {
+                member,
+                set: SetOfWays::from_number(r.u64()?).ok_or(CanonError::BadValue("SetOfWays"))?,
+                day: DayStart::get(r)?,
+                stand: WaysStand::get(r)?,
+            })),
+            TeamRowKey::Gone(key) => Ok(TeamFact::Gone(GoneKey {
+                key,
+                entry: Option::get(r)?,
+                day: DayStart::get(r)?,
+                by: GoneBy::get(r)?,
             })),
         }
     }

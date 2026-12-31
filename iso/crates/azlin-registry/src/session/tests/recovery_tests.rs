@@ -310,7 +310,7 @@ fn owner_becomes(fx: &mut Fixture, role: AccountRole) {
 
 /// A thief has deleted Emil's archived account with Emil's laptop. Emil has only his paper, and with it he stops the deletion.
 #[test]
-fn the_paper_of_an_owner_opens_an_archived_account_for_its_deletion() {
+fn the_paper_of_an_owner_opens_an_archived_account_to_stop_its_deletion() {
     let (mut fx, key) = with_paper();
     edit_account(&mut fx, |row| row.state = AccountState::Archived);
     let grant = with_code(&fx, &key);

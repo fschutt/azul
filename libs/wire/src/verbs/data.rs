@@ -307,8 +307,8 @@ choice! {
 }
 
 header! {
-    /// The body of the answer to `object_get` for [`Wanted::Restore`], and of the question `restore_as_of`: the record of a restore, and those of its rows that belong to the space that was
-    /// asked for. The number, the time, what was set back, the count of the rows and the root are signed, under `azlin_chain::RESTORE_RECORD_V2`.
+    /// The body of the answers to `object_get` for [`Wanted::Restore`] and to `restore_get`, and of the question `restore_as_of`: the record of a restore, and
+    /// those of its rows that belong to the space that was asked for, or to the account of whoever asks. The number, the time, what was set back, the count of the rows and the root are signed, under `azlin_chain::RESTORE_RECORD_V2`.
     ///
     /// Example: the storage burnt down on Friday, and the newest copy is of Thursday. A device has seen the entry 10 of a log that ends with 6 now. It
     /// takes the 6 only with this document. A guest of the space gets the rows of this space and does not learn which others there are.
@@ -341,8 +341,12 @@ impl Ask for ObjectGet {
     const VERB: Verb = Verb::ObjectGet;
     type Answer = ObjectGetAnswer;
 
+    /// A file that somebody sent to a request is for whoever takes it into the space, as in `inbox_list`. Everybody else reads it there afterwards.
     fn right(&self) -> Right {
-        Right::Open
+        match self.object {
+            Wanted::Drop { .. } => Right::Change,
+            Wanted::Pack { .. } | Wanted::Repository { .. } | Wanted::Restore { .. } => Right::Open,
+        }
     }
 }
 
@@ -753,8 +757,12 @@ impl Ask for ObjectList {
     const VERB: Verb = Verb::ObjectList;
     type Answer = ObjectListAnswer;
 
+    /// The files that came in through requests are listed for the same people as in `inbox_list`.
     fn right(&self) -> Right {
-        Right::Read
+        match self.class {
+            ObjectClass::Drop => Right::Change,
+            ObjectClass::Pack | ObjectClass::Repository | ObjectClass::Records => Right::Read,
+        }
     }
 
     fn check(&self) -> Result<(), Bad> {

@@ -24,16 +24,19 @@
 use std::collections::BTreeSet;
 
 use azlin_chain::ChainRefusal;
-use azlin_regbase::{CosignedBy, SignerPublic, Way};
-use azlin_seams::{max_sig_len, mutant, ByteCount, DeviceId, MemberId, SigAlg, SignatureVerifier};
+use azlin_regbase::{CosignedBy, PasskeyProof, SignerPublic, Way};
+use azlin_seams::{
+    max_sig_len, mutant, ByteCount, DeviceId, Hash48, MemberId, SigAlg, SignatureVerifier,
+};
 
 use crate::admit::{Invalid, Refusal};
+use crate::carry::first_signer;
 use crate::decode::{canonical_of, EntryDecoder};
 use crate::hash::entry_hash;
-use crate::ops::{names_hash, Op, SEALED_MAX};
+use crate::ops::{names_hash, Op, OpName, SEALED_MAX};
 use crate::passkeys::PasskeyRefusal;
 use crate::proposal::{
-    Proposal, RawEntry, Signer, TrustedKeys, VerifiedSigner, ASSERTIONS_MAX, COSIGS_MAX,
+    Comes, Proposal, RawEntry, Signer, TrustedKeys, VerifiedSigner, ASSERTIONS_MAX, COSIGS_MAX,
     PREIMAGE_MAX,
 };
 use crate::state::TeamState;
@@ -160,7 +163,91 @@ enum KeyOf<'a> {
     Payments,
 }
 
-/// Who signed an entry, by what the entry and the state say, and with which key.
+/// The order of an entry with everything that its signers gave. As a rule that is the entry itself. When the entry carries an
+/// order, it is the one inside, and all signatures beside the entry are over that one.
+struct Signed<'a> {
+    op: &'a Op,
+    signer: Signer,
+    /// What each of them has signed.
+    bytes: &'a [u8],
+    /// What the passkeys have answered to.
+    hash: Hash48,
+    /// The signatures of the first signer.
+    first: &'a [u8],
+    /// The others.
+    beside: Vec<&'a (CosignedBy, Vec<u8>)>,
+}
+
+/// Finds the order of an entry, and which signatures belong to whom.
+fn order_of(e: &RawEntry) -> Result<Signed<'_>, Refusal> {
+    let mut beside: Vec<&(CosignedBy, Vec<u8>)> = Vec::new();
+    for one in &e.cosigs {
+        if beside.iter().any(|(other, _)| *other == one.0) {
+            return Err(Refusal::Invalid(Invalid::Args(
+                "one of those who signed along stands in the entry twice",
+            )));
+        }
+        beside.push(one);
+    }
+    let Op::OrderCarry { order } = &e.op else {
+        return Ok(Signed {
+            op: &e.op,
+            signer: e.signer,
+            bytes: &e.preimage,
+            hash: e.hash,
+            first: &e.sig,
+            beside,
+        });
+    };
+    let says = order.says();
+    // The entry itself has the signature of the device that carries the order. So the first signer stands among the others.
+    let first = first_signer(&says.signer).ok_or(Refusal::RoleMaySignNo {
+        op: OpName::OrderCarry,
+        role: None,
+    })?;
+    // Whoever gave the entry has left his signature out: nobody signs which ones stand beside an entry.
+    let place = beside.iter().position(|(by, _)| *by == first);
+    let (_, first) = beside.remove(place.ok_or(Refusal::BadSignature)?);
+    Ok(Signed {
+        op: &says.op,
+        signer: says.signer,
+        bytes: order.as_bytes(),
+        hash: order.hash(),
+        first,
+        beside,
+    })
+}
+
+/// The device that carries the order of this entry, and its key. `None`: the entry is the order.
+fn carrier_of<'a>(
+    state: &'a TeamState,
+    e: &RawEntry,
+) -> Result<Option<(DeviceId, &'a SignerPublic)>, Refusal> {
+    if !matches!(e.op, Op::OrderCarry { .. }) {
+        return Ok(None);
+    }
+    match e.signer {
+        Signer::Device(device) => {
+            let key = state.device_key(device).ok_or(Refusal::SignerUnknown)?;
+            Ok(Some((device, key)))
+        }
+        Signer::DelegateKey(_) | Signer::PaymentsKey | Signer::Recovery { .. } => {
+            Err(Refusal::RoleMaySignNo {
+                op: OpName::OrderCarry,
+                role: None,
+            })
+        }
+    }
+}
+
+fn comes(carrier: Option<(DeviceId, &SignerPublic)>) -> Comes {
+    match carrier {
+        None => Comes::ByItself,
+        Some((by, key)) => Comes::Carried { by, key: key.id() },
+    }
+}
+
+/// Who signed an order first, by what it and the state say, and with which key.
 struct Named<'a> {
     signer: VerifiedSigner,
     key: KeyOf<'a>,
@@ -168,10 +255,10 @@ struct Named<'a> {
     member: Option<MemberId>,
 }
 
-fn signer_of<'a>(state: &'a TeamState, e: &'a RawEntry) -> Result<Named<'a>, Refusal> {
-    match e.signer {
+fn signer_of<'a>(state: &'a TeamState, signer: Signer, op: &'a Op) -> Result<Named<'a>, Refusal> {
+    match signer {
         Signer::Device(device) => {
-            let key = device_key(state, &e.op, device)?;
+            let key = device_key(state, op, device)?;
             Ok(Named {
                 signer: VerifiedSigner::Device {
                     device,
@@ -184,7 +271,7 @@ fn signer_of<'a>(state: &'a TeamState, e: &'a RawEntry) -> Result<Named<'a>, Ref
         Signer::DelegateKey(id) => {
             let delegation = state
                 .delegation(&id)
-                .ok_or(Refusal::DelegationDoesNotCover { op: e.op_name() })?;
+                .ok_or(Refusal::DelegationDoesNotCover { op: op.name() })?;
             Ok(Named {
                 signer: VerifiedSigner::Delegate(id),
                 key: KeyOf::This(&delegation.key),
@@ -214,15 +301,10 @@ fn signer_of<'a>(state: &'a TeamState, e: &'a RawEntry) -> Result<Named<'a>, Ref
 /// Everybody who signed along, each with his member and his key.
 fn cosigners_of<'a>(
     state: &'a TeamState,
-    e: &RawEntry,
+    beside: &[&(CosignedBy, Vec<u8>)],
 ) -> Result<Vec<(CosignedBy, MemberId, &'a SignerPublic)>, Refusal> {
-    let mut cosigners: Vec<(CosignedBy, MemberId, &SignerPublic)> = Vec::new();
-    for (by, _) in &e.cosigs {
-        if cosigners.iter().any(|(other, _, _)| other == by) {
-            return Err(Refusal::Invalid(Invalid::Args(
-                "one of those who signed along stands in the entry twice",
-            )));
-        }
+    let mut cosigners = Vec::with_capacity(beside.len());
+    for (by, _) in beside {
         let found = match by {
             CosignedBy::Device { device } => state
                 .device(device)
@@ -237,16 +319,17 @@ fn cosigners_of<'a>(
     Ok(cosigners)
 }
 
-/// The members for whom a passkey of the signed list said yes to this entry. `signers` are those whose
+/// The members for whom a passkey of the signed list said yes to the order with this hash. `signers` are those whose
 /// signatures hold: the passkey of somebody who did not sign says that a person looked, and not at what.
 fn persons_of(
     state: &TeamState,
-    e: &RawEntry,
+    passkeys: &[PasskeyProof],
+    hash: &Hash48,
     trusted: &TrustedKeys,
     signers: &BTreeSet<MemberId>,
 ) -> Result<BTreeSet<MemberId>, Refusal> {
     let mut persons = BTreeSet::new();
-    for answer in &e.passkeys {
+    for answer in passkeys {
         let party = trusted
             .party()
             .ok_or(Refusal::Passkey(PasskeyRefusal::NoParty))?;
@@ -259,7 +342,7 @@ fn persons_of(
             let Some(key) = listed else {
                 continue;
             };
-            match key.said_yes(answer, e.hash.as_bytes(), party) {
+            match key.said_yes(answer, hash.as_bytes(), party) {
                 Ok(()) => found = Some(*id),
                 Err(refusal) => why = PasskeyRefusal::Answer(refusal),
             }
@@ -278,6 +361,13 @@ fn persons_of(
 /// is not intact is `Chain(Corrupt)`: fetch it again), the binding of the typed fields to the signed
 /// bytes (`BadSignature`), then the signer's signature (`BadSignature`), then each cosignature
 /// (`SignerUnknown`, `BadSignature`), then the passkeys (`Passkey`). One that does not hold refuses the entry.
+///
+/// When the entry carries an order, its own signature is the one of the device that carries it. All the others, the first
+/// signer's too, and the passkeys are asked for the order.
+///
+/// Nobody signs which signatures and passkeys stand beside an entry. Example: a server leaves out Anna's passkey. Then her order
+/// waits for a day on the device that reads it, and for everybody else it counted at once. The two states have different hashes,
+/// so the device sees it as soon as it compares its own with the signed head, and asks for the entries again.
 ///
 /// Implements planning/architecture.md section 5.9 (the signature fields `sig` and `cosigs`; "the
 /// metadata group rejects an entry with a reason for ... a bad signature") and section 12 E1 (every
@@ -300,29 +390,43 @@ pub fn verify_signatures(
         return Err(Refusal::Chain(ChainRefusal::Corrupt));
     }
     bind(e, decoder)?;
-    let named = signer_of(state, e)?;
+    let carrier = carrier_of(state, e)?;
+    if let Some((_, key)) = carrier {
+        if !signed(v, key, &e.preimage, &e.sig) {
+            return Err(Refusal::BadSignature);
+        }
+    }
+    let order = order_of(e)?;
+    let named = signer_of(state, order.signer, order.op)?;
     let holds = match named.key {
-        KeyOf::This(key) => signed(v, key, &e.preimage, &e.sig),
+        KeyOf::This(key) => signed(v, key, order.bytes, order.first),
         KeyOf::Payments => trusted
             .payments()
             .iter()
-            .any(|key| signed(v, key, &e.preimage, &e.sig)),
+            .any(|key| signed(v, key, order.bytes, order.first)),
     };
     if !holds {
         return Err(Refusal::BadSignature);
     }
-    let cosigners = cosigners_of(state, e)?;
-    for ((_, _, key), (_, sig)) in cosigners.iter().zip(&e.cosigs) {
-        let holds = mutant!("teamlog_cosig_hash_unchecked") || signed(v, key, &e.preimage, sig);
+    let cosigners = cosigners_of(state, &order.beside)?;
+    for ((_, _, key), (_, sig)) in cosigners.iter().zip(&order.beside) {
+        let holds = mutant!("teamlog_cosig_hash_unchecked") || signed(v, key, order.bytes, sig);
         if !holds {
             return Err(Refusal::BadSignature);
         }
     }
     let mut members: BTreeSet<MemberId> = cosigners.iter().map(|(_, member, _)| *member).collect();
     members.extend(named.member);
-    let persons = persons_of(state, e, trusted, &members)?;
+    let persons = persons_of(state, &e.passkeys, &order.hash, trusted, &members)?;
     let cosigners = cosigners.into_iter().map(|(by, _, _)| by).collect();
-    Ok(Proposal::new(e.clone(), named.signer, cosigners, persons))
+    let comes = comes(carrier);
+    Ok(Proposal::new(
+        e.clone(),
+        named.signer,
+        cosigners,
+        persons,
+        comes,
+    ))
 }
 
 /// The witness for an entry that this machine has checked before and keeps in its own store. No signature is
@@ -337,8 +441,10 @@ pub(crate) fn as_stored(state: &TeamState, e: &RawEntry) -> Result<Proposal, Ref
     if e.account != state.account() {
         return Err(Refusal::Chain(ChainRefusal::WrongChain));
     }
-    let named = signer_of(state, e)?;
-    let cosigners = cosigners_of(state, e)?;
+    let carrier = carrier_of(state, e)?;
+    let order = order_of(e)?;
+    let named = signer_of(state, order.signer, order.op)?;
+    let cosigners = cosigners_of(state, &order.beside)?;
     let mut members: BTreeSet<MemberId> = cosigners.iter().map(|(_, member, _)| *member).collect();
     members.extend(named.member);
     let mut persons = BTreeSet::new();
@@ -351,5 +457,12 @@ pub(crate) fn as_stored(state: &TeamState, e: &RawEntry) -> Result<Proposal, Ref
         persons.insert(*whose.ok_or(Refusal::Passkey(PasskeyRefusal::NotListed))?);
     }
     let cosigners = cosigners.into_iter().map(|(by, _, _)| by).collect();
-    Ok(Proposal::new(e.clone(), named.signer, cosigners, persons))
+    let comes = comes(carrier);
+    Ok(Proposal::new(
+        e.clone(),
+        named.signer,
+        cosigners,
+        persons,
+        comes,
+    ))
 }

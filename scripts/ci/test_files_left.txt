@@ -7,7 +7,6 @@ tests/memtest/mem_test.py | needs the built Python module, and gdb around it | s
 tests/python/test_native_types.py | needs the built Python module | by hand after a change of the Python binding, as its first lines say
 apps/mail/scripts/runner_test.sh | compiles the library and AzMail | by hand on a server that compiles
 scripts/azmail_send_test.py | needs azmail-send, which has to be compiled | by hand, after a change of how AzMail sends
-apps/mail-worker/test/*.test.js | the mail Worker goes out of the repository, and with it these tests | nobody, until it is gone
 doc/workers/notify/test/worker.test.js | needs Node 22 (node:sqlite), and not every machine of ours has it | push.yml, for each push to GitHub
 iso/scripts/test_mutants.py | one patch of iso/mutants does not fit the source of the storage server any more, and that source is being written anew | mutants.yml, when somebody starts it
 libs/azci-tools/install/network-test.sh | it waits for downloads that stop in the middle, for some minutes | libs/azci-tools/install/install-proof.sh, before an installer goes out

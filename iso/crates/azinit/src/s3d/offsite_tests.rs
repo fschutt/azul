@@ -202,6 +202,11 @@ async fn serve(dav: Shared, req: Request<Incoming>) -> Result<Response<Full<Byte
                 None => reply(StatusCode::OK, f.clone()),
             },
         },
+        "HEAD" => match d.files.get(&path) {
+            None => reply(StatusCode::NOT_FOUND, vec![]),
+            // hyper sends the length of the body and leaves the body out
+            Some(f) => reply(StatusCode::OK, f.clone()),
+        },
         // RFC 4918 9.9.4: with Overwrite: F a file that has the name stays, and nothing moves
         "MOVE"
             if keeps
@@ -374,7 +379,7 @@ pub(in crate::s3d) async fn has_snapshot(
         blake3: crate::s3d::meta::sm::file_blake3(file).unwrap(),
         cut_at: Some(UnixSecs::new(cut_at)),
     };
-    let put = upload_snapshot(dav, &snapshot, cut_at + 60, || MayDelete::Yes);
+    let put = upload_snapshot(dav, &snapshot, cut_at + 60);
     put.await.unwrap();
 }
 
@@ -1685,9 +1690,7 @@ async fn an_offsite_restore_puts_back_every_live_key_byte_for_byte_and_no_delete
         blake3,
         cut_at: None,
     };
-    upload_snapshot(&c, &verified, 7_000, || MayDelete::Yes)
-        .await
-        .unwrap();
+    upload_snapshot(&c, &verified, 7_000).await.unwrap();
     let dst = Mem::new();
     let got = restore_into(&dst, &c, &dir.path().join("restore-1.db")).await;
     assert_eq!(
@@ -1773,6 +1776,8 @@ async fn snapshots_and_purged_versions_stay_in_the_copy_during_a_dispute() {
     let most = u64::try_from(KEEP_SNAPSHOTS).unwrap();
     for index in 101..=102 + most {
         cut(index);
+        // as if an hour had gone by
+        st.snapshot_at = None;
         round(&src, &c, &mut st, 1_000).await.unwrap();
     }
     assert!(snapshots().await >= KEEP_SNAPSHOTS + 2);
@@ -1785,11 +1790,166 @@ async fn snapshots_and_purged_versions_stay_in_the_copy_during_a_dispute() {
     };
     *src.purge_policy.lock().unwrap() = (Secs::new(100), false);
     cut(103 + most);
+    st.snapshot_at = None;
     round(&src, &c, &mut st, 1_099).await.unwrap();
     assert_eq!(snapshots().await, KEEP_SNAPSHOTS);
     assert!(copied().await, "a second is left");
     round(&src, &c, &mut st, 1_100).await.unwrap();
     assert!(!copied().await);
+}
+
+/// RED when a program that breaks the rows is noticed on Friday and the copy has nothing from before Monday any more, or when the copy keeps
+/// each hour of a month.
+#[test]
+fn the_copy_keeps_the_newest_snapshots_and_the_last_one_of_each_day() {
+    let hour = 3_600i64;
+    // one for each hour of forty days, the index a hundred for each
+    let first_day = 20_000i64;
+    let cuts: BTreeMap<u64, UnixSecs> = (0..40 * 24)
+        .map(|n| {
+            let at = first_day * 86_400 + i64::from(n) * hour;
+            (100 * (u64::from(n.unsigned_abs()) + 1), UnixSecs::new(at))
+        })
+        .collect();
+    let there: Vec<u64> = cuts.keys().copied().collect();
+    let go = old_ones(&there, &cuts);
+    let stay: Vec<u64> = there.iter().copied().filter(|n| !go.contains(n)).collect();
+    // the newest 48 are the last two days, and 28 days before them have one each
+    assert_eq!(stay.len(), KEEP_SNAPSHOTS + KEEP_DAYS - 2, "{stay:?}");
+    assert_eq!(stay.last(), there.last());
+    let last_of = |day: u64| 100 * 24 * (day + 1);
+    for day in 10..38 {
+        assert!(stay.contains(&last_of(day)), "the last one of day {day}");
+    }
+    assert!(!stay.contains(&last_of(9)), "it is more than 30 days old");
+    assert!(go.is_sorted(), "the oldest goes first");
+    // the same again: what stayed stays
+    assert_eq!(old_ones(&stay, &cuts), Vec::<u64>::new());
+}
+
+/// RED when a snapshot of which nobody knows the time stays for good, or goes while it is one of the newest.
+#[test]
+fn a_snapshot_without_a_time_goes_when_it_is_no_longer_among_the_newest() {
+    let there: Vec<u64> = (1..=50).collect();
+    assert_eq!(old_ones(&there, &BTreeMap::new()), [1, 2]);
+    // a time in the copier's state whose snapshot is not in the copy takes no day from one that is
+    let same_day = UnixSecs::new(100);
+    let cuts = BTreeMap::from([(1, same_day), (60, same_day)]);
+    assert_eq!(old_ones(&there, &cuts), [2]);
+}
+
+/// The leader changes and the new one's node has the same snapshot, and an upload broke off between the two files of a snapshot. RED when a
+/// snapshot that is there is sent once more, which the program beside the store refuses, or when half a one stays half.
+#[tokio::test]
+async fn a_snapshot_goes_up_once_and_half_a_one_is_made_whole() {
+    let (url, dav) = dav_server().await;
+    let c = beside(&url, None, 100);
+    let dir = tempfile::tempdir().unwrap();
+    let src = Mem::new();
+    src.put("a", &payload("a", 3_000), 100);
+    let index = snapshot_of(&src, &c, dir.path(), "snap.db", 300).await;
+    let path = format!("/copy/{}", snapshot_path(index));
+    let info = sidecar_path(&path);
+    let held = |path: &str| dav.lock().unwrap().files.get(path).cloned();
+    let (file, says) = (held(&path).unwrap(), held(&info).unwrap());
+    let again = || async {
+        let snapshot = VerifiedSnapshot {
+            path: dir.path().join("snap.db"),
+            index: Some(index),
+            blake3: crate::s3d::meta::sm::file_blake3(&dir.path().join("snap.db")).unwrap(),
+            cut_at: None,
+        };
+        upload_snapshot(&c, &snapshot, 500).await.unwrap();
+    };
+    again().await;
+    assert!(held(&info).unwrap() == says, "it was written once more");
+    for lost in [&path, &info] {
+        dav.lock().unwrap().files.remove(lost);
+        again().await;
+        assert!(
+            held(&path).unwrap() == file && held(&info).is_some(),
+            "{lost}"
+        );
+    }
+}
+
+/// A busy node cuts a snapshot of its own every few minutes. RED when the copier uploads each of them, or reads one through each round.
+#[tokio::test]
+async fn the_copy_takes_one_snapshot_an_hour_however_many_the_node_cuts() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new().cutting();
+    src.put("a", &payload("a", 3_000), 100);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 1_000).await.unwrap();
+    let first = st.snapshot_index;
+    for minutes in [10u8, 59] {
+        src.put("a", &[minutes; 100], 2_000 + i64::from(minutes));
+        src.snapshot_now().await.unwrap();
+        let now = 1_000 + 60 * i64::from(minutes);
+        round(&src, &c, &mut st, now).await.unwrap();
+        assert_eq!(st.snapshot_index, first, "{minutes} minutes later");
+    }
+    round(&src, &c, &mut st, 1_000 + 3_600).await.unwrap();
+    assert!(st.snapshot_index > first);
+}
+
+/// The copy lost its cursor, or it was damaged, and the copier begins at the first version. RED when each version that is in the copy already
+/// counts as one that left it: the hour's files are used up after a few hundred, and the copy stands still for days.
+#[tokio::test]
+async fn a_lost_cursor_uses_up_none_of_the_files_that_may_leave() {
+    let (url, dav) = dav_server().await;
+    let c = beside(&url, None, 0);
+    let src = Mem::new();
+    let versions: Vec<u64> = (0..5)
+        .map(|n| src.put(&format!("file {n}"), &[n; 500], 100 + i64::from(n)))
+        .collect();
+    round(&src, &c, &mut CopyState::default(), 200)
+        .await
+        .unwrap();
+    let mut before = dav.lock().unwrap().files.clone();
+    let mut anew = CopyState::default();
+    let done = round(&src, &c, &mut anew, 300).await.unwrap();
+    assert_eq!((done.objects, anew.last_error.clone()), (5, None));
+    assert_eq!(anew.cursor.version, *versions.last().unwrap());
+    let mut after = dav.lock().unwrap().files.clone();
+    for files in [&mut before, &mut after] {
+        files.remove(&format!("/copy/{CURSOR}"));
+    }
+    assert!(before == after, "{:?}", after.keys());
+}
+
+/// The provider damaged a version and kept its length. RED when the good one does not take its place: a file with the same name and length is
+/// taken for the same one, unless the audit has read it.
+#[tokio::test]
+async fn a_damaged_version_of_the_same_length_is_replaced() {
+    let (url, dav) = dav_server().await;
+    let c = beside(&url, None, 2);
+    let src = Mem::new();
+    let good = payload("a", 3_000);
+    let version = src.put("a", &good, 100);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    let path = format!("/copy/{}", object_path("b", "a", version));
+    let spoil = || {
+        let mut dav = dav.lock().unwrap();
+        dav.files.get_mut(&path).unwrap()[7] ^= 1;
+    };
+    spoil();
+    let rows = src.versions_after(&VersionCursor::default(), 1).await;
+    let row = rows.unwrap().remove(0);
+    let meta = src.version(&row).await.unwrap().unwrap();
+    let put = |held: Held| copy_version(&src, &c, &row, &meta, held);
+    assert!(put(Held::NothingOrGood).await.is_ok());
+    assert!(dav.lock().unwrap().files[&path] != good);
+    assert!(put(Held::Damaged).await.is_ok());
+    assert!(dav.lock().unwrap().files[&path] == good);
+    // and it counts, with its sidecar: the program lets two files leave within an hour
+    let Err(CopyFailure::Later(why)) = put(Held::Damaged).await else {
+        panic!("a third file left the copy");
+    };
+    assert!(why.contains("within the last hour"), "{why}");
+    assert!(dav.lock().unwrap().files[&path] == good);
 }
 
 /// The daily export has older ones beside it that are past their days. RED when they go during a dispute, or right after it: the
@@ -1888,9 +2048,7 @@ async fn copy_with_two_snapshots(
     // the cursor of the copy was written by the round at 200, and a snapshot of the copy is never
     // taken after the round whose cursor describes it (a verdict reads one that is as having no age:
     // X-DELTA-NODE5-5), so both go up before it
-    upload_snapshot(&c, &first, 150, || MayDelete::Yes)
-        .await
-        .unwrap();
+    upload_snapshot(&c, &first, 150).await.unwrap();
     src.apply(RaftRequest::Delete {
         bucket: "b".into(),
         key: "d".into(),
@@ -1899,9 +2057,7 @@ async fn copy_with_two_snapshots(
     });
     let (second, i2) = snapshot("snap-b.db");
     assert!(i2 > i1, "the delete is a later log entry");
-    upload_snapshot(&c, &second, 180, || MayDelete::Yes)
-        .await
-        .unwrap();
+    upload_snapshot(&c, &second, 180).await.unwrap();
     (src, c, (i1, i2), a)
 }
 
@@ -2088,8 +2244,8 @@ async fn an_address_without_a_copy_is_no_empty_copy() {
 
 /// A snapshot torn at the provider is passed over for the older one, said (the report keeps the
 /// line), and the restore is whole: the torn newest snapshot of a server that died mid-upload is
-/// the normal disaster and must still fall back to the one before (up to a day older than the one
-/// that tore: the copier refreshes it daily). Whole is not "nothing was deleted since": the deletion
+/// the normal disaster and must still fall back to the one before (an hour older than the one
+/// that tore: the copier refreshes it hourly). Whole is not "nothing was deleted since": the deletion
 /// only the newer snapshot recorded comes back, and the report that calls the restore whole says so
 /// (X-DELTA-NODE5-7).
 #[tokio::test]
@@ -2167,7 +2323,7 @@ fn b4_2_a_snapshot_far_behind_the_copy_s_last_round_is_a_note_and_a_missing_one_
         Accept::No,
     );
     assert_eq!(fresh, Verdict::Whole);
-    // a day and a half behind the copy's last round is what a daily refresh leaves: nothing
+    // a day and a half behind the copy's last round is within the limit: nothing
     assert_eq!(
         restore_verdict(
             "g",
@@ -2368,12 +2524,12 @@ fn x_delta_node_data_4_the_verdict_has_a_cell_for_no_snapshot_and_for_an_unread_
 // ---- REVIEW28 X-DELTA-NODE-DATA-4: the copier takes the snapshot a restore's deletions come from ---------
 
 /// `snapshot_due`, cell by cell: nothing is asked while the copy holds no version, the first
-/// snapshot is asked for at once, a daily refresh needs entries applied since, and the node is
+/// snapshot is asked for at once, an hourly refresh needs entries applied since, and the node is
 /// not asked again within a quarter of an hour of the MONOTONIC clock. A stamp of the copy's own
 /// that is ahead of the wall clock - a clock that stepped back, a leader whose clock is behind the
 /// last one's - is as old as it can be, never fresh (X-DELTA-NODE5-5).
 #[test]
-fn x_delta_node_data_4_the_copier_asks_for_a_snapshot_when_the_copy_has_none_and_every_day() {
+fn x_delta_node_data_4_the_copier_asks_for_a_snapshot_when_the_copy_has_none_and_every_hour() {
     let now = 1_000_000i64;
     // a monotonic instant far enough from the origin to have asks before it
     let mono = std::time::Instant::now() + Duration::from_secs(86_400);
@@ -2393,7 +2549,7 @@ fn x_delta_node_data_4_the_copier_asks_for_a_snapshot_when_the_copy_has_none_and
         };
     let due =
         |st: &CopyState, applied: Option<u64>| snapshot_due(st, applied, UnixSecs::new(now), mono);
-    let day = SNAPSHOT_EVERY.to_i64();
+    let hour = SNAPSHOT_EVERY.to_i64();
     // no version copied: nothing to judge, nothing asked
     assert!(!due(&copy(0, None, None, None), Some(50)));
     // versions and no snapshot: asked, unless it was asked a moment ago
@@ -2403,18 +2559,18 @@ fn x_delta_node_data_4_the_copier_asks_for_a_snapshot_when_the_copy_has_none_and
         &copy(5, None, None, Some(SNAPSHOT_ASK_EVERY.get() + 1)),
         Some(5)
     ));
-    // a snapshot up less than a day ago: not asked however much was applied since
-    assert!(!due(&copy(50, Some(10), Some(3_600), None), Some(9_999)));
-    assert!(!due(&copy(50, Some(10), Some(day - 1), None), Some(9_999)));
-    // a day old: asked when entries were applied after it, or the node cannot say
-    assert!(due(&copy(50, Some(10), Some(day), None), Some(11)));
-    assert!(due(&copy(50, Some(10), Some(day), None), None));
+    // a snapshot up less than an hour ago: not asked however much was applied since
+    assert!(!due(&copy(50, Some(10), Some(60), None), Some(9_999)));
+    assert!(!due(&copy(50, Some(10), Some(hour - 1), None), Some(9_999)));
+    // an hour old: asked when entries were applied after it, or the node cannot say
+    assert!(due(&copy(50, Some(10), Some(hour), None), Some(11)));
+    assert!(due(&copy(50, Some(10), Some(hour), None), None));
     assert!(
-        !due(&copy(50, Some(10), Some(day), None), Some(10)),
+        !due(&copy(50, Some(10), Some(hour), None), Some(10)),
         "nothing applied since"
     );
     // ... and not twice in a quarter of an hour
-    assert!(!due(&copy(50, Some(10), Some(day), Some(60)), Some(11)));
+    assert!(!due(&copy(50, Some(10), Some(hour), Some(60)), Some(11)));
     // a copy from a release that did not record the time: as old as it can be
     assert!(due(&copy(50, Some(10), None, None), Some(11)));
     // X-DELTA-NODE5-5: a snapshot time AHEAD of the clock is as old as it can be (a clock that
@@ -2430,7 +2586,7 @@ fn x_delta_node_data_4_the_copier_asks_for_a_snapshot_when_the_copy_has_none_and
     }
     // the stored stamp of the last ask paces nothing: one ahead of the clock, or one a minute old
     // beside no monotonic ask, blocked every ask until the clock caught up
-    let mut stamped = copy(50, Some(10), Some(day), None);
+    let mut stamped = copy(50, Some(10), Some(hour), None);
     stamped.snapshot_asked_at = Some(UnixSecs::new(now + 365 * 86_400));
     assert!(due(&stamped, Some(11)), "an ask stamped a year ahead");
     stamped.snapshot_asked_at = Some(UnixSecs::new(now - 60));
@@ -2440,7 +2596,7 @@ fn x_delta_node_data_4_the_copier_asks_for_a_snapshot_when_the_copy_has_none_and
 /// X-DELTA-NODE5-5 through `round`, the function production calls, on a source whose clocks the
 /// test moves. (1) The wall clock STEPS BACK a year after a snapshot went up (a node that started
 /// under a failed time sync; a leader that moved to a node whose clock is behind): the copy's
-/// snapshot time is ahead of it, which the old code read as 0 s old, and the ask for the daily
+/// snapshot time is ahead of it, which the old code read as 0 s old, and the ask for the hourly
 /// refresh never came; a stored stamp of the last ask, ahead of the clock too, blocked it twice
 /// over. (2) The quarter of an hour between two asks is the monotonic clock's: a node that cannot
 /// cut one is asked again after 15 minutes of it whatever the wall clock did. (3) While the clock
@@ -3161,18 +3317,18 @@ async fn x_delta_node5_13_the_loops_notices_are_said_once_an_hour_by_a_copier_wi
 /// REVIEW28 X-DELTA-NODE-DATA-4: the copier asked the node for nothing, so the copy's only snapshot
 /// came with the node's own cadence, one per 50,000 log entries: weeks at a quiet cluster's traffic.
 /// Through `round`: the first round that copies a version asks for a snapshot and uploads it; a later
-/// one within the day does not ask; one after a day with entries applied since asks again; one
-/// after two days with nothing applied does not.
+/// one within the hour does not ask; one after an hour with entries applied since asks again; one
+/// after hours with nothing applied does not.
 #[tokio::test]
-async fn x_delta_node_data_4_a_round_takes_the_copys_snapshot_and_refreshes_it_daily() {
+async fn x_delta_node_data_4_a_round_takes_the_copys_snapshot_and_refreshes_it_hourly() {
     let (url, _dav) = dav_server().await;
     let c = client(&url);
     let src = Mem::new().cutting();
     src.put("a", &payload("a", 3_000), 100);
     let mut st = CopyState::default();
-    let day = SNAPSHOT_EVERY.to_i64();
-    // the monotonic clock the asks are paced on moves with the wall clock a test moves (a day that
-    // passes is a day of both: the quarter of an hour between two asks is the monotonic one's)
+    let hour = SNAPSHOT_EVERY.to_i64();
+    // the monotonic clock the asks are paced on moves with the wall clock a test moves (an hour that
+    // passes is an hour of both: the quarter of an hour between two asks is the monotonic one's)
     let base = std::time::Instant::now();
     let passed = |secs: i64| {
         *src.mono.lock().unwrap() = Some(base + std::time::Duration::from_secs(secs as u64))
@@ -3193,22 +3349,24 @@ async fn x_delta_node_data_4_a_round_takes_the_copys_snapshot_and_refreshes_it_d
         listed.iter().any(|n| n == &format!("snap-{first:020}.db")),
         "{listed:?}"
     );
-    // an hour later, more written: no new ask, the day is not over
-    src.put("b", &payload("b", 2_000), 4_000);
-    passed(3_600);
-    round(&src, &c, &mut st, 1_000 + 3_600).await.unwrap();
+    // half an hour later, more written: no new ask, the hour is not over
+    src.put("b", &payload("b", 2_000), 2_000);
+    passed(1_800);
+    round(&src, &c, &mut st, 1_000 + 1_800).await.unwrap();
     assert_eq!(*src.cuts.lock().unwrap(), 1);
     assert_eq!(st.snapshot_index, Some(first));
-    // a day and an hour later: entries were applied since, so it asks again and uploads
-    passed(day + 3_600);
-    round(&src, &c, &mut st, 1_000 + day + 3_600).await.unwrap();
+    // an hour and a half later: entries were applied since, so it asks again and uploads
+    passed(hour + 1_800);
+    round(&src, &c, &mut st, 1_000 + hour + 1_800)
+        .await
+        .unwrap();
     assert_eq!(*src.cuts.lock().unwrap(), 2);
     let second = st.snapshot_index.expect("the refresh went up");
     assert!(second > first, "{second} > {first}");
-    assert_eq!(st.snapshot_at, Some(UnixSecs::new(1_000 + day + 3_600)));
-    // two days on with nothing applied since: nothing to refresh
-    passed(3 * day);
-    round(&src, &c, &mut st, 1_000 + 3 * day).await.unwrap();
+    assert_eq!(st.snapshot_at, Some(UnixSecs::new(1_000 + hour + 1_800)));
+    // two hours on with nothing applied since: nothing to refresh
+    passed(4 * hour);
+    round(&src, &c, &mut st, 1_000 + 4 * hour).await.unwrap();
     assert_eq!(*src.cuts.lock().unwrap(), 2);
     assert_eq!(st.snapshot_index, Some(second));
 }
@@ -3326,7 +3484,7 @@ async fn x_delta_node_data_4_a_restore_of_a_young_copy_stops_without_its_snapsho
         at: 300,
         if_match: None,
     });
-    // a day and a minute later on both clocks: the quarter of an hour between two asks is the
+    // an hour and a minute later on both clocks: the quarter of an hour between two asks is the
     // monotonic clock's
     *src.mono.lock().unwrap() =
         Some(std::time::Instant::now() + Duration::from_secs(SNAPSHOT_EVERY.get() + 60));
@@ -6199,9 +6357,7 @@ pub(super) async fn snapshot_of(
         blake3,
         cut_at: None,
     };
-    upload_snapshot(c, &verified, at, || MayDelete::Yes)
-        .await
-        .unwrap();
+    upload_snapshot(c, &verified, at).await.unwrap();
     index
 }
 

@@ -1,29 +1,31 @@
-//! The versions of files that an entry brought.
+//! The files that an entry touched, and the versions that it brought.
 //!
 //! A file in a space has one version for each time that somebody saved it. What a version is, its size, its time and its chunks, stands in
 //! a small object, the pointer (`azlin_content::pointer`). The pointer names the device of its author, and it has no signature. The entry
-//! that brought the version into the space has one, so the entry says it: it names, by length and sum, a sealed list with the hash of each
-//! version that came with it.
+//! that brought the version into the space has one, so the entry says it: it names, by length and sum, a sealed list with a row for each file
+//! that it touched, and a row names the versions of the file by their hashes ([`Row`]).
 //!
 //! It cannot be the other way round. The hash of an entry covers the files, the files cover the pointers, so no pointer can name the hash
 //! of its own entry.
 //!
 //! Who wrote a version is asked in [`crate::origins`].
 
-use core::fmt;
-use std::collections::BTreeSet;
-
 use azlin_known::{Read, Why};
 use azlin_seams::{hash48, DeviceId, Hash48};
+use core::fmt;
 
 use crate::body::Sealed;
 use crate::codec;
+use crate::kind::Row;
 use crate::walk::Entries;
 
-/// The most versions that one entry brings. Somebody who puts 50,000 files into a space at once makes four entries.
-pub const MOST_VERSIONS: usize = 16_384;
+/// The most files that one entry touches. Somebody who puts 50,000 files into a space at once makes four entries.
+pub const MOST_ROWS: usize = 16_384;
 
-/// The most bytes of a list, a page or a table with its seal. A list of [`MOST_VERSIONS`] has about 790,000 bytes and a page about
+/// The most versions on one page of a table ([`crate::origins`]). Those of one entry always fit on one page.
+pub const MOST_VERSIONS: usize = MOST_ROWS;
+
+/// The most bytes of a list, a page or a table with its seal. A list of [`MOST_ROWS`] has at most about 1,700,000 bytes and a page about
 /// 2,500,000.
 pub const MOST_LIST_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -75,67 +77,76 @@ pub struct FileVersion {
     pub author_device: DeviceId,
 }
 
-/// The versions that one entry brought.
+/// The files that one entry touched, with a row for each.
 ///
-/// The device that makes the entry writes the list, seals it with the key of the space, stores it as [`crate::EntryRef::versions_object`]
-/// and names its length and its sum in the entry ([`crate::Versions::Listed`]). It lists only versions of its own: a version whose pointer
-/// names another device is not taken as that device's because this entry lists it.
+/// The device that makes the entry writes the list, seals it with the key of the space, stores it as [`crate::EntryRef::rows_object`]
+/// and names its length and its sum in the entry ([`crate::Kind::Change`]). A version whose pointer names another device is not taken as
+/// that device's because this entry lists it. Example: Bob brings back Anna's version of last week, and it stays Anna's.
+///
+/// The rows stand in one order, so one change has one list. Two rows can be the same: somebody puts two empty files into a folder.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct VersionList(pub(crate) BTreeSet<VersionId>);
+pub struct RowList(Vec<Row>);
 
-/// More than [`MOST_VERSIONS`].
+/// More than [`MOST_ROWS`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "one entry brings at most {} versions, and here are {count}",
-    MOST_VERSIONS
-)]
-pub struct TooManyVersions {
+#[error("one entry touches at most {} files, and here are {count}", MOST_ROWS)]
+pub struct TooManyRows {
     /// How many there are.
     pub count: usize,
 }
 
-impl VersionList {
-    /// The list of these versions.
+impl RowList {
+    /// The list of these rows.
     ///
     /// # Errors
     ///
-    /// [`TooManyVersions`]: the device makes several entries.
-    pub fn new(
-        versions: impl IntoIterator<Item = VersionId>,
-    ) -> Result<VersionList, TooManyVersions> {
-        let versions: BTreeSet<VersionId> = versions.into_iter().collect();
-        if versions.len() > MOST_VERSIONS {
-            return Err(TooManyVersions {
-                count: versions.len(),
-            });
+    /// [`TooManyRows`]: the device makes several entries.
+    pub fn new(rows: impl IntoIterator<Item = Row>) -> Result<RowList, TooManyRows> {
+        let mut rows: Vec<Row> = rows.into_iter().collect();
+        if rows.len() > MOST_ROWS {
+            return Err(TooManyRows { count: rows.len() });
         }
-        Ok(VersionList(versions))
+        rows.sort_unstable();
+        Ok(RowList(rows))
+    }
+
+    /// The rows in their order: first the new files, then the changed ones, those that are gone, and those with another path.
+    #[must_use]
+    pub fn rows(&self) -> &[Row] {
+        &self.0
+    }
+
+    /// How many files the entry took away.
+    #[must_use]
+    pub fn gone(&self) -> u64 {
+        let gone = |row: &&Row| matches!(row, Row::Gone { .. });
+        self.0.iter().filter(gone).count() as u64
+    }
+
+    /// The versions that the entry brought, in the order of the rows.
+    pub fn brought(&self) -> impl Iterator<Item = &VersionId> {
+        self.0.iter().filter_map(Row::brought)
     }
 
     /// Whether the entry brought this version.
     #[must_use]
-    pub fn has(&self, version: &VersionId) -> bool {
-        self.0.contains(version)
-    }
-
-    /// The versions, in the order of their hashes.
-    pub fn iter(&self) -> impl Iterator<Item = &VersionId> {
-        self.0.iter()
+    pub fn has_brought(&self, version: &VersionId) -> bool {
+        self.brought().any(|brought| brought == version)
     }
 
     /// The bytes to seal.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
-        codec::write_versions(&self.0)
+        codec::write_rows(&self.0)
     }
 
-    /// Reads [`VersionList::to_bytes`].
+    /// Reads [`RowList::to_bytes`].
     ///
     /// # Errors
     ///
     /// [`ListFault::Unreadable`] or [`ListFault::Newer`].
-    pub fn from_bytes(bytes: &[u8]) -> Result<VersionList, ListFault> {
-        codec::read_versions(bytes).map(VersionList)
+    pub fn from_bytes(bytes: &[u8]) -> Result<RowList, ListFault> {
+        codec::read_rows(bytes).map(RowList)
     }
 }
 

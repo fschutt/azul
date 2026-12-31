@@ -304,8 +304,16 @@ fn unlinked(stored: &[KeyWrap], opened: &Opened<SpaceKey>) -> BTreeSet<Epoch> {
 /// The oldest key that this person gets by a grant of his own. `None`: he is in the space through a group, and what is
 /// missing counts as on its way.
 fn first_for(list: &SpaceState, member: &MemberId) -> Option<Epoch> {
-    let grant = list.grant(&Grantee::Member(*member))?;
-    match grant.source {
+    let of_him = list.grants().find(|grant| match grant.grantee {
+        // The second one is a guest from another account.
+        Grantee::Member(of)
+        | Grantee::External {
+            account: _,
+            member: of,
+        } => of == *member,
+        Grantee::Group(_) | Grantee::Capability(_) => false,
+    });
+    match of_him?.source {
         Source::Chain(since) => chain_visible_to(list, since).first(),
         Source::Share(_) => None,
     }

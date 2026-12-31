@@ -2,15 +2,10 @@
 
 use super::*;
 
-fn folder(name: &str) -> PathBuf {
-    let folder = std::env::temp_dir().join(format!("azctl-tree-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    folder
-}
-
 #[test]
 fn a_missing_a_changed_and_an_extra_file_are_each_said() {
-    let (ours, theirs) = (folder("ours"), folder("theirs"));
+    let room = tempfile::tempdir().unwrap();
+    let (ours, theirs) = (room.path().join("ours"), room.path().join("theirs"));
     for place in [&ours, &theirs] {
         first(place, "one").unwrap();
     }
@@ -35,14 +30,12 @@ fn a_missing_a_changed_and_an_extra_file_are_each_said() {
     ] {
         assert!(why.contains(part), "{why}");
     }
-    for place in [ours, theirs] {
-        std::fs::remove_dir_all(place).unwrap();
-    }
 }
 
 #[test]
 fn a_part_of_a_file_is_never_a_version_of_it() {
-    let place = folder("versions");
+    let room = tempfile::tempdir().unwrap();
+    let place = room.path().join("versions");
     let mut versions = Versions::default();
     write(&place, "a.bin", ByteSize::kb(9), "first").unwrap();
     versions.note(&Tree::of(&place).unwrap());
@@ -64,5 +57,4 @@ fn a_part_of_a_file_is_never_a_version_of_it() {
     )
     .unwrap();
     assert_eq!(Tree::of(&first).unwrap(), Tree::default());
-    std::fs::remove_dir_all(place).unwrap();
 }

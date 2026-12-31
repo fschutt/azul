@@ -321,20 +321,31 @@ programs made.",
     CommandSpec {
         name: "cloud mail-server",
         summary: "let your own mail server store a copy of each mail",
-        usage: "cloud mail-server <file|-> --out FILE",
+        usage: "cloud mail-server [<file|-> --out FILE [--domain DOMAIN [--host HOST]] | --domain DOMAIN [--host HOST] | [REQUEST] --end --yes]",
         details: "Lets a mail server of your own put a copy of each mail into the drive, in an account on storage servers. On the server, \
 azdrive deliver key prints one line with its public key; that line is no secret, and it comes in as a file or on standard input. The server \
 can put mails into its mailbox in the drive, and it can read nothing there. --out gets one line for AzWorkspace, which writes the \
 settings on the server. This line is a secret: whoever has it can sign in as this server. So it goes into a file that only you can read. The \
-command a second time for the same server gives it a new key: the mailbox stays, and the key before does not count any more.",
-        flags: &[valued("out", "FILE", "the file for the line that AzWorkspace takes")],
-        examples: &["azdrive cloud mail-server ./sender.txt --out ./for-azworkspace.txt"],
+command a second time for the same server gives it a new key: the mailbox stays, and the key before does not count any more.\n\n\
+Without more words it lists the mail servers. REQUEST --end --yes takes one out: it stores no mail any more, and the mails that are there stay. \
+REQUEST is the first eight digits in the list; AzWorkspace shows the same ones.\n\n\
+--domain writes into the signed log of the team where the mail server of these addresses is. Then everybody's AzMail finds it. Only an owner or \
+an admin can do that. The servers of the storage can read it, and it stays in the log for good. --end --yes without a REQUEST says that there is \
+no mail server any more; the last server that is taken out says it too.",
+        flags: &[
+            valued("out", "FILE", "the file for the line that AzWorkspace takes"),
+            valued("domain", "DOMAIN", "the part of the addresses behind the @, for example example.org"),
+            valued("host", "HOST", "the name of the mail server; without it mail.DOMAIN"),
+            switch("end", "take the mail server out"),
+            switch("yes", "confirm it"),
+        ],
+        examples: &["azdrive cloud mail-server ./sender.txt --out ./for-azworkspace.txt --domain example.org", "azdrive cloud mail-server", "azdrive cloud mail-server 49c1a0b2 --end --yes"],
     },
     CommandSpec {
         name: "cloud people",
         summary: "the people of your account on storage servers: list, invite, let in, remove",
         usage: "cloud people [invite --name NAME [--mail ADDRESS] [--as member|guest] --out FILE | let-in --code-file FILE [--words WORDS] [--out FILE] | \
-withdraw PERSON --yes | role PERSON ROLE --yes | suspend PERSON --yes | remove PERSON --yes | come --invitation FILE --recovery-out FILE [--out FILE] \
+withdraw PERSON --yes | role PERSON ROLE --yes | suspend PERSON --yes | resume PERSON --yes | remove PERSON --yes | come --invitation FILE --recovery-out FILE [--out FILE] \
 --yes | come --code-file FILE | come --end --yes]",
         details: "Without more words it lists the people as the signed list of the account has them. PERSON is a name in it, or the first eight \
 digits of a number. The role is owner, admin, member or guest.\n\nSomebody comes in with three texts. invite writes a line into a file. The line is \
@@ -342,7 +353,8 @@ a secret, so send it to that person alone. The other person runs people come --i
 writes the answer for you and the paper that brings this person back when the computer is lost. let-in shows the six words of the answer. When the \
 other person reads the same ones to you, give them with --words, and send the text that you get. people come --code-file ends it. The answer and the \
 last text are no secret. When somebody changes the account in between, run let-in again with the same answer.\n\nsuspend locks every device of a \
-person out, and nobody can undo that: whoever is suspended can only be removed. An order that waits says from when on it counts.",
+person out, and resume lets the person go on with the devices, groups and rights of before. An owner or an administrator of the whole account does \
+that. An order that waits says from when on it counts, and the list shows it until then.",
         flags: &[
             valued("name", "NAME", "what the people of the account read; no server can read it, and it cannot be changed later"),
             valued("mail", "ADDRESS", "the address to which the invitation goes, for the list"),

@@ -7,7 +7,7 @@ use azinit::contract::orders::{
     signers, Filter, MachineDone, MachineNo, MachineOrder, NetSettings, PrivateNet,
 };
 use azlin_client::{Lost, NoLink, NotDone};
-use azlin_orders::frame::{self, Facts, LastOrder, Looked, Undo};
+use azlin_orders::frame::{self, BuiltFor, Facts, LastOrder, Looked, Undo};
 use azlin_orders::{
     answer_line,
     send::{Command, Door, Input, Known, Reached, Way},
@@ -178,6 +178,7 @@ impl Inside {
                     orders: MachineOrder::VERSION,
                     version: Release::read("1.2.3").unwrap(),
                     sha384: Digest::of(b"the program"),
+                    built_for: BuiltFor::THIS,
                 },
                 keys: self.keys.clone(),
                 last: LastOrder::None,

@@ -23,7 +23,7 @@ use crate::codec::{entry_bytes, read_entry, EntryCodec, Part, SentEntry, TooLong
 use crate::decode::{canonical_of, DecodedEntry, EntryDecoder, NotAnEntry};
 use crate::hash::entry_hash;
 use crate::members::AppSpec;
-use crate::ops::{AppName, Op, PolicyScope, Which, Wipe};
+use crate::ops::{AppName, NameOf, Op, PolicyScope, Which, Wipe};
 use crate::proposal::{Signer, PREIMAGE_MAX};
 use crate::roles::Role;
 
@@ -166,6 +166,11 @@ fn text_of_every_op() -> Vec<String> {
         "82 18 20 id:02",
     ];
     rows.extend(texts.map(|text| text.replace("NO_RULE", NO_RULE)));
+    // The number 33, and the signed bytes of an order: the one of the row "82 07 id:02".
+    let order = byte_string(&entry_text(PHONE, "82 07 id:02"));
+    let order: Vec<String> = order.iter().map(|byte| format!("{byte:02x}")).collect();
+    rows.push(format!("82 18 21 {}", order.join(" ")));
+    rows.push("82 18 22 82 02 id:02".to_owned());
     rows
 }
 
@@ -233,6 +238,12 @@ fn the_other_cases_of_an_order_have_these_bytes() {
             "83 0d 82 02 id:04 NO_RULE",
         ),
         (ways_op(2, 3, &[(Way::Code, 7)]), "84 18 1d id:02 03 81 a3 01 01 02 sign:07 03 seal:07"),
+        (
+            Op::Rename {
+                who: NameOf::Member { member: member(2) },
+            },
+            "82 18 22 82 01 id:02",
+        ),
     ];
     for (op, text) in rows {
         holds(phone(), PHONE, op, &text.replace("NO_RULE", NO_RULE));
@@ -275,7 +286,7 @@ fn an_order_in_another_form_is_no_entry() {
         (
             "an order that nobody knows",
             "82 07 id:02",
-            "82 18 20 id:02",
+            "82 18 ff id:02",
         ),
         ("the order 0", "82 07 id:02", "82 00 id:02"),
         ("one part more", "82 07 id:02", "83 07 id:02 id:02"),
@@ -366,7 +377,7 @@ fn an_order_in_another_form_is_no_entry() {
         (
             "an order of a delegate that nobody knows",
             "84 12 sign:01 81 18 1f 81 01",
-            "84 12 sign:01 81 18 20 81 01",
+            "84 12 sign:01 81 18 ff 81 01",
         ),
         (
             "one passkey twice",

@@ -35,6 +35,7 @@ use super::{
     fault::Fault,
     folder::{here, Account, AccountFolder, Here},
     months::months_of,
+    this_device::ThisDevice,
 };
 use crate::{
     claim::ClaimKey,
@@ -102,6 +103,19 @@ impl OnSale {
     #[must_use]
     pub fn plan(&self, name: &str) -> Option<&LadderTier> {
         self.ladder.tiers.iter().find(|plan| plan.id == name)
+    }
+
+    /// The currency in which the operator has made his prices. The site can take another one, by the country of the person.
+    #[must_use]
+    pub fn currency(&self) -> Option<Currency> {
+        Currency::parse(&self.ladder.currency).ok()
+    }
+
+    /// A list that nobody has signed, for the test of a page.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub const fn unsigned(ladder: PriceLadder) -> OnSale {
+        OnSale { ladder }
     }
 
     /// The price of `months` months, for the button that orders them. `None`: the plan is not sold like that.
@@ -263,6 +277,17 @@ pub struct PaidUntil {
     pub plan: Option<String>,
 }
 
+impl PaidUntil {
+    /// How many days are left at `now`, today included, for [`OnSale::days_in`]. An account ends at midnight, and the site counts the days in the
+    /// same way.
+    #[must_use]
+    pub fn days_left(&self, now: u64) -> u32 {
+        const DAY: u64 = 86_400;
+        let days = (self.until / DAY).saturating_sub(now / DAY);
+        u32::try_from(days).unwrap_or(u32::MAX)
+    }
+}
+
 /// Whether the storage has heard what the account paid for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StorageHas {
@@ -290,10 +315,14 @@ pub struct Stand {
     pub orders: Vec<OrderStands>,
     /// `None`: nobody has paid for the account yet, as far as this computer knows.
     pub paid: Option<PaidUntil>,
-    /// The account has changed its plan now, and so many days of the old one were counted in the new one.
+    /// The account has changed its plan now, and so many days of the old one were counted in the new one. The site says it once: when that answer is
+    /// lost, this stays empty, and [`Stand::paid`] has the new plan and its end.
     pub credited_days: Option<u32>,
-    /// `None`: there was nothing to bring.
+    /// `None`: there was nothing to bring, so an account that is paid can be opened.
     pub storage: Option<StorageHas>,
+    /// Somebody has paid for months that the account has not got yet. As long as a new account is not paid and this is set, nobody orders again: its
+    /// first month is on the way.
+    pub months_to_come: bool,
     /// When the next month is to be fetched, in seconds since 1970. An app that shows an unpaid order asks every few seconds anyway.
     pub look_again: Option<u64>,
     /// What did not work. The next call tries it again.
@@ -453,6 +482,60 @@ impl Paying {
         })
     }
 
+    /// The payments for an account that was begun in `folder` ([`SignUp::begin`](super::SignUp::begin)) and is not open yet. `None`: its storage
+    /// takes no money, so there is nothing to pay.
+    ///
+    /// `to_site` gives the way to the site with this name.
+    ///
+    /// # Errors
+    ///
+    /// As [`Paying::new`].
+    pub fn of_new(
+        folder: &AccountFolder,
+        client: &Client,
+        to_site: &dyn Fn(&HostName) -> Arc<dyn Transport>,
+        language: &str,
+    ) -> Result<Option<Paying>, Fault> {
+        let Some(sold_by) = SoldBy::of(client) else {
+            return Ok(None);
+        };
+        Paying::new(PayingParts {
+            folder,
+            http: to_site(&sold_by.site),
+            sold_by,
+            files: None,
+            language: language.to_string(),
+        })
+        .map(Some)
+    }
+
+    /// The payments for the account that this computer is in: its next months, and more storage. `None`: its storage takes no money.
+    ///
+    /// # Errors
+    ///
+    /// The first space of the account cannot be opened. Without it this computer would not know what the others have paid.
+    pub fn of_device(
+        device: &ThisDevice,
+        to_site: &dyn Fn(&HostName) -> Arc<dyn Transport>,
+        language: &str,
+    ) -> Result<Option<Paying>, Fault> {
+        let Some(sold_by) = SoldBy::of(device.client()) else {
+            return Ok(None);
+        };
+        let space = device.first_space()?;
+        let drive = device
+            .drive(space, "payments", None)
+            .map_err(Fault::Drive)?;
+        Paying::new(PayingParts {
+            folder: device.folder(),
+            http: to_site(&sold_by.site),
+            sold_by,
+            files: Some(Arc::clone(drive.files()) as Arc<dyn Drive>),
+            language: language.to_string(),
+        })
+        .map(Some)
+    }
+
     /// The payments for the account of this folder: one that was begun, or one that is open.
     ///
     /// # Errors
@@ -476,6 +559,15 @@ impl Paying {
             language: parts.language,
             pause: None,
         })
+    }
+
+    /// What this storage sells today ([`Paying::on_sale`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Paying::on_sale`].
+    pub fn prices(&self, client: &Client, now: i64) -> Result<OnSale, NotPaid> {
+        Paying::on_sale(&self.folder, client, self.sold_by.issuer, now)
     }
 
     /// The name of the site, to be shown before the person pays: "You pay at pay.example.com".
@@ -719,6 +811,7 @@ impl Paying {
             if let Some(paper) = self.gives_months(server, now, &mut stand)? {
                 stand.storage = Some(brings(server, storage, &paper));
             }
+            stand.months_to_come = holds_months(&self.state()?);
             Ok(())
         })?;
         Ok(stand)
