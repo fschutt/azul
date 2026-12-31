@@ -14,7 +14,7 @@ use super::kit::{
 };
 use crate::devices::DeviceState;
 use crate::members::{AppSpec, MemberState};
-use crate::ops::{GroupKind, GroupRole, GroupState, Op};
+use crate::ops::{GroupKind, GroupRole, GroupState, NameOf, Op};
 use crate::past::{Loss, LostBy, MemberThen, NotReadSoFar};
 use crate::roles::Role;
 use crate::state::TeamState;
@@ -277,6 +277,13 @@ fn a_loss_names_exactly_what_was_lost() {
         ),
         // A new name takes nothing away. An end does, and a later end does not.
         (Op::GroupRename { group: group(4) }, None, vec![]),
+        (
+            Op::Rename {
+                who: NameOf::Member { member: member(5) },
+            },
+            None,
+            vec![],
+        ),
         (
             Op::GroupRole {
                 group: group(4),
