@@ -49,7 +49,7 @@ The CI job `server-tools` prints `systemd-analyze security` for both unit files 
 azdrive deliver run | once      [--rules F] [--drop F] [--spool D] [--state D]     run forever / one pass
 azdrive deliver check           [--rules F] [--drop F] [--online]                  look at the files (and, online, at Stalwart)
 azdrive deliver status          [--state D] [--json]                               counts, as the Mail page shows them
-azdrive deliver journal         [--state D] [--tail N] [--all]                     the log lines (default the last 50)
+azdrive deliver logs            [--state D] [--tail N] [--all]                     the log lines (default the last 50)
 azdrive deliver backlog         [--rules F] [--mailbox ADDRESS]                    what is on the server now (JSON line)
 azdrive deliver hold | release  [--state D] [--mailbox ADDRESS]                    "Stop deleting" and back
 azdrive deliver restore --mailbox ADDRESS [--rules F] [--state D]                  messages from stdin back into the mailbox (section 7.1)

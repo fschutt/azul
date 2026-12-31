@@ -13,7 +13,7 @@ use std::{
 };
 
 use azlin_chain::{
-    ChainId, ChainKind, LogEnd, RestoreNotice, RestoreRecord, RestoreRow, RestoreRows, RestoreSig,
+    ChainId, LogEnd, RestoreNotice, RestoreRecord, RestoreRow, RestoreRows, RestoreSig,
     RestoreSigner, RowName, SpaceLog,
 };
 use azlin_client::{Anchors, NodeAt, NodeId};
@@ -35,7 +35,7 @@ use azlin_mesh::{
 use azlin_regbase::{
     ClientVersion, DocumentKey, Exporter, Features, LogIndex, MetaGroupEpoch, MetaGroupId,
 };
-use azlin_seams::{Epoch, Hash48, RestoreEpoch, SpaceId, Span, Stamp};
+use azlin_seams::{AccountId, Epoch, Hash48, RestoreEpoch, SpaceId, Span, Stamp};
 use azlin_sync_node::{HeadValue, Order, SignedRecord, What};
 use azlin_wire::{
     body::Body,
@@ -63,7 +63,7 @@ use rustls::{
 
 use super::{
     group::{later, Group, NOW},
-    person::{Person, Random},
+    person::{Person, Random, ACCOUNT},
 };
 
 /// What happens to the next question with a verb, instead of an ordinary answer.
@@ -98,6 +98,17 @@ impl Fate {
     pub fn says_with(answer: impl Answer, body: &[u8]) -> Fate {
         Fate::Says(done(answer, body))
     }
+
+    /// The node shows this in place of the object that was asked for.
+    pub fn shows(object: &[u8]) -> Fate {
+        let length = object.len() as u64;
+        let answer = ObjectGetAnswer {
+            whole: ReadLength::new(length).unwrap(),
+            hash: azlin_content::pack::pack_name(object),
+            length: ReadBytes::new(length).unwrap(),
+        };
+        Fate::says_with(answer, object)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -125,13 +136,6 @@ impl Announced {
         let (record, rows) = (self.record.clone(), self.rows.show(may_see).unwrap());
         let document = SignedRestore::try_from(RestoreNotice { record, rows }).unwrap();
         document.encode().unwrap()
-    }
-}
-
-fn is_team_log(row: &RowName) -> bool {
-    match row {
-        RowName::Chain(ChainId { kind, .. }) => matches!(kind, ChainKind::TeamLog),
-        RowName::Log(_) => false,
     }
 }
 
@@ -323,7 +327,14 @@ struct Node {
 impl Storage {
     /// Starts so many nodes. They have a signed map with all of them.
     pub fn start(nodes: usize) -> Storage {
+        Storage::start_for(nodes, ACCOUNT)
+    }
+
+    /// A storage whose person is of this account.
+    pub fn start_for(nodes: usize, account: AccountId) -> Storage {
         let mut storage = Storage::without_map();
+        let group = Arc::clone(&storage.state().group);
+        storage.person = Person::new(&group, account);
         for _ in 0..nodes {
             storage.add_node(Proving::Honestly);
         }
@@ -334,7 +345,7 @@ impl Storage {
     pub fn without_map() -> Storage {
         let group = Arc::new(Group::default());
         Storage {
-            person: Person::new(&group),
+            person: Person::new(&group, ACCOUNT),
             state: Arc::new(Mutex::new(State {
                 group,
                 map: None,
@@ -898,7 +909,8 @@ impl Node {
             }
             Question::RestoreGet(asked) => {
                 let is_known = state.known.contains(exporter);
-                restore_get(state, asked.number, is_known)
+                let asker = is_known.then(|| self.person.account());
+                restore_get(state, asked.number, asker)
             }
             Question::PackPut(put) => pack_put(state, &put, body),
             Question::PackCommit(commit) => self.pack_commit(state, &commit),
@@ -960,8 +972,9 @@ impl Node {
             Wanted::Repository { name } => ObjectName::Repository { name: name.clone() },
             Wanted::Drop { .. } => return refused(missing(Missing::Object), &[]),
             Wanted::Restore { number } => {
+                let own_team = RowName::Chain(ChainId::team_log(self.person.account()));
                 let is_shown = |row: &RowName| {
-                    is_team_log(row)
+                    *row == own_team
                         || *row == RowName::Log(get.space)
                         || *row == RowName::Chain(ChainId::space(get.space))
                 };
@@ -1240,8 +1253,8 @@ fn object_delete(state: &mut State, space: SpaceId, body: &[u8]) -> Vec<u8> {
     done(ObjectDeleteAnswer { again }, &body)
 }
 
-/// Brings hidden objects back.
-fn restore_get(state: &State, number: Setting<RestoreEpoch>, is_known: bool) -> Vec<u8> {
+/// The record of a restore, and of its rows the one of the team log of whoever asks.
+fn restore_get(state: &State, number: Setting<RestoreEpoch>, asker: Option<AccountId>) -> Vec<u8> {
     let announced = match number {
         Setting::Is(number) => state.announced.get(&number),
         Setting::Unset => state.announced.values().next_back(),
@@ -1249,7 +1262,8 @@ fn restore_get(state: &State, number: Setting<RestoreEpoch>, is_known: bool) -> 
     match announced {
         Some(announced) => {
             let found = RestoreFound::Here;
-            let document = announced.shown(|row| is_known && is_team_log(row));
+            let own_team = asker.map(|account| RowName::Chain(ChainId::team_log(account)));
+            let document = announced.shown(|row| Some(*row) == own_team);
             done(RestoreGetAnswer { found }, &document)
         }
         None => {
@@ -1259,6 +1273,7 @@ fn restore_get(state: &State, number: Setting<RestoreEpoch>, is_known: bool) -> 
     }
 }
 
+/// Brings hidden objects back.
 fn object_restore(state: &mut State, space: SpaceId, body: &[u8]) -> Vec<u8> {
     let (order, names) = order_of(body);
     assert_eq!(order.text().space, space);

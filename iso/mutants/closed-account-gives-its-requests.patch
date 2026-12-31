@@ -1,0 +1,14 @@
+# row: C1
+# why: the bytes of a file in a request still go out after the days of a ban are over
+# killers: azinit:s3d::native::requests::tests::whoever_changes_the_folder_gets_the_file_until_the_account_is_closed
+# replay: iso/scripts/mutants.sh --patch iso/mutants/closed-account-gives-its-requests.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/native/allowed/objects.rs
++++ b/iso/crates/azinit/src/s3d/native/allowed/objects.rs
+@@ -532,7 +532,6 @@
+     /// [`Allowed::lets_read`] is not enough for that: whoever changes something looks at what is there also in an account whose files nobody gets
+     /// any more.
+     fn may_show(&self, from: CameFrom) -> Result<(), Refused> {
+-        self.held.account.may_read()?;
+         if R::shows(from) {
+             Ok(())
+         } else {

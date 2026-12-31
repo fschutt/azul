@@ -112,7 +112,9 @@ fn an_exception_is_the_error_a_browser_would_throw() {
     let dom = "androidx.credentials.TYPE_CREATE_PUBLIC_KEY_CREDENTIAL_DOM_EXCEPTION/androidx.credentials.TYPE_INVALID_STATE_ERROR";
     assert_eq!(android_status(dom), PasskeyStatus::InvalidState);
     assert_eq!(android_status("android.credentials.CreateCredentialException.TYPE_USER_CANCELED"), PasskeyStatus::NotAllowed);
-    assert_eq!(android_status("android.credentials.GetCredentialException.TYPE_NO_CREDENTIAL"), PasskeyStatus::NotAllowed);
+    assert_eq!(android_status("android.credentials.GetCredentialException.TYPE_NO_CREDENTIAL"), PasskeyStatus::NoPasskey);
+    let late = "androidx.credentials.TYPE_GET_PUBLIC_KEY_CREDENTIAL_DOM_EXCEPTION/androidx.credentials.TYPE_TIMEOUT_ERROR";
+    assert_eq!(android_status(late), PasskeyStatus::TimedOut);
     assert_eq!(android_status("android.credentials.CreateCredentialException.TYPE_NO_CREATE_OPTIONS"), PasskeyStatus::NotAvailable);
     assert_eq!(android_status("android.credentials.GetCredentialException.TYPE_UNKNOWN"), PasskeyStatus::Unknown);
     assert_eq!(android_status(""), PasskeyStatus::Unknown);

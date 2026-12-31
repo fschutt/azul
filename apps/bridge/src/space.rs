@@ -94,7 +94,8 @@ pub fn incoming(mailbox: Arc<Mailbox>) -> Incoming {
     Arc::new(move || {
         let taken = mailbox.receive().map_err(drive_error)?;
         let mut told = told.lock().unwrap_or_else(PoisonError::into_inner);
-        for line in told.news(&taken.stay) {
+        let keys = told.keys(mailbox.keys_say().map(|say| say.to_string()));
+        for line in told.news(&taken.stay).into_iter().chain(keys) {
             eprintln!("[azul-bridge] {line}");
         }
         Ok(taken.delivered)
@@ -104,12 +105,16 @@ pub fn incoming(mailbox: Arc<Mailbox>) -> Incoming {
 /// The line that was said last about each mail that stays in the storage. A mail program lists its folders every few seconds, and each thing is
 /// said once while it lasts.
 #[derive(Debug, Default)]
-struct Told(BTreeMap<[u8; 16], String>);
+struct Told {
+    mails: BTreeMap<[u8; 16], String>,
+    /// About the keys of the account.
+    keys: Option<String>,
+}
 
 impl Told {
     /// The lines that are new now.
     fn news(&mut self, stay: &[Stay]) -> Vec<String> {
-        let before = std::mem::take(&mut self.0);
+        let before = std::mem::take(&mut self.mails);
         let mut news = Vec::new();
         for one in stay {
             let mail = *one.first.as_bytes();
@@ -119,9 +124,16 @@ impl Told {
             if before.get(&mail) != Some(&line) {
                 news.push(line.clone());
             }
-            self.0.insert(mail, line);
+            self.mails.insert(mail, line);
         }
         news
+    }
+
+    /// The line about the keys, when it is another one than before.
+    fn keys(&mut self, says: Option<String>) -> Option<String> {
+        let is_news = self.keys != says;
+        self.keys.clone_from(&says);
+        says.filter(|_| is_news)
     }
 }
 

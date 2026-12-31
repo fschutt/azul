@@ -1,0 +1,15 @@
+# row: ACCOUNT-ROW
+# why: what an unpaid account held is "what it has now", so the room for its index grows with every entry
+# killers: azinit:s3d::native::account::tests::an_unpaid_account_writes_its_index_within_an_allowance, azinit:s3d::native::room::tests::an_unpaid_account_has_the_line_of_the_day_it_was_frozen
+# replay: iso/scripts/mutants.sh --patch iso/mutants/what-it-held-is-what-it-has.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/native/account.rs
++++ b/iso/crates/azinit/src/s3d/native/account.rs
+@@ -136,7 +136,7 @@
+             (Writes::Index, Files::Fit(_)) => Room::PlanAndMore { plan },
+             // it is not paid, or it has more than it pays for since its plan became smaller
+             (Writes::Index, Files::Stopped { held }) => Room::HeldAndMore {
+-                held: ByteSize::new(held.get()),
++                held: ByteSize::new(held.get().max(self.used.own)),
+                 plan,
+             },
+         })

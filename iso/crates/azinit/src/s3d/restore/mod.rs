@@ -8,6 +8,7 @@
 //!             reads the list beside the copies: who was erased or thrown out after the snapshot
 //!             leaves the vote to server 1 alone, so that the others can choose no leader without it            alone.rs
 //!  server 1   fetches the same snapshot and list, works the same table out, and prepares its database         start.rs
+//!             brings the newest signed map into it, and whom the operator has locked since                     first_look.rs
 //!             ends, starts again, and puts the prepared database in the place of its empty one                 begin.rs
 //!             leads a group of one server. The signed map brings the others in, and they get everything from it
 //!             writes the files back, one by one                                                                offsite::restore, file.rs
@@ -21,6 +22,7 @@
 pub mod alone;
 pub mod begin;
 pub mod file;
+pub mod first_look;
 pub mod start;
 
 use std::future::Future;
@@ -41,6 +43,7 @@ use super::offsite::{self, DavClient};
 use super::raft::{Group, RaftNode};
 use super::{members_of, Node};
 use alone::NotAlone;
+use first_look::{Orders, Says};
 use start::{Here, Made, NotPrepared, Order, Ready};
 
 /// Where a restore is prepared, beside meta.db.
@@ -238,8 +241,20 @@ async fn prepare(node: &Arc<Node>, body: &[u8]) -> Result<(Made, Ready), Refused
         "the list beside the copies was kept until day {} since 1970",
         beside.through
     );
+    let says = Says {
+        maps: Arc::clone(maps),
+        orders: Orders::read(node.as_ref()).await.map_err(Refused::NotNow)?,
+    };
     let prepared = tokio::task::spawn_blocking(move || {
-        start::prepare(&folder, &snapshot, &beside.lines, &order, &here, &keys)
+        start::prepare(
+            &folder,
+            &snapshot,
+            &beside.lines,
+            &order,
+            &says,
+            &here,
+            &keys,
+        )
     });
     let prepared = prepared
         .await

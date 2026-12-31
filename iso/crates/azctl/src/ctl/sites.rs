@@ -655,7 +655,7 @@ pub async fn drain_held(
     Ok(if degraded { a.degraded() } else { a })
 }
 
-// ---- disks (§7.14): the node's runtime disk operations through its admin endpoint
+// ---- the node's admin endpoint, for what has no signed order yet
 
 pub async fn admin_post(
     ops: &Ops,
@@ -683,6 +683,8 @@ pub async fn admin_post_with(
     anyhow::ensure!(st.is_success(), "{} {path}: {st} {}", n.name, text.trim());
     Ok(text)
 }
+
+// ---- disks (§7.14): the node's runtime disk operations
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DiskStatusDoc {
@@ -768,11 +770,7 @@ pub fn disk_status_from(node: &str, v: &DisksDoc) -> DiskStatusDoc {
 /// `disk status <node>`.
 pub async fn disk_status_doc(ops: &Ops, node: &str) -> anyhow::Result<DiskStatusDoc> {
     let n = ops.ctl.node_by_name(node).await?;
-    let v: DisksDoc = ops
-        .admin_doc(&n, "/admin/disks")
-        .await
-        .map_err(|e| out::err(out::UNREACHABLE, format!("{node}: {e}")))?;
-    Ok(disk_status_from(node, &v))
+    Ok(disk_status_from(node, &ops.disks_of(&n).await?))
 }
 
 pub fn disk_status_text(doc: &DiskStatusDoc) -> String {
@@ -898,17 +896,11 @@ pub async fn disk_evacuate(
         confirm(&format!("evacuate {label} on {node}? Its pieces move to the node's other disks; pull it once `azctl disk status {node}` says evacuated"), yes)?,
         "cancelled"
     );
-    let r = admin_post(
-        ops,
-        &n,
-        "/admin/disks/evacuate",
-        serde_json::json!({"label": label}),
-    )
-    .await?;
+    ops.evacuate(&n, label).await?;
     ops.ctl
         .log_done("ctl", "disk-evacuate", Some(&format!("{node}: {label}")))
         .await;
-    a.finish(json!({ "reply": r.trim() }));
+    a.finish(json!({ "node": node, "disk": label }));
     Ok(a)
 }
 
@@ -927,9 +919,9 @@ pub async fn disk_rebalance(ops: &Ops, node: &str, dry_run: bool) -> anyhow::Res
     if dry_run {
         return Ok(a);
     }
-    let r = admin_post(ops, &n, "/admin/disks/rebalance", serde_json::json!({})).await?;
+    ops.rebalance(&n).await?;
     ops.ctl.log_done("ctl", "disk-rebalance", Some(node)).await;
-    a.finish(json!({ "reply": r.trim() }));
+    a.finish(json!({ "node": node }));
     Ok(a)
 }
 
@@ -937,16 +929,7 @@ pub async fn disk_rebalance(ops: &Ops, node: &str, dry_run: bool) -> anyhow::Res
 pub async fn disk_rescan(ops: &Ops, node: &str) -> anyhow::Result<Action> {
     let n = ops.ctl.node_by_name(node).await?;
     // the node waits up to a minute for init to mount new disks and look at every disk's head
-    let r = admin_post_with(
-        ops,
-        &n,
-        "/admin/disks/rescan",
-        serde_json::json!({}),
-        std::time::Duration::from_secs(90),
-    )
-    .await?;
-    let v: azlin_proto::admin_doc::DiskRescan = serde_json::from_str(&r)
-        .map_err(|e| anyhow::anyhow!("{node}: /admin/disks/rescan: {e}"))?;
+    let v = ops.look_for_disks(&n).await?;
     let added = v.added.clone();
     if !added.is_empty() {
         ops.ctl
@@ -1238,21 +1221,14 @@ pub async fn node_move_held(
     operation::checkpoint(op)?;
     let mut p = out::Progress::new();
     // 1. drain: new requests go elsewhere; the balancer drops the node after its health pass
-    let drained = match admin_post(
-        ops,
-        &n,
-        azlin_proto::admin_doc::Route::Drain.path(),
-        serde_json::json!({}),
-    )
-    .await
-    {
-        Ok(_) => {
+    let drained = match ops.drain(&n).await {
+        Ok(()) => {
             say!("{} drains", o.node);
             p.did(format!("drained {} on its old server", o.node));
             true
         }
         Err(e) => {
-            say!("{} is not answering ({e}); moving anyway", o.node);
+            say!("{} does not drain ({e:#}); moving anyway", o.node);
             false
         }
     };
@@ -1278,13 +1254,13 @@ pub async fn node_move_held(
                         o.node, o.node
                     ));
                 } else {
-                    match admin_post(ops, &n, azlin_proto::admin_doc::Route::Undrain.path(), serde_json::json!({})).await {
-                        Ok(_) => p.did(format!(
+                    match ops.undrain(&n).await {
+                        Ok(()) => p.did(format!(
                             "undid the drain: {} serves again on its old server",
                             o.node
                         )),
                         Err(u) => p.next(format!(
-                            "{} stays drained ({u:#}): run the move again, or POST /admin/undrain at its admin port",
+                            "{} stays drained ({u:#}): run the move again. A restart of the server ends the drain too",
                             o.node
                         )),
                     }

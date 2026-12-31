@@ -892,7 +892,9 @@ transaction[^database-transaction] covers each applied batch. The work is split 
   - **`restore_get`** reads the signed record of a restore of the whole storage, the newest one or the one with a number,
     without naming a space. Example: the storage was set back to a copy in March. Whoever opens an account in April has
     to write the number of that restore into the first entry, and has no space yet in which `object_get` could show it.
-    Everybody may ask. A member also gets the row of the team log of the account; a stranger gets no row.
+    Everybody may ask. A member also gets the row of the team log of the account; a stranger gets no row. Whoever reads
+    in a space asks with its number for the row of another account that has the space or has a guest in it. Example:
+    after the restore Anna's device has to know which keys of Carol, a guest from another company, are from before.
 - **0x01 data**: `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get`
   (ranged), `object_locate` (direct shard reads), `object_delete`, `pack_cancel`, `object_list`,
   `object_restore`.
@@ -903,7 +905,8 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     and is never visible.
   - **`object_list`**: the objects of a space, a part of the list at a time. With it a device finds the packs that a
     broken upload left, and builds a lost chunk index again. It also shows the deleted ones, until when they are kept,
-    and what still needs an object.
+    and what still needs an object. The files that came in through requests are for whoever may change the space, in
+    this list as in `inbox_list`, and so are their bytes: everybody else reads a file after it was taken in.
   - **`object_restore`** brings deleted objects back as long as they are kept (5.8). Whoever may delete may do it.
 - **0x02 space**: `head_get`, `head_set`, `head_list`, `restore_as_of`, `space_key_get`, `space_create`,
   `space_key_rotate`, `log_append`, `log_get`, `retention_set`, `space_chain_get`, `space_history_set`, `keys_add`,
@@ -920,6 +923,10 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     minute later there are new heads again, and what was prepared is taken back.
   - `space_chain_get` returns the entries of the space's own chain and its signed head (5.9). It is a verb apart from
     `team_log_get`, because others may ask it: a guest or an app sees the chain of its space and never the team log.
+  - `log_get` also gives back what the author of a key said beside it: how far each log of the space went (5.13), and how
+    far he had read in the team log of each guest's account. Example: Carol leaves her company. A device in the space
+    sees that the newest key was made before that, and makes the next one. Without the list it would have to guess, and
+    would make a new key each time or none at all.
   - `space_history_set` says whether somebody who joins gets the older keys (5.4). It is no part of `space_key_rotate`:
     an app may be allowed to change the key of a space, and nothing else about it.
   - `keys_add` leaves wraps of keys that are there already, without an entry. Example: a group gets a new key while the
@@ -3987,7 +3994,7 @@ were shown two histories is proven only by two signed heads, and the devices com
 
 **The log of a space** says how its files came to be what they are (libs/space-log). The head of a space has no
 signature, so it only says where to look. It points to an entry, and the device that moved the head has made and signed
-that entry (`azlin-space-entry-v1`, suite 3).
+that entry (`azlin-space-entry-v2`, suite 3).
 - An entry says its number, the hash (SHA-384) of the entry before it, the root of the files, the new packs with their
   lengths and sums, who made it, and the places in the space chain and in the team log at which the right to write is
   looked up. These places never fall along the log.
@@ -4310,6 +4317,13 @@ of band (through another channel; exists: `azlin-contact:`).
      right, back to the first entry of that account. The invitation and the grant name its hash.
   2. **He is still there**: his row and its path to the root in the signed head of that team log (5.9). "Not there" is
      proven by the two neighbours in the order. A row that is not shown is "not known".
+
+  When others have written into the log while an order still had to be signed, the device of one of its signers puts it
+  into an entry of its own (`order_carry`). The proof then has the signature of that device under the entry, and under
+  the order those of whoever gave it and of whoever put it in. Example: Anna has signed that Carol becomes an
+  administrator, and then she gives it up. Whoever has kept the text cannot put it in without her device or that of a
+  second administrator who signed it. An order counts once, and for a day. Whether something about its signers had
+  changed in between is asked by the servers and by everybody who reads the whole log.
 
   The other side learns keys and numbers of the people who write in the space, and no names and no list. An invitation
   also names the groups in it, by their numbers. That he was let in by the right people is proven. That he is still

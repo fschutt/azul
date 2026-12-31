@@ -11,6 +11,11 @@
 //! | `keep_set` with a shorter history, a lock that gets weaker, and every compliance lock | [`Person::PersonAndWait`], 48 hours |
 //! | everything else: each order that takes something away, a normal grant, a new key, a file request, `stop` | [`Person::Never`] |
 //!
+//! **An order that two administrators have to sign asks for both of them.** Example: nobody manages "Plans" any
+//! more, and Anna and Eve name Bob. With the passkeys of both he is the manager at once. With that of Anna alone
+//! he is not: a program on Eve's laptop can have signed beside her. Then the order comes without a passkey and
+//! waits.
+//!
 //! **Who may stop an order that waits.** Every manager, each device of whoever signed it, and the owners and
 //! administrators of the account.
 //!
@@ -26,7 +31,7 @@ use crate::ops::{GrantTo, SpaceOp, SpaceOpName};
 use crate::places::gives_more;
 use crate::proposal::SpaceEntry;
 use crate::role::SpaceRole;
-use crate::state::{Actor, SpaceState};
+use crate::state::SpaceState;
 
 /// How long an order waits that gives a lot, when no passkey signed it.
 const WITHOUT_A_PERSON: Span = Span::hours(24);
@@ -44,7 +49,8 @@ pub(crate) enum Person {
     /// Nobody is asked, and the order counts at once.
     Never,
     /// At once with a passkey. Without one after 24 hours, and until then it can be stopped. With one that is not
-    /// hers, or that signed another entry, the order is refused.
+    /// hers, or that signed another entry, the order is refused. So is one that two people had to sign, with the
+    /// passkey of one.
     PersonOrDay,
     /// A passkey, and then this wait. Without a passkey the order is refused.
     PersonAndWait(Span),
@@ -59,8 +65,8 @@ pub(crate) enum Person {
 pub enum Takes {
     /// It counts at once.
     AtOnce,
-    /// With a passkey of whoever signs it counts at once. Without one it waits until this time, and until then it
-    /// can be stopped.
+    /// With a passkey of whoever signs it counts at once, or with the passkeys of all when several have to sign.
+    /// Without them it waits until this time, and until then it can be stopped.
     PasskeyOrWait {
         /// The end of the wait.
         until: Stamp,
@@ -191,22 +197,26 @@ fn loses_something(
 }
 
 /// From which time on an entry counts that the leader stamps with `now`: this time, or a later one when it
-/// has to wait.
+/// has to wait. `says` is whether those who signed it said yes with a passkey. Only an order for which that
+/// matters asks it.
 pub(crate) fn counts_from(
     person: Person,
     account: &dyn AccountView,
-    (who, entry): (&Actor, &SpaceEntry),
+    (entry, says): (
+        &SpaceEntry,
+        impl FnOnce() -> Result<PersonSays, SpaceRefusal>,
+    ),
     now: Stamp,
 ) -> Result<Stamp, SpaceRefusal> {
     let after = |wait: Span| end_of(wait, account, now);
     let op: SpaceOpName = entry.text.op.name();
     match person {
         Person::Never => Ok(now),
-        Person::PersonOrDay => match account.person_says(who, &entry.hash, &entry.passkeys) {
+        Person::PersonOrDay => match says()? {
             PersonSays::Yes => Ok(now),
             // A guest may not see the list of her passkeys. He sees that one lies beside the entry, and for him that
-            // is a yes. So no entry with a wrong one comes into the list: he would count it at once, and everybody
-            // else a day later or never.
+            // is a yes. So no entry with a wrong one, or with too few, comes into the list: he would count it at once,
+            // and everybody else a day later or never.
             PersonSays::No | PersonSays::HasNone
                 if !entry.passkeys.is_empty() && !mutant!("spaces_wrong_passkey_waits") =>
             {
@@ -215,12 +225,10 @@ pub(crate) fn counts_from(
             PersonSays::No | PersonSays::HasNone => Ok(after(WITHOUT_A_PERSON)),
             PersonSays::NotKnown => Err(SpaceRefusal::PasskeysNotKnown),
         },
-        Person::PersonAndWait(wait) => {
-            match account.person_says(who, &entry.hash, &entry.passkeys) {
-                PersonSays::Yes => Ok(after(wait)),
-                PersonSays::No | PersonSays::HasNone => Err(SpaceRefusal::NeedsAPasskey { op }),
-                PersonSays::NotKnown => Err(SpaceRefusal::PasskeysNotKnown),
-            }
-        }
+        Person::PersonAndWait(wait) => match says()? {
+            PersonSays::Yes => Ok(after(wait)),
+            PersonSays::No | PersonSays::HasNone => Err(SpaceRefusal::NeedsAPasskey { op }),
+            PersonSays::NotKnown => Err(SpaceRefusal::PasskeysNotKnown),
+        },
     }
 }

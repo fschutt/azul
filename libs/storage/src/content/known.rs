@@ -115,7 +115,8 @@ impl Known {
             known.take_in(batch);
         }
         known.forget_old_ones(now_unix());
-        let needed = known.learned.len() + known.unnamed.len();
+        // The same place can stand there many times.
+        let needed = known.trusted().rows().count() + known.unnamed.len();
         let has_much_of_no_use = read.len > SMALL && lines > needed.saturating_mul(2);
         if read.is_broken || has_much_of_no_use {
             known.write_anew();

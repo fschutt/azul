@@ -7,18 +7,22 @@
 //! asked.
 
 use azlin_regbase::PasskeyProof;
-use azlin_seams::Hash48;
+use azlin_seams::{hash48, Hash48};
 
 use crate::body::Sealed;
 use crate::names::EntryRef;
 use crate::versions::VersionId;
+
+/// The hash domain of a path.
+const PATH_DOMAIN: &str = "azlin-space-path-v1";
 
 /// What an entry is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// Files were changed, added, taken away or given another name.
     Change {
-        /// The sealed list with a row for each of them ([`Row`]). It is always there: an empty list is an entry that changes no file.
+        /// The sealed list with a row for each of them ([`crate::RowList`]). It is always there: an empty list is an entry that changes no
+        /// file.
         rows: Sealed,
         /// What it takes away.
         losses: Losses,
@@ -32,6 +36,10 @@ pub enum Kind {
     /// each of them.
     Checkpoint {
         /// The checkpoint before this one. For the first checkpoint of a space it is the entry at which its list begins.
+        ///
+        /// That is the first entry of the space when the checkpoint is made in time, with at most [`crate::body::MOST_LISTED`] entries
+        /// before it. When it comes later, the entries before `start` stand in no list, and a prune keeps them
+        /// ([`crate::Origins::in_use`]).
         start: EntryRef,
         /// The hashes of all entries after `start` and before this one.
         listed: Vec<Hash48>,
@@ -66,7 +74,20 @@ pub struct Losses {
     pub confirmed: Option<PasskeyProof>,
 }
 
-/// One file that a change touched. Its versions are named by their hashes.
+impl Losses {
+    /// None of so many files.
+    #[must_use]
+    pub const fn none(of: u64) -> Losses {
+        Losses {
+            taken: 0,
+            of,
+            confirmed: None,
+        }
+    }
+}
+
+/// One file that a change touched. Its versions are named by their hashes. The row does not say the path: whoever reads it has the state
+/// before the entry and the state after it, and finds the row in the difference of the two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Row {
     /// There was no file with this path.
@@ -101,6 +122,13 @@ pub enum Row {
 pub struct PathHash(Hash48);
 
 impl PathHash {
+    /// The hash of a path. `names` are the names of its folders from the top down, and the name of the file last.
+    #[must_use]
+    pub fn of(names: &[&str]) -> PathHash {
+        let names: Vec<&[u8]> = names.iter().map(|name| name.as_bytes()).collect();
+        PathHash(hash48(PATH_DOMAIN, &names))
+    }
+
     /// The path with this hash.
     #[must_use]
     pub const fn from_hash(hash: Hash48) -> PathHash {
@@ -111,5 +139,16 @@ impl PathHash {
     #[must_use]
     pub const fn hash(&self) -> &Hash48 {
         &self.0
+    }
+}
+
+impl Row {
+    /// The version that the entry brought to a path where another one was, or none. A file with another name brings none.
+    #[must_use]
+    pub const fn brought(&self) -> Option<&VersionId> {
+        match self {
+            Row::New { now } | Row::Changed { now, .. } => Some(now),
+            Row::Gone { .. } | Row::Moved { .. } => None,
+        }
     }
 }

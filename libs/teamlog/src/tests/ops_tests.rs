@@ -8,18 +8,22 @@ use azlin_regbase::{Place, Way};
 use azlin_seams::{AccountKind, ByteCount, ChainSeq, Epoch, MemberKind, RestoreEpoch};
 
 use super::kit::{
-    at, delegate_key, device, device_add_op, device_remove_op, genesis_op, group, hash, key, keys,
-    member, passkeys_op, rekey_op, seal_key, secret_hash, ways_op,
+    account, at, carry_op, delegate_key, device, device_add_op, device_remove_op, genesis_op,
+    group, hash, key, keys, member, passkeys_op, rekey_op, seal_key, secret_hash, ways_op,
 };
+use crate::codec::entry_bytes;
+use crate::decode::DecodedEntry;
 use crate::ops::{
     About, AppName, EntitlementState, EntitlementVersion, EscrowReason, GroupKind, GroupRole,
-    GroupState, InviteSecret, NextGroupKey, Op, OpName, PolicyScope, UnknownOp, APP_NAME_MAX_LEN,
+    GroupState, InviteSecret, NameOf, NextGroupKey, Op, OpName, PolicyScope, UnknownOp,
+    APP_NAME_MAX_LEN,
 };
+use crate::proposal::Signer;
 use crate::roles::Role;
 
-/// The words of the 30 fixed ops of the table of planning/architecture.md section 5.9, typed here
+/// The words of the 33 fixed ops of the table of planning/architecture.md section 5.9, typed here
 /// from the plan and not from `OpName::as_str`.
-const TABLE_WORDS: [&str; 31] = [
+const TABLE_WORDS: [&str; 33] = [
     "genesis",
     "device_add",
     "device_remove",
@@ -51,6 +55,8 @@ const TABLE_WORDS: [&str; 31] = [
     "stop",
     "account_delete",
     "member_resume",
+    "order_carry",
+    "rename",
 ];
 
 #[test]
@@ -59,10 +65,10 @@ fn every_word_of_the_table_is_an_op_and_only_those() {
         let op = OpName::from_wire(word).expect("a word of the table");
         assert_eq!(op.as_str(), word);
     }
-    // 31 fixed words and `app`: the 32 ops.
-    assert_eq!(OpName::ALL.len(), 32);
+    // 33 fixed words and `app`: the 34 ops.
+    assert_eq!(OpName::ALL.len(), 34);
     let words: BTreeSet<&str> = OpName::ALL.iter().map(|op| op.as_str()).collect();
-    assert_eq!(words.len(), 32, "no two ops share a word");
+    assert_eq!(words.len(), 34, "no two ops share a word");
     for word in TABLE_WORDS {
         assert!(words.contains(word));
     }
@@ -250,7 +256,25 @@ pub(crate) fn one_of_every_op() -> Vec<Op> {
         },
         Op::AccountDelete,
         Op::MemberResume { member: member(2) },
+        carry_op(&entry_bytes(&a_suspension()).expect("a short entry")),
+        Op::Rename {
+            who: NameOf::Device { device: device(2) },
+        },
     ]
+}
+
+/// The order that [`one_of_every_op`] carries: the device 1 suspends the member 2.
+fn a_suspension() -> DecodedEntry {
+    DecodedEntry {
+        account: account(),
+        seq: ChainSeq::new(5),
+        prev: hash(9),
+        at: at(1_000),
+        epoch: RestoreEpoch::ZERO,
+        signer: Signer::Device(device(1)),
+        op: Op::MemberSuspend { member: member(2) },
+        names: None,
+    }
 }
 
 #[test]
@@ -262,7 +286,7 @@ fn op_name_of_every_op_is_the_op_of_the_table_in_order() {
     }
 }
 
-/// Six orders name somebody or something: a person, a device or a group. Every other one names nobody.
+/// Seven orders name somebody or something: a person, a device or a group. Every other one names nobody.
 #[test]
 fn an_order_says_whom_its_names_are_about() {
     let mut named = Vec::new();
@@ -280,8 +304,13 @@ fn an_order_says_whom_its_names_are_about() {
             (OpName::MemberJoin, About::Device(device(3))),
             (OpName::GroupCreate, About::Group(group(1))),
             (OpName::GroupRename, About::Group(group(1))),
+            (OpName::Rename, About::Device(device(2))),
         ]
     );
+    let person = Op::Rename {
+        who: NameOf::Member { member: member(2) },
+    };
+    assert_eq!(person.names_about(), Some(About::Member(member(2))));
 }
 
 #[test]

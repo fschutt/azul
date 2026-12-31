@@ -180,7 +180,7 @@ pub fn registration_from(answer: Answer<Option<MockPasskey>>, options: &PasskeyC
 
 /// The assertion a mocked answer gives: `Ok` with the credential id and, when a PRF input was
 /// asked (`prf_first`, or `prf_by_credential` naming the passkey), the mock's output as
-/// `prf_first`; a passkey `allow_credentials` does not name, `null` or nothing queued:
+/// `prf_first`; a passkey `allow_credentials` does not name: `NoPasskey`; `null` or nothing queued:
 /// `NotAllowed`. The mock signs nothing: an app does not verify its own assertion.
 #[must_use]
 pub fn assertion_from(answer: Answer<Option<MockPasskey>>, options: &PasskeyGetOptions) -> PasskeyAssertion {
@@ -189,7 +189,7 @@ pub fn assertion_from(answer: Answer<Option<MockPasskey>>, options: &PasskeyGetO
             let id = passkey.credential_id.as_slice();
             let allowed = parse_byte_list(options.allow_credentials.as_slice()).unwrap_or_default();
             if !allowed.is_empty() && !allowed.contains(&id) {
-                return PasskeyAssertion::ended(PasskeyStatus::NotAllowed, "no passkey of allow_credentials answered");
+                return PasskeyAssertion::ended(PasskeyStatus::NoPasskey, "no passkey of allow_credentials answered");
             }
             let by_credential = parse_prf_by_credential(options.prf_by_credential.as_slice())
                 .unwrap_or_default()

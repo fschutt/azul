@@ -18,6 +18,7 @@ use azlin_chain::{
     RestoreRows, RestoreTrust, VerifiedRestore,
 };
 use azlin_policy::{ExternalSharing, PolicyPatch};
+use azlin_regbase::Place;
 use azlin_seams::{
     signing_input, AccountId, AccountKind, ChainSeq, Domain, FakeSets, Hash48, RestoreEpoch, Span,
 };
@@ -688,6 +689,11 @@ fn an_account_born_after_a_restore_starts_in_that_epoch() {
 #[test]
 fn every_refusal_has_a_class() {
     use RefusalClass::{Alarm, Refetch, Refuse};
+    let place = |n: u8| Place {
+        seq: ChainSeq::new(u64::from(n)),
+        hash: hash(n),
+        restores: RestoreEpoch::ZERO,
+    };
     // The chain's own classes carry through.
     assert_eq!(Refusal::Chain(ChainRefusal::Corrupt).class(), Refetch);
     assert_eq!(
@@ -734,6 +740,10 @@ fn every_refusal_has_a_class() {
         Refusal::LastDevice,
         Refusal::KeyRefused,
         Refusal::AnotherOneWaits,
+        Refusal::ChangedSince { entry: place(4) },
+        Refusal::OrderTooOld,
+        Refusal::CountedAlready { entry: place(4) },
+        Refusal::NotOfThisLog,
         Refusal::AccountDeleted,
         Refusal::NotItsNumber,
         Refusal::Passkey(PasskeyRefusal::NotListed),
