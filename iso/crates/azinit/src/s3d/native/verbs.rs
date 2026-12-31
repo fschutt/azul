@@ -13,7 +13,7 @@ use azlin_registry::dispatch::spaces::Message;
 use azlin_wire::question::Question;
 use azlin_wire::verbs::{
     Adding, Hello, LinkUpdating, LogEntryKind, LogWanted, ObjectClass, Reading, RecordsOf, Wanted,
-    WhichSpaces,
+    WhichSpaces, WhoseRow,
 };
 use futures::StreamExt;
 
@@ -178,9 +178,10 @@ impl<S: Store> Inner<S> {
             Question::Hello(_) | Question::Watch(_) => Err(Refused::SecondCaller),
             Question::Ping(ask) => self.ping(guest, ask).await,
             Question::MapGet(ask) => self.map_get(guest, ask),
-            Question::RestoreGet(ask) => {
-                restores::restore_get(self.enter(guest, &ask).await?, ask).await
-            }
+            Question::RestoreGet(ask) => match ask.of {
+                WhoseRow::Own => restores::restore_get(self.enter(guest, &ask).await?, ask).await,
+                WhoseRow::InSpace { .. } => Err(Refused::NotBuilt),
+            },
             Question::PackPut(ask) => {
                 packs::pack_put(self.enter(guest, &ask).await?, ask, body).await
             }

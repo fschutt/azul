@@ -2,7 +2,7 @@
 
 use azlin_chain::{TimeAnswer, TimeQuestion};
 use azlin_contract::native::{LimitId, LimitValue, Right, Verb};
-use azlin_regbase::{AccountId, ClientVersion, Features, LeaderTime, LogIndex, SmallText};
+use azlin_regbase::{AccountId, ClientVersion, Features, LeaderTime, LogIndex, SmallText, SpaceId};
 use azlin_seams::RestoreEpoch;
 
 use crate::{
@@ -395,8 +395,23 @@ const _: () = assert!(
 
 // ---- restore_get ----
 
+choice! {
+    /// Which row a device gets beside the record: how far the team log of an account went in the copy.
+    #[derive(Copy)]
+    WhoseRow {
+        /// The one of the own account. A stranger may ask too, and gets the record without a row.
+        1 Own,
+        /// The one of an account in this space: the account that has the space, or one that has or had a guest in its list of members. For any other
+        /// account the answer is `forbidden`.
+        ///
+        /// Example: Carol of another company is a guest in "plans". After a restore Anna's device needs the row of Carol's company, and Carol's device the
+        /// one of Anna's. Without it neither knows whether a key of the other one is from before the restore, and shows new files as from "somebody unknown".
+        2 InSpace { space: SpaceId, account: AccountId },
+    }
+}
+
 header! {
-    /// Reads the signed record of a restore of the whole storage, without naming a space.
+    /// Reads the signed record of a restore of the whole storage. It needs no space.
     ///
     /// Example: the storage was set back to a copy in March. Each new entry has to carry the number of that restore, and a device believes a number only with
     /// the record that the operator signed. Whoever opens an account in April has no space yet in which `object_get` could show it, and neither has somebody
@@ -407,6 +422,7 @@ header! {
         /// A server can answer `Unset` with an old record, because nothing in it says that it is the newest one. So the device compares its number with the
         /// highest one that it has seen in a signed head, and asks another server when it is lower.
         1 must number: Setting<RestoreEpoch>,
+        2 must of: WhoseRow,
     }
 }
 
@@ -435,8 +451,9 @@ header! {
 impl RestoreGet {
     /// Whether this record belongs to the question. It says nothing about the signatures and the proofs, `azlin_chain::verify_record` looks at them.
     ///
-    /// `asker` is the account whose credential the device showed with the question, and `None` when it showed none. The record shows at most one row: the
-    /// one of the team log of this account. A stranger gets none, and neither does an account that the copy did not have yet.
+    /// The record shows at most one row: the one of the team log of the account that the question names. For [`WhoseRow::Own`] that is `asker`, the account
+    /// whose credential the device showed with the question, and `None` when it showed none. There is no row for a stranger, and none for an account that the
+    /// copy did not have yet. A row that is missing for another reason looks the same, so the device asks another server before it believes that.
     ///
     /// # Errors
     ///
@@ -456,10 +473,14 @@ impl RestoreGet {
             }
             Setting::Is(_) | Setting::Unset => {}
         }
+        let wanted = match self.of {
+            WhoseRow::Own => asker,
+            WhoseRow::InSpace { account, .. } => Some(account),
+        };
         match record.shown.as_slice() {
             [] => Ok(()),
             [one] => match one.row {
-                Survived::TeamLog { account, .. } if Some(account) == asker => Ok(()),
+                Survived::TeamLog { account, .. } if Some(account) == wanted => Ok(()),
                 Survived::TeamLog { .. }
                 | Survived::SpaceChain { .. }
                 | Survived::SpaceLog { .. }
@@ -477,8 +498,13 @@ impl Ask for RestoreGet {
     /// Whoever asks learns two things. That there was a restore stands in every signed head, so the people of the storage know it already. And the record
     /// says how many rows it has, that is how many logs the storage had on that day: about two for each space and one for each account. The number is
     /// signed, so it cannot be left out for a stranger. The hashes in it tell him nothing.
+    ///
+    /// The row of another account is for whoever reads in the space. The entries of its list of members name places in the log of that account already.
     fn right(&self) -> Right {
-        Right::Anybody
+        match self.of {
+            WhoseRow::Own => Right::Anybody,
+            WhoseRow::InSpace { .. } => Right::Read,
+        }
     }
 
     fn check(&self) -> Result<(), Bad> {
