@@ -20,7 +20,7 @@ use azlin_seams::Span;
 use super::Part;
 
 numbers! {
-    Span, |span| span.as_secs(), |number| Some(Span::secs(number));
+    Span, |span| span.as_secs(), |number| Ok(Span::secs(number));
 }
 
 words! {
