@@ -48,15 +48,20 @@ pub(super) struct Inside {
     pub fates: VecDeque<Fate>,
 }
 
-const NUMBER: ServerId = ServerId([7; 32]);
+pub(super) const NUMBER: ServerId = ServerId([7; 32]);
+
+/// What a server believes that takes the orders of the map key 1.
+pub(super) fn keys() -> Keys {
+    let rows = [fixture::vouched(&fixture::map_key(1), 0)];
+    let trust = key_trust(Some(&fixture::issuer()), &[], &rows);
+    signers(&trust, 1).unwrap()
+}
 
 impl Server {
     /// One that takes the orders of the map key 1.
     pub(super) fn new(fates: impl IntoIterator<Item = Fate>) -> Server {
-        let rows = [fixture::vouched(&fixture::map_key(1), 0)];
-        let trust = key_trust(Some(&fixture::issuer()), &[], &rows);
         Server(Arc::new(Mutex::new(Inside {
-            keys: signers(&trust, 1).unwrap(),
+            keys: keys(),
             last: Number::NONE,
             net: NetSettings {
                 filter: Filter::Off,

@@ -10,20 +10,20 @@
 
 use std::collections::BTreeMap;
 
+use azinit::contract::orders::{BurnIn, NewDisk};
 use azinit::util::{human_bytes, now};
 use azlin_proto::control::Node;
 use azlin_proto::disklife::burnin::Progress;
 use azlin_proto::disklife::{DiskRow, Lifecycle, SignedRow};
 use azlin_proto::placement::DiskState;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::json;
 
 use super::config;
 use super::ops::Ops;
 use super::out::{self, Action};
 use super::servers;
 use super::signed::Signed;
-use super::sites::admin_post;
 use super::target::{Target, TargetKind, Targets};
 
 /// A row older than this is stale: its node stopped looking at its disks (or reporting them).
@@ -488,11 +488,7 @@ pub async fn life(ops: &Ops, env: &str, node: Option<&str>) -> anyhow::Result<Li
 }
 
 async fn node_rows(ops: &Ops, n: &Signed<Node>) -> anyhow::Result<Vec<DiskRow>> {
-    let life: azlin_proto::admin_doc::DiskLifeDoc = ops
-        .admin_doc(n, "/admin/disks/life")
-        .await
-        .map_err(|e| anyhow::anyhow!(e))?;
-    Ok(life.disks)
+    Ok(ops.disk_lives(n).await?.disks)
 }
 
 /// `disk burnin <node> <disk> --format [--confirm <serial>]`: a blank disk of the node's
@@ -593,13 +589,12 @@ pub async fn burnin_blank(
             format!("{:?} is not {name}: nothing was started", typed.trim()),
         ));
     }
-    let reply = admin_post(
-        ops,
-        &n,
-        "/admin/disks/burnin",
-        json!({ "disk": d.dev, "confirm": typed.trim(), "wipe": true, "format": true }),
-    )
-    .await?;
+    let order = BurnIn {
+        disk: d.dev.clone(),
+        confirm: typed.trim().to_string(),
+        is: NewDisk::Blank,
+    };
+    let answer = ops.burn_in(&n, order).await?;
     ops.ctl
         .log_done(
             "ctl",
@@ -607,9 +602,7 @@ pub async fn burnin_blank(
             Some(&format!("{node}: {} ({})", d.dev, d.tag)),
         )
         .await;
-    a.finish(
-        serde_json::from_str::<Value>(&reply).unwrap_or_else(|_| json!({ "reply": reply.trim() })),
-    );
+    a.finish(json!(answer));
     Ok(a)
 }
 
@@ -720,13 +713,12 @@ pub async fn burnin(
             format!("{:?} is not {name}: nothing was started", typed.trim()),
         ));
     }
-    let reply = admin_post(
-        ops,
-        &n,
-        "/admin/disks/burnin",
-        json!({ "disk": r.label, "confirm": typed.trim(), "wipe": true }),
-    )
-    .await?;
+    let order = BurnIn {
+        disk: r.label.clone(),
+        confirm: typed.trim().to_string(),
+        is: NewDisk::HasALabel,
+    };
+    let answer = ops.burn_in(&n, order).await?;
     ops.ctl
         .log_done(
             "ctl",
@@ -734,9 +726,7 @@ pub async fn burnin(
             Some(&format!("{node}: {} ({})", r.label, r.tag)),
         )
         .await;
-    a.finish(
-        serde_json::from_str::<Value>(&reply).unwrap_or_else(|_| json!({ "reply": reply.trim() })),
-    );
+    a.finish(json!(answer));
     Ok(a)
 }
 
@@ -777,13 +767,7 @@ pub async fn burnin_abort(
         config::confirm(&format!("stop the burn-in of {} on {node}?", r.label), yes)?,
         "cancelled"
     );
-    let reply = admin_post(
-        ops,
-        &n,
-        "/admin/disks/burnin-abort",
-        json!({ "disk": r.label }),
-    )
-    .await?;
+    let answer = ops.stop_burn_in(&n, &r.label).await?;
     ops.ctl
         .log_done(
             "ctl",
@@ -791,8 +775,6 @@ pub async fn burnin_abort(
             Some(&format!("{node}: {}", r.label)),
         )
         .await;
-    a.finish(
-        serde_json::from_str::<Value>(&reply).unwrap_or_else(|_| json!({ "reply": reply.trim() })),
-    );
+    a.finish(json!(answer));
     Ok(a)
 }
