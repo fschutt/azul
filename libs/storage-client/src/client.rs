@@ -1,6 +1,7 @@
 //! The client itself: its start, its stop, and the way of one question.
 
 use std::{
+    collections::BTreeMap,
     fmt,
     future::Future,
     pin::Pin,
@@ -12,6 +13,7 @@ use azlin_cluster_map::open::Refused as NoMap;
 use azlin_content::PackId;
 use azlin_regbase::Exporter;
 use azlin_seams::SpaceId;
+use azlin_space_log::Waits;
 use azlin_wire::{
     claimed::Claimed,
     ids::MapMark,
@@ -68,6 +70,8 @@ pub struct Client {
     /// One look at a time for each space, so that two answers are measured in the order in which
     /// they were given. Otherwise the older of the two would look like a server that went back.
     pub(crate) heads: Turns<SpaceId>,
+    /// The entries of each space that name a place which this device has not read yet, and since when it has them.
+    pub(crate) waits: Mutex<BTreeMap<SpaceId, Waits>>,
     is_stopped: watch::Sender<bool>,
 }
 
@@ -227,6 +231,7 @@ impl Client {
             slots: Semaphore::new(settings.limits.uploads as usize),
             packs: Turns::new(),
             heads: Turns::new(),
+            waits: Mutex::new(BTreeMap::new()),
             is_stopped: watch::Sender::new(false),
         })
     }

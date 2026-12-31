@@ -150,7 +150,7 @@ impl World {
         Author {
             home: Home::Elsewhere {
                 account: self.theirs.account(),
-                log: self.theirs.place().seq,
+                log: self.theirs.place(),
             },
             member: member(CAROL),
             device: device(CAROL),
@@ -161,8 +161,12 @@ impl World {
     /// The newest places of the member list and of the log of Anna's company.
     fn place(&self) -> Position {
         Position {
-            space_chain: self.rows.last().expect("a first entry").seq,
-            team_log: self.ours.place().seq,
+            space_chain: Place {
+                seq: self.rows.last().expect("a first entry").seq,
+                hash: self.last.expect("a first entry"),
+                restores: RestoreEpoch::ZERO,
+            },
+            team_log: self.ours.place(),
         }
     }
 }
