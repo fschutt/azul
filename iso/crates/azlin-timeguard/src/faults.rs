@@ -93,6 +93,7 @@ impl TimeBook {
     pub fn heartbeats(&self, into: &mut VoterClocks, check: &SourceCheck, rules: &SourceRules) {
         for (voter, clock) in &self.clocks {
             let says = VoterSays::of(*clock, check.health(*clock, self.steady, rules));
+            // drop: the word of a server without a vote does not count, and the leader does not ask what became of it either
             let _: Noted = into.note(*voter, says, self.steady);
         }
     }

@@ -14,13 +14,14 @@ use azlin_client::{
         names::{EntryNames, Name},
         Files, JustRead, NextSpaceKey, NoNewKey, Outcome, ReadSoFar, Why,
     },
-    signed_in::{read_guest_keys, MemberList, NewSpace, OpensWith, SpaceKeys, TeamLog},
+    signed_in::{read_guest_keys, MemberList, NewSpace, OpensWith, SpaceKeys, TeamLog, Who},
     Client, SpaceEnds,
 };
 use azlin_contract::native::Verb;
 use azlin_guest_proof::{
     show,
     testkit::{member, Company},
+    KeyNow,
 };
 use azlin_keys::{
     strong::{recovery::WayForm, KeyBundle, StrongKeys},
@@ -369,6 +370,7 @@ async fn a_space_with_a_guest_gets_a_new_key() {
     // A server names a key that is missing. Nobody seals to it as long as nobody has signed that it is Carol's.
     let mut list = plans.list(NOW);
     assert_eq!(gives(&list), []);
+    show_table(&storage, Setting::Unset);
     carol.shows_her(&storage);
     read_guest_keys(&client, &mut list, NOW).await.unwrap();
     let given = gives(&list);
@@ -406,13 +408,8 @@ fn waits_until(company: &mut Company, then: Stamp) {
     company.waits(then.as_secs() - company.now().as_secs());
 }
 
-/// Anna's phone reads the list, and the servers show it how Carol stands in her company now.
-async fn reads_with_carol(
-    client: &Client,
-    storage: &Storage,
-    plans: &Plans,
-    company: &Company,
-) -> MemberList {
+/// Every server says now that Carol stands in her company as she does here.
+fn shows_carol(storage: &Storage, company: &Company) {
     let mut company = company.clone();
     waits_until(&mut company, NOW);
     let root = company.settled().rows().unwrap().root();
@@ -420,10 +417,33 @@ async fn reads_with_carol(
         member: member(CAROL),
     };
     let proof = company.shows(&who).unwrap();
-    shows(storage, company.head_with(root), &proof);
+    // A phone that does not take the answer of one server asks two more.
+    for _ in 0..3 {
+        shows(storage, company.head_with(root), &proof);
+    }
+}
+
+/// Anna's phone reads the list, and the servers show it how Carol stands in her company now.
+async fn reads_with_carol(
+    client: &Client,
+    storage: &Storage,
+    plans: &Plans,
+    company: &Company,
+) -> MemberList {
+    shows_carol(storage, company);
     let mut list = plans.list(NOW);
     read_guest_keys(client, &mut list, NOW).await.unwrap();
     list
+}
+
+/// Whom Anna lets in: Carol, as she stands in her company now.
+fn carol_of(company: &Company) -> GrantTo {
+    GrantTo::Guest {
+        account: company.account(),
+        member: member(CAROL),
+        first_entry: company.first_entry(),
+        log: company.place(),
+    }
 }
 
 /// The table that goes along with a new key. The entry of the key names it.
@@ -463,13 +483,7 @@ async fn a_guest_who_left_her_company_makes_the_next_key_due_once() {
     waits_until(&mut company, days_ago(30));
     company.lets_in(1, CAROL, Role::Member, &[]);
     let mut plans = Plans::of_anna(days_ago(20));
-    let guest = GrantTo::Guest {
-        account: company.account(),
-        member: member(CAROL),
-        first_entry: company.first_entry(),
-        log: company.place(),
-    };
-    plans.lets_in(guest, days_ago(20));
+    plans.lets_in(carol_of(&company), days_ago(20));
     let ends_at = |company: &Company| {
         vec![GuestPlace {
             account: company.account(),
@@ -494,6 +508,7 @@ async fn a_guest_who_left_her_company_makes_the_next_key_due_once() {
 
     waits_until(&mut company, days_ago(8));
     company.takes_out(CAROL);
+    show_table(&storage, Setting::Unset);
     let list = reads_with_carol(&client, &storage, &plans, &company).await;
     let carol_left = DueReason::Member {
         account: company.account(),
@@ -512,11 +527,77 @@ async fn a_guest_who_left_her_company_makes_the_next_key_due_once() {
     let table = table_of(&third);
     assert_eq!(table.places.as_slice(), ends_at(&company));
     plans.have(&third, NOW);
-    storage.state().no_more_fates();
+    show_table(&storage, Setting::Unset);
     let list = reads_with_carol(&client, &storage, &plans, &company).await;
     for shown in [Setting::Is(table), Setting::Unset] {
         show_table(&storage, shown);
         assert_eq!(plans.due(&client, &list).await, []);
     }
+    client.stop().await;
+}
+
+/// How a phone that has read this list sees the key of Carol.
+#[derive(Debug, PartialEq, Eq)]
+enum HerKey {
+    GetsTheNext,
+    NotKnown,
+    /// She has left.
+    None,
+}
+
+fn her_key(plans: &Plans, list: &MemberList, company: &Company) -> HerKey {
+    let who = Who::new(&plans.anna.log(NOW), list, Arc::default(), NOW).unwrap();
+    match who.key_of_guest(&company.account(), &member(CAROL), NOW) {
+        Read::Known(KeyNow::Good { .. }) => HerKey::GetsTheNext,
+        Read::Known(KeyNow::Due) => panic!("none of her devices was taken out"),
+        Read::NotKnown(_) => HerKey::NotKnown,
+        Read::NotThere => HerKey::None,
+    }
+}
+
+/// Carol has left her company, and whoever made key 2 has seen that entry. Now somebody has broken into the servers. They say again that she is
+/// there, under a head of a moment ago that ends one entry too early. A new phone of Anna's has never heard of Carol. It reads the table of key 2
+/// first, takes this answer from no server, and seals the next key to Anna alone.
+///
+/// The servers can also hide the table. That closes the space for nobody. As soon as one of them shows it, what the phone was told before counts no
+/// more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_who_was_removed_does_not_come_back_with_the_next_key() {
+    let (storage, folder) = (Storage::start(1), Room::new("client"));
+    let client = annas_client(&storage, &folder).await;
+    let mut company = Company::new(2);
+    waits_until(&mut company, days_ago(30));
+    company.lets_in(1, CAROL, Role::Member, &[]);
+    let mut plans = Plans::of_anna(days_ago(20));
+    plans.lets_in(carol_of(&company), days_ago(20));
+    let before = company.clone();
+    waits_until(&mut company, days_ago(8));
+    company.takes_out(CAROL);
+    let list = reads_with_carol(&client, &storage, &plans, &company).await;
+    let second = plans.next_key(&list, Why::Wanted).unwrap();
+    let table = table_of(&second);
+    plans.have(&second, NOW);
+
+    show_table(&storage, Setting::Is(table));
+    let list = reads_with_carol(&client, &storage, &plans, &before).await;
+    assert_eq!(her_key(&plans, &list, &company), HerKey::NotKnown);
+    let third = plans.next_key(&list, Why::Wanted).unwrap();
+    let anna = key_of(plans.anna.new.person());
+    assert_eq!(whom(&third), BTreeSet::from([anna]));
+    // The table of key 3 says no less than that of key 2.
+    assert_eq!(table_of(&third), table);
+
+    show_table(&storage, Setting::Unset);
+    let mut list = reads_with_carol(&client, &storage, &plans, &before).await;
+    assert_eq!(her_key(&plans, &list, &company), HerKey::GetsTheNext);
+    show_table(&storage, Setting::Is(table));
+    shows_carol(&storage, &company);
+    read_guest_keys(&client, &mut list, NOW).await.unwrap();
+    assert_eq!(her_key(&plans, &list, &company), HerKey::None);
+
+    // The table was read, so nobody is asked for it a second time.
+    let asked = storage.state().count(Verb::LogGet);
+    read_guest_keys(&client, &mut list, NOW).await.unwrap();
+    assert_eq!(storage.state().count(Verb::LogGet), asked);
     client.stop().await;
 }
