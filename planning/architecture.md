@@ -903,7 +903,8 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     and is never visible.
   - **`object_list`**: the objects of a space, a part of the list at a time. With it a device finds the packs that a
     broken upload left, and builds a lost chunk index again. It also shows the deleted ones, until when they are kept,
-    and what still needs an object.
+    and what still needs an object. The files that came in through requests are for whoever may change the space, in
+    this list as in `inbox_list`, and so are their bytes: everybody else reads a file after it was taken in.
   - **`object_restore`** brings deleted objects back as long as they are kept (5.8). Whoever may delete may do it.
 - **0x02 space**: `head_get`, `head_set`, `head_list`, `restore_as_of`, `space_key_get`, `space_create`,
   `space_key_rotate`, `log_append`, `log_get`, `retention_set`, `space_chain_get`, `space_history_set`, `keys_add`,
