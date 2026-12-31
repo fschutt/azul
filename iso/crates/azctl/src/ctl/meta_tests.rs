@@ -176,7 +176,7 @@ impl Door for Cluster {
         })
     }
 
-    async fn order(&self, server: u64, route: Route, body: &Value) -> Result<String, NoOrder> {
+    async fn order(&self, server: u64, order: StoreOrder) -> Result<StoreDone, NoOrder> {
         let mut servers = self.servers.borrow_mut();
         let there = servers.get_mut(&server).unwrap();
         self.orders.borrow_mut().push(server);
@@ -185,21 +185,22 @@ impl Door for Cluster {
                 "it does not know the map key yet (test)".into(),
             ));
         }
-        let answer = if route == Route::MetaSkip {
-            let asked: MetaSkipRequest = serde_json::from_value(body.clone()).unwrap();
-            let signed = SignedSkip::from_bytes(asked.signed.as_bytes()).unwrap();
-            let record = SkipRecord::from_bytes(&signed.record).unwrap();
-            let (index, entry) = (record.index, record.entry);
-            json!(there.skip(Stuck { index, entry }))
-        } else {
-            assert_eq!(route, Route::MetaRetry);
-            let asked: LogEntryName = serde_json::from_value(body.clone()).unwrap();
-            json!(there.retry(entry_of(&asked).unwrap()))
+        let done = match order {
+            StoreOrder::SkipEntry(asked) => {
+                let signed = SignedSkip::from_bytes(asked.signed.as_bytes()).unwrap();
+                let record = SkipRecord::from_bytes(&signed.record).unwrap();
+                let (index, entry) = (record.index, record.entry);
+                StoreDone::Skips(there.skip(Stuck { index, entry }))
+            }
+            StoreOrder::RetryEntry(asked) => {
+                StoreDone::Tries(there.retry(entry_of(&asked).unwrap()))
+            }
+            other => panic!("azctl meta gives no such order: {other:?}"),
         };
         if std::mem::take(&mut there.loses_an_answer) {
             return Err(NoOrder::NotKnown("the connection broke (test)".into()));
         }
-        Ok(answer.to_string())
+        Ok(done)
     }
 
     async fn is_ours(&self) -> anyhow::Result<()> {

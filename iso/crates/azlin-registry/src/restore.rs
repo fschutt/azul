@@ -25,6 +25,7 @@
 //! | [`plan`] | the table: read out of the copy, the same on every computer |
 //! | [`out`] | who was taken out after the copy, and stays out |
 //! | [`write`] | the rows of the new storage |
+//! | [`teams`] | how much of a team log is left, for somebody in a space with that team |
 //!
 //! `restore_as_of`, which sets back the files of one space while everything else goes on, is
 //! [`crate::dispatch::sync::restore`]. Both kinds count together, and the list of all records is the same.
@@ -34,6 +35,7 @@ pub(crate) mod history;
 pub mod numbers;
 pub mod out;
 pub mod plan;
+pub mod teams;
 pub mod write;
 
 use azlin_regbase::{AccountId, SpaceId};

@@ -9,7 +9,8 @@ use azlin_wire::{
 };
 
 use super::{
-    account, chain, device, list, member, restore, signature_set, signatures, time, Rows, NOW,
+    account, chain, device, list, member, restore, signature_set, signatures, space, time, Rows,
+    NOW,
 };
 
 /// Where a device can be reached for the next ten minutes.
@@ -113,11 +114,23 @@ fn ordering(rows: &mut Rows) {
 fn restored(rows: &mut Rows) {
     rows.ask(RestoreGet {
         number: Setting::Is(RestoreEpoch::new(1)),
+        of: WhoseRow::Own,
     });
     rows.ask_too(
         " for the newest one",
         RestoreGet {
             number: Setting::Unset,
+            of: WhoseRow::Own,
+        },
+    );
+    rows.ask_too(
+        " for the account of a guest",
+        RestoreGet {
+            number: Setting::Is(RestoreEpoch::new(1)),
+            of: WhoseRow::InSpace {
+                space: space(),
+                account: account(),
+            },
         },
     );
     let found = RestoreFound::Here;

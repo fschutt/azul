@@ -274,7 +274,7 @@ impl Stamper {
         voters: &mut VoterClocks,
     ) -> Stamp {
         let health = check.health(wall, now, &self.rules.sources);
-        // A leader that is no longer among the voters leads until its last entry is committed. Then only the others count.
+        // drop: a leader that is no longer among the voters leads until its last entry is committed, and then only the others count
         let _: Noted = voters.note(self.me, VoterSays::of(wall, health), now);
         let how = match self.allowed(wall, now, health, voters) {
             Ok((time, how)) => {

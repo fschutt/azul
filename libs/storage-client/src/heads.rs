@@ -22,8 +22,8 @@ use azlin_chain::{LogEnd, NotFresh, Signed, SpaceHead, VerifiedRestore};
 use azlin_known::Read;
 use azlin_seams::{AccountId, Epoch, Hash48, RestoreEpoch, SpaceId};
 use azlin_space_log::{
-    self as log, check, Checked, Deletions, EntryNumber, EntryRef, GoesOn, LookBack, Part, Parting,
-    PassedOver, Place, Remembered, ShownHead, Space, Taken, Walk,
+    self as log, check, Checked, Deletions, EntryNumber, EntryRef, FirstHad, GoesOn, LookBack,
+    Part, Parting, PassedOver, Place, Remembered, ShownHead, Space, Taken, Waits, Walk,
 };
 use azlin_sync_node::{HeadValue, Served, Version};
 use azlin_wire::{
@@ -53,6 +53,7 @@ use crate::{
     objects::Found,
     repeat::{Attempts, Next},
     restored::NoNotice,
+    turns::held,
 };
 
 /// What came of one `head_set`.
@@ -107,6 +108,8 @@ struct Beside<'a, H> {
     restore: Option<&'a VerifiedRestore>,
     /// The same one, with the earlier ones when they are needed.
     restores: &'a [&'a VerifiedRestore],
+    /// Since when this device waits for places that entries of the space name.
+    waits: &'a Waits,
     history: &'a H,
 }
 
@@ -125,7 +128,9 @@ impl<H: History> Beside<'_, H> {
             id: self.space,
             place: Place::OneAfterTheOther,
             members: self.history.members(),
+            lists: self.history.lists(),
             restores: self.restores,
+            waits: self.waits,
         }
     }
 
@@ -241,10 +246,12 @@ impl Client {
         restore: Option<&VerifiedRestore>,
         history: &H,
     ) -> Result<HeadStep, NotDone> {
+        let waits = self.waits_of(space);
         let beside = Beside {
             space,
             restore,
             restores: restore.as_slice(),
+            waits: &waits,
             history,
         };
         let looking = Box::pin(async {
@@ -282,10 +289,12 @@ impl Client {
         restore: Option<&VerifiedRestore>,
         history: &H,
     ) -> Result<Moved, NotDone> {
+        let waits = self.waits_of(base.space());
         let beside = Beside {
             space: base.space(),
             restore,
             restores: restore.as_slice(),
+            waits: &waits,
             history,
         };
         let moving = self.moving(beside, base, new);
@@ -483,10 +492,37 @@ impl Client {
             space: beside.space,
             restore: beside.restore,
             restores: &restores,
+            waits: beside.waits,
             history: beside.history,
         };
         let patience = self.limits.answer;
-        Ok(Box::pin(weigh(beside, memory, shown, empty, ours, patience)).await)
+        let weighed = Box::pin(weigh(beside, memory, shown, empty, ours, patience)).await;
+        if let Err(Halt::Unsure(Unsure::Entry { why, .. })) = &weighed {
+            Box::pin(self.waits_for(beside.space, why)).await;
+        }
+        Ok(weighed)
+    }
+
+    /// Since when this device has the entries of the space that name a place which it has not read yet.
+    fn waits_of(&self, space: SpaceId) -> Waits {
+        held(&self.waits).get(&space).cloned().unwrap_or_default()
+    }
+
+    /// Notes since when this device has an entry that names a place which it has not read yet.
+    ///
+    /// Example: Eve writes an entry and names place 9,000 of the member list, which has 40. The devices cannot go past her entry before they know
+    /// that there is no such place. The first list with a later signature than this moment says it.
+    async fn waits_for(&self, space: SpaceId, why: &log::Unknown) {
+        if !matches!(why, log::Unknown::NotReadYet { .. }) {
+            return;
+        }
+        let now = match self.known_time() {
+            Some(now) => Some(now),
+            None => Box::pin(self.asked_time()).await.ok().and_then(Result::ok),
+        };
+        // Without a time the next look asks again.
+        let now = now.map_or(FirstHad::NotKnown, |now| FirstHad::At(now.time()));
+        held(&self.waits).entry(space).or_default().heard(why, now);
     }
 
     /// Whether a space never had a head: a node says so, and the metadata group has signed the same just now.

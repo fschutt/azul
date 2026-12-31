@@ -21,6 +21,7 @@ use azlin_wire::verbs::{Expected, Heads, Rest, Writer};
 use super::super::session::Guest;
 use super::super::test_bed::*;
 use super::*;
+use crate::util::logging::{tap, tapped};
 
 /// The kind of the entry that brings an order to the registry.
 const ORDER: &str = "Registry";
@@ -329,6 +330,25 @@ async fn a_server_that_cannot_ask_the_leader_says_that_there_may_be_a_newer_one(
     }
     let got = bed.ask(&alice, get(seen(4)), b"").await;
     assert_eq!(got.status(), Status::Lagging);
+}
+
+/// The leader has head 3, and a program says again and again that it has seen head 900. RED when each question brings a line into the log.
+#[tokio::test]
+async fn a_client_that_has_seen_a_newer_head_is_told_of_once_a_minute() {
+    let bed = Bed::new();
+    let alice = bed.alice().await;
+    has_read(&bed, 1..=3);
+    tap();
+    for _ in 0..3 {
+        let newest = Newest::Head {
+            number: number(900),
+        };
+        let got = bed.ask(&alice, get(newest), b"").await;
+        assert_eq!(got.done::<HeadGetAnswer>().head, at(3));
+    }
+    let told = tapped().into_iter();
+    let told = told.filter(|event| event.message.contains("a newer head"));
+    assert_eq!(told.count(), 1);
 }
 
 /// RED when a server that may not have read everything signs that a space has no files: a new laptop then begins with an empty

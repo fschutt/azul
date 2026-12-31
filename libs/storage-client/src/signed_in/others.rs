@@ -20,12 +20,12 @@ use azlin_chain::{DocumentVerifier, GroupTime, HeadPin, Restores, Running, Signe
 use azlin_contract::native::Status;
 use azlin_guest_proof::{Account, Head, KeyNow, Keys, NoProof, WhoIsWrong};
 use azlin_known::{Read, Why};
-use azlin_regbase::{document_verifier, Place};
-use azlin_seams::{AccountId, Hash48, MemberId, RestoreEpoch, SpaceId, Stamp};
-use azlin_spaces::{GrantRole, Grantee, LetIn, OtherTeam, SpaceState, ToAsk};
+use azlin_regbase::{document_verifier, EndOfList, Fits, Place};
+use azlin_seams::{AccountId, Epoch, Hash48, MemberId, RestoreEpoch, SpaceId, Stamp};
+use azlin_spaces::{GrantRole, Grantee, LetIn, OtherTeam, SpaceState, TableName, ToAsk};
 use azlin_wire::{
     values::Setting,
-    verbs::{MemberProof, WhoIs},
+    verbs::{GuestPlaces, MemberProof, WhoIs},
 };
 
 use super::{
@@ -57,9 +57,12 @@ pub(super) struct Others {
     accounts: BTreeMap<AccountId, Known>,
     /// The newest heads that were shown. One such memory follows one metadata group, and a device knows the key of one.
     pin: HeadPin,
-    /// The announced restores that this device has read. As long as the servers show no row for the team log of another account,
-    /// they do not say how much of it is left. Whoever was let in before the restore is not known then.
+    /// The announced restores that this device has read. In a space the servers show them with a row for each team log that the
+    /// member list names: how much of it is left. Without the row of an account none of its people is known who was let in before
+    /// the restore.
     restores: Arc<Restores>,
+    /// The newest table with the places of the guests' accounts that was read ([`Others::table_to_read`]).
+    table: Option<TableName>,
 }
 
 impl Others {
@@ -92,6 +95,30 @@ impl Others {
         }
     }
 
+    /// The table that the newest key of the space names, when this device has not read it yet. It says how far the author of that key had
+    /// read the log of each guest's account.
+    ///
+    /// Example: Carol left her company with entry 40 of its log, and then Anna made key 8. Her new phone has never heard of Carol. The table
+    /// of key 8 says 40, so the phone takes no answer about that company which ends at 39 and shows Carol as still there.
+    pub(super) fn table_to_read(&self, list: &SpaceState) -> Option<(Epoch, TableName)> {
+        let newest = list.key_epoch()?;
+        let named = list.epoch_record(newest)?.guests?;
+        (self.table != Some(named)).then_some((newest, named))
+    }
+
+    /// Takes the places in a table with this name. From now on an answer about one of these accounts that ends before its place is
+    /// refused, and what an older one has shown says no more that somebody is still there.
+    ///
+    /// The own account of a guest stands in the table too. He reads its log himself.
+    pub(super) fn has_read(&mut self, named: TableName, table: &GuestPlaces) {
+        for of in table.places.as_slice() {
+            if let Some(known) = self.accounts.get_mut(&of.account) {
+                known.team.must_reach(of.place);
+            }
+        }
+        self.table = Some(named);
+    }
+
     /// For the rules of a space.
     pub(super) fn all(&self) -> Vec<&dyn OtherTeam> {
         let teams = self.accounts.values().map(|known| &known.team);
@@ -120,6 +147,7 @@ impl Others {
             accounts: accounts.collect(),
             pin: HeadPin::starting_at(newest),
             restores,
+            table: None,
         }
     }
 
@@ -127,6 +155,23 @@ impl Others {
     pub(super) fn signed(&self, account: AccountId) -> Option<Stamp> {
         let head = self.accounts.get(&account)?.team.head()?;
         Some(head.told().signed)
+    }
+
+    /// How a place in the log of another account fits what was shown of that log ([`OtherTeam::fits`]). `None`: no entry of the member list
+    /// has let in anybody of that account.
+    pub(super) fn fits(&self, account: &AccountId, place: &Place) -> Option<Fits> {
+        self.accounts
+            .get(account)
+            .map(|known| known.team.fits(place))
+    }
+
+    /// The end of the log of another account, by the newest signed head that came with a proof.
+    pub(super) fn end(&self, account: &AccountId) -> Option<EndOfList> {
+        let head = self.accounts.get(account)?.team.head()?.told();
+        Some(EndOfList {
+            last: head.place,
+            signed_at: head.signed,
+        })
     }
 
     /// For each account with a guest in this space: the highest place of its log that this device knows

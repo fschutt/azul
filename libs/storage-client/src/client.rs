@@ -1,6 +1,7 @@
 //! The client itself: its start, its stop, and the way of one question.
 
 use std::{
+    collections::BTreeMap,
     fmt,
     future::Future,
     pin::Pin,
@@ -12,6 +13,7 @@ use azlin_cluster_map::open::Refused as NoMap;
 use azlin_content::PackId;
 use azlin_regbase::Exporter;
 use azlin_seams::SpaceId;
+use azlin_space_log::Waits;
 use azlin_wire::{
     claimed::Claimed,
     ids::MapMark,
@@ -58,6 +60,9 @@ pub struct Client {
     pub(crate) nodes: Nodes,
     pub(crate) chart: Chart,
     pub(crate) clock: Clock,
+    /// For each space the entries that name a place which this device has not read yet, and since when it has them. In memory only: a
+    /// program that is started again waits once more, ten minutes at most.
+    pub(crate) waits: Mutex<BTreeMap<SpaceId, Waits>>,
     /// None after the stop, so that another client can open the folder.
     folder: Mutex<Option<Arc<Folder>>>,
     pub(crate) watcher: Option<Arc<dyn Uploads>>,
@@ -222,6 +227,7 @@ impl Client {
             nodes,
             chart,
             clock: Clock::new(),
+            waits: Mutex::default(),
             folder: Mutex::new(Some(Arc::new(folder))),
             watcher: settings.uploads,
             slots: Semaphore::new(settings.limits.uploads as usize),

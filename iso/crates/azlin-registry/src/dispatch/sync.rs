@@ -328,7 +328,7 @@ impl SyncCmd {
                 step.unless_on_its_way(reply).map(|reply| (step, reply))
             });
         match done {
-            Ok((step, reply)) => Ok(step.end(reply)?),
+            Ok((step, reply)) => Ok(step.end(reply)),
             Err(Stop::No(why)) => Ok(Applied::nothing(SyncReply::No(*why))),
             Err(Stop::Failed(why)) => Err(why),
         }

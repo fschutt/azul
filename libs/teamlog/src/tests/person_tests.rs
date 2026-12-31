@@ -20,8 +20,8 @@ use super::waits_tests::{asked, everybody_reads_the_same, notes, team, waits};
 use crate::admit::Refusal;
 use crate::effects::RegistryDelta;
 use crate::ops::{
-    EscrowReason, GroupKind, GroupRole, GroupState, NextGroupKey, Op, OpName, PolicyScope, Which,
-    Wipe,
+    EscrowReason, GroupKind, GroupRole, GroupState, NameOf, NextGroupKey, Op, OpName, PolicyScope,
+    Which, Wipe,
 };
 use crate::proposal::{RawEntry, Signer};
 use crate::roles::Role;
@@ -304,6 +304,22 @@ fn cases(waits_since: Place) -> Vec<Case> {
             AT_ONCE,
         ),
         case(
+            "the name of Anna",
+            Op::Rename {
+                who: NameOf::Member { member: member(5) },
+            },
+            AT_ONCE,
+            AT_ONCE,
+        ),
+        case(
+            "the name of his computer",
+            Op::Rename {
+                who: NameOf::Device { device: device(1) },
+            },
+            AT_ONCE,
+            AT_ONCE,
+        ),
+        case(
             "a group is archived",
             Op::GroupState {
                 group: group(2),
@@ -371,8 +387,9 @@ fn cases(waits_since: Place) -> Vec<Case> {
 }
 
 fn entry_of(kit: &SignedKit, case: &Case) -> RawEntry {
-    // The new name of a group travels beside the entry.
-    let name = matches!(case.op, Op::GroupRename { .. }).then(|| vec![1, 2, 3]);
+    // A new name travels beside the entry.
+    let has_a_name = matches!(case.op, Op::GroupRename { .. } | Op::Rename { .. });
+    let name = has_a_name.then(|| vec![1, 2, 3]);
     let entry = kit.entry(Signer::Device(device(1)), case.op.clone(), &[], name);
     // With his finger, also where nobody asks for it.
     seen_by(entry, &[1])

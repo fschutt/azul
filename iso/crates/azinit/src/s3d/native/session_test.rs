@@ -384,6 +384,61 @@ async fn a_device_has_so_many_connections() {
     bed.guest(&alice).await;
 }
 
+/// RED when the connections that came with a link are counted by nobody: whoever has one link then takes all places of the server. RED too when a
+/// visitor who says `hello` again needs a second place, and when he keeps an app out.
+#[tokio::test]
+async fn the_people_of_one_network_have_so_many_connections_with_links() {
+    let bed = Bed::with(Rules {
+        visitors_per_network: 2,
+        ..Rules::STANDARD
+    });
+    let alice = bed.authority.app(ALICE, &[(HERS, ALL)]);
+    let link = link_of(&bed, &alice);
+    let (first, _) = bed.stranger();
+    let (second, _) = bed.stranger();
+    for guest in [&first, &second, &first, &second] {
+        let (got, _) = bed.hello(guest, &link).await;
+        assert_eq!(got.status(), Status::Ok, "{got:?}");
+    }
+    let (third, _) = bed.stranger();
+    let (got, then) = bed.hello(&third, &link).await;
+    let full = Status::Overloaded;
+    assert_eq!((got.status(), then), (full, Then::End(full)));
+    bed.guest(&alice).await;
+
+    drop(first);
+    let (fourth, _) = bed.stranger();
+    let (got, _) = bed.hello(&fourth, &link).await;
+    assert_eq!(got.status(), Status::Ok, "{got:?}");
+}
+
+/// The check of one credential waits for the leader, and the client says `hello` again on the same connection. RED when that is checked too: with a
+/// hundred at once one connection keeps the line full for everybody.
+#[tokio::test]
+async fn a_connection_says_hello_once_at_a_time() {
+    let bed = Bed::new();
+    let next = bed.authority.with_another_key(2);
+    let (guest, exporter) = bed.stranger();
+    let shows = |authority: &Authority| {
+        let alice = authority.app(ALICE, &[(HERS, ALL)]);
+        alice.shows(exporter)
+    };
+    let (new, known) = (shows(&next), shows(&bed.authority));
+    bed.desk.around().fault = Some(Fault::Silent(READS_ON));
+    let waits = bed.hello(&guest, &new);
+    let again = async {
+        bed.desk.met_silence().await;
+        let heard = bed.hello(&guest, &known).await;
+        bed.desk.speak();
+        heard
+    };
+    let (_, (got, _)) = tokio::join!(waits, again);
+    let order = Refusal::from(BadRequest { why: WhyBad::Order });
+    assert_eq!(got.refused(), order);
+    let (got, _) = bed.hello(&guest, &known).await;
+    assert_eq!(got.status(), Status::Ok, "{got:?}");
+}
+
 /// Which device it is says the credential, and what it may do says the registry, which this node does not have yet.
 /// RED when "no scopes" is taken for "everything".
 #[tokio::test]
@@ -427,8 +482,8 @@ async fn a_link_may_nothing_as_long_as_the_node_knows_no_links() {
     }
 }
 
-/// Many people have the same link, so their connections are not counted, and those of an app are. RED when somebody
-/// can come with the link and go on as the app: it then has as many connections as it likes.
+/// Many people have the same link, so their connections count for the network that they come from, and those of an app for the app. RED when
+/// somebody can come with the link and go on as the app: it then has more connections than it may.
 #[tokio::test]
 async fn whoever_came_with_a_link_does_not_go_on_as_an_app() {
     let bed = Bed::new();

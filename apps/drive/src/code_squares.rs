@@ -112,7 +112,7 @@ impl Turns {
             (Then::Joining { .. }, Lens::Off | Lens::Refused) => Turns::Rest,
             // The camera has their place.
             (Then::Joining { .. }, Lens::On(_)) => Turns::End,
-            (Then::Picking | Then::Ask | Then::Naming { .. } | Then::Paper { .. }, _) => Turns::End,
+            (Then::Picking | Then::Ask | Then::Naming { .. } | Then::Paper { .. } | Then::Paying(_), _) => Turns::End,
         }
     }
 }

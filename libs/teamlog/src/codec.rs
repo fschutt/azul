@@ -41,8 +41,8 @@ use crate::hash::entry_hash;
 use crate::members::AppSpec;
 use crate::ops::{
     AppName, EntitlementState, EntitlementVersion, EscrowReason, GroupKind, GroupRole, GroupState,
-    InviteSecret, NextGroupKey, NextMemberKeys, Op, OpName, PolicyScope, WayKeys, Which, Wipe,
-    MOST_PASSKEYS, MOST_WAYS,
+    InviteSecret, NameOf, NextGroupKey, NextMemberKeys, Op, OpName, PolicyScope, WayKeys, Which,
+    Wipe, MOST_PASSKEYS, MOST_WAYS,
 };
 use crate::passkeys::PasskeyKey;
 use crate::proposal::{RawEntry, Signer, PREIMAGE_MAX, TEAM_LOG_DOMAIN};
@@ -217,6 +217,21 @@ from_regbase! {
     Way,
 }
 
+/// Bytes of one length, no more and no less.
+fn all_of<const N: usize>(bytes: &[u8]) -> Result<[u8; N], NotRead> {
+    bytes.try_into().map_err(|_| NotRead::NotAllowed)
+}
+
+/// A value whose own type has refused it. Example: a public key that is no point of its curve.
+fn if_allowed<T, E>(read: Result<T, E>) -> Result<T, NotRead> {
+    read.map_err(|_| NotRead::NotAllowed)
+}
+
+/// A number that has to fit into a smaller type.
+fn small<T: TryFrom<u64>>(number: u64) -> Result<T, NotRead> {
+    T::try_from(number).map_err(|_| NotRead::OverLimit)
+}
+
 /// Bytes with a form of their own: ids, hashes, keys.
 macro_rules! bytes {
     ($($name:ty, $write:expr, $read:expr;)+) => {
@@ -227,28 +242,27 @@ macro_rules! bytes {
             }
 
             fn take(value: &Value) -> Result<Self, NotRead> {
-                let read: fn(&[u8]) -> Option<$name> = $read;
-                let bytes = value.as_bytes().ok_or(NotRead::OtherKind)?;
-                read(bytes).ok_or(NotRead::NotAllowed)
+                let read: fn(&[u8]) -> Result<$name, NotRead> = $read;
+                read(value.as_bytes().ok_or(NotRead::OtherKind)?)
             }
         })+
     };
 }
 
 bytes! {
-    AccountId, |id| id.as_bytes().to_vec(), |bytes| bytes.try_into().ok().map(AccountId::from_bytes);
-    KeyId, |id| id.as_bytes().to_vec(), |bytes| bytes.try_into().ok().map(KeyId::from_bytes);
+    AccountId, |id| id.as_bytes().to_vec(), |bytes| all_of(bytes).map(AccountId::from_bytes);
+    KeyId, |id| id.as_bytes().to_vec(), |bytes| all_of(bytes).map(KeyId::from_bytes);
     AccountRandom, |random| random.as_bytes().to_vec(),
-        |bytes| bytes.try_into().ok().map(AccountRandom::from_bytes);
-    InviteSecret, |secret| secret.0.to_vec(), |bytes| bytes.try_into().ok().map(InviteSecret);
-    PasskeyKey, |key| key.as_bytes().to_vec(), |bytes| PasskeyKey::new(bytes).ok();
-    SignerId, |id| id.as_bytes().to_vec(), |bytes| bytes.try_into().ok().map(SignerId::from_bytes);
-    SignerPublic, |key| key.to_bytes(), |bytes| SignerPublic::from_bytes(bytes).ok();
-    SealPublic, |key| key.to_bytes(), |bytes| SealPublic::from_bytes(bytes).ok();
+        |bytes| all_of(bytes).map(AccountRandom::from_bytes);
+    InviteSecret, |secret| secret.0.to_vec(), |bytes| all_of(bytes).map(InviteSecret);
+    PasskeyKey, |key| key.as_bytes().to_vec(), |bytes| if_allowed(PasskeyKey::new(bytes));
+    SignerId, |id| id.as_bytes().to_vec(), |bytes| all_of(bytes).map(SignerId::from_bytes);
+    SignerPublic, |key| key.to_bytes(), |bytes| if_allowed(SignerPublic::from_bytes(bytes));
+    SealPublic, |key| key.to_bytes(), |bytes| if_allowed(SealPublic::from_bytes(bytes));
     PublicKeys, |keys| keys.columns().to_bytes(),
-        |bytes| PublicKeys::from_columns(StrongColumns::from_bytes(bytes).ok()?).ok();
-    CarriedOrder, |order| order.as_bytes().to_vec(), |bytes| CarriedOrder::read(bytes).ok();
-    Vec<u8>, |bytes| bytes.clone(), |bytes| Some(bytes.to_vec());
+        |bytes| if_allowed(PublicKeys::from_columns(if_allowed(StrongColumns::from_bytes(bytes))?));
+    CarriedOrder, |order| order.as_bytes().to_vec(), |bytes| if_allowed(CarriedOrder::read(bytes));
+    Vec<u8>, |bytes| bytes.clone(), |bytes| Ok(bytes.to_vec());
 }
 
 /// Numbers with a largest value.
@@ -261,9 +275,8 @@ macro_rules! numbers {
             }
 
             fn take(value: &Value) -> Result<Self, NotRead> {
-                let read: fn(u64) -> Option<$name> = $read;
-                let number = value.as_uint().ok_or(NotRead::OtherKind)?;
-                read(number).ok_or(NotRead::OverLimit)
+                let read: fn(u64) -> Result<$name, NotRead> = $read;
+                read(value.as_uint().ok_or(NotRead::OtherKind)?)
             }
         })+
     };
@@ -271,13 +284,14 @@ macro_rules! numbers {
 
 numbers! {
     AdminQuorum, |people| u64::from(people.get()),
-        |number| AdminQuorum::new(u8::try_from(number).ok()?).ok();
-    ByteCount, |count| count.get(), |number| Some(ByteCount::new(number));
-    EntitlementVersion, |version| version.0, |number| Some(EntitlementVersion(number));
-    Epoch, |epoch| u64::from(epoch.get()), |number| Epoch::new(u32::try_from(number).ok()?);
-    Stamp, |at| at.as_secs(), |number| Some(Stamp::from_secs(number));
-    u32, |count| u64::from(*count), |number| u32::try_from(number).ok();
-    u8, |count| u64::from(*count), |number| u8::try_from(number).ok();
+        |number| AdminQuorum::new(small(number)?).map_err(|_| NotRead::OverLimit);
+    ByteCount, |count| count.get(), |number| Ok(ByteCount::new(number));
+    EntitlementVersion, |version| version.0, |number| Ok(EntitlementVersion(number));
+    Epoch, |epoch| u64::from(epoch.get()),
+        |number| Epoch::new(small(number)?).ok_or(NotRead::OverLimit);
+    Stamp, |at| at.as_secs(), |number| Ok(Stamp::from_secs(number));
+    u32, |count| u64::from(*count), small;
+    u8, |count| u64::from(*count), small;
 }
 
 /// Words: each has a number. A word without one does not compile.
@@ -377,6 +391,7 @@ words! {
         31 AccountDelete,
         32 MemberResume,
         33 OrderCarry,
+        34 Rename,
     }
 }
 
@@ -598,6 +613,10 @@ choices! {
         1 Account,
         2 Group(id),
     }
+    NameOf {
+        1 Member { member },
+        2 Device { device },
+    }
     Which {
         1 One { device },
         2 AllBut { member, device },
@@ -637,6 +656,7 @@ choices! {
         31 AccountDelete,
         32 MemberResume { member },
         33 OrderCarry { order },
+        34 Rename { who },
     }
 }
 

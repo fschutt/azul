@@ -443,6 +443,9 @@ enum SideAction {
     /// "Computers of the account...": of the account of a space.
     #[cfg(feature = "encryption")]
     Devices(String),
+    /// "Plan and payments...": of the account of a space.
+    #[cfg(feature = "encryption")]
+    Plan(String),
     /// "Recover with trusted contacts...".
     #[cfg(feature = "encryption")]
     ContactsRecover(String),
@@ -579,6 +582,7 @@ fn keyed_entries(slot: &crate::Slot) -> Vec<(String, SideAction)> {
     #[cfg(feature = "encryption")]
     if slot.entry.space().is_some() {
         entries.push((String::from("azdrive-devices-menu"), SideAction::Devices(id.clone())));
+        entries.push((String::from("azdrive-paying-menu"), SideAction::Plan(id.clone())));
     }
     if crate::backup_host::offered(&slot.entry) {
         entries.push((String::from("azdrive-side-backup-hosts"), SideAction::BackupHosts(id.clone())));
@@ -664,6 +668,8 @@ fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, action: SideAc
         SideAction::Links(drive_id) => crate::links::open_mine(info, app, s, &drive_id),
         #[cfg(feature = "encryption")]
         SideAction::Devices(drive_id) => crate::account_devices::open(info, app, s, &drive_id),
+        #[cfg(feature = "encryption")]
+        SideAction::Plan(drive_id) => crate::pay_page::open(info, app, s, &drive_id),
         #[cfg(feature = "encryption")]
         SideAction::ContactsRecover(drive_id) => {
             crate::add_flow::read_cards(info, app, s, &drive_id);
@@ -1121,6 +1127,8 @@ fn entry_icon(action: &SideAction) -> &'static str {
         SideAction::Links(_) => "link",
         #[cfg(feature = "encryption")]
         SideAction::Devices(_) => "devices",
+        #[cfg(feature = "encryption")]
+        SideAction::Plan(_) => "plan",
         SideAction::Eject(_) => "eject",
         _ => "more_horiz",
     }

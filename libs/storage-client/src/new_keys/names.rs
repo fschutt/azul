@@ -8,6 +8,9 @@
 //! and his own ([`read_names`]). Later Bob loses his phone and gets a new key of his person. The next device that is
 //! awake seals the key of the names to that one ([`keep_names`]).
 //!
+//! Bob marries, and an administrator gives him a new name ([`rename_member`](crate::enroll::rename_member)). The newest entry about him counts
+//! whole. When a server leaves out the name beside it, the list shows Bob's number and not his old name ([`Names::not_shown`]).
+//!
 //! The first entry of the log names the id of the key. A server that gives another one is not believed.
 
 use std::{collections::BTreeMap, fmt};
@@ -21,9 +24,10 @@ use azlin_regbase::{
     written::{case, case_of, parts},
     NotRead as BadText, Written,
 };
-use azlin_seams::{DeviceId, Entropy, Epoch, GroupId, Hash48, KeyId, MemberId, Stamp};
+use azlin_seams::{ChainSeq, DeviceId, Entropy, Epoch, GroupId, Hash48, KeyId, MemberId, Stamp};
 use azlin_teamlog::{
-    names_hash, open_names, seal_names, About, Op, PublicKeys, SealError, SealKey, SealsTo, TooLong,
+    names_hash, open_names, seal_names, About, Op, PublicKeys, RawEntry, SealError, SealKey,
+    SealsTo, TooLong,
 };
 use azlin_wire::{
     values::{Envelope, SealedNames},
@@ -132,14 +136,14 @@ impl fmt::Debug for Name {
 /// The names that go with one entry of the log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EntryNames {
-    /// For the entry that opens the account, and for an invitation.
+    /// For the entry that opens the account, for an invitation, and for a new name of a person.
     Person {
         name: Name,
         mail: Option<Name>,
-        /// The device that opens the account. An invitation has none.
+        /// The device that opens the account. The other entries have none.
         device: Option<Name>,
     },
-    /// For an entry that lets a device in.
+    /// For an entry that lets a device in, or gives it a new name.
     Device { name: Name },
     /// For a new group, or a new name of one.
     Group { name: Name },
@@ -156,6 +160,33 @@ pub enum NoNames {
     /// The names are longer than a message may be. That does not happen with names of [`NAME_MOST`] bytes.
     #[error("the names are too long")]
     TooLong,
+    /// Nobody has given this device the key of the names yet. A device of somebody else has to be awake once.
+    #[error("this device does not have the key of the names yet")]
+    NoKey,
+    /// The servers do not give the names that count now, so this device cannot write down again what stays the same.
+    #[error("the servers do not give the names of today")]
+    KeptBack,
+}
+
+/// Why the newest name of somebody is not shown, although the log says that he has one.
+///
+/// *Example.* Bob has called his old laptop "Broken, do not use". Somebody has broken into a server and leaves the sealed name out. The entry
+/// still says that there is one. So the list shows the number of the laptop, and not "Bob's laptop" as before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoNameNow {
+    /// No server has given it yet.
+    KeptBack,
+    /// It does not open, or it is no name. Whoever has given it has a faulty program.
+    Unreadable,
+}
+
+/// Somebody or something got another name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Renamed {
+    pub about: About,
+    /// `None`: there was no name before, or it could not be shown.
+    pub before: Option<Name>,
+    pub now: Result<Name, NoNameNow>,
 }
 
 /// Sealed names have a length that is a multiple of this one and [`SealedNames`] some bytes more. A server that sees the
@@ -302,6 +333,8 @@ pub struct Names {
     mails: BTreeMap<MemberId, Name>,
     devices: BTreeMap<DeviceId, Name>,
     groups: BTreeMap<GroupId, Name>,
+    not_shown: BTreeMap<About, NoNameNow>,
+    renamed: BTreeMap<ChainSeq, Renamed>,
     damaged: Vec<Damaged>,
 }
 
@@ -313,8 +346,7 @@ impl Names {
         Names::of(log, open_key(log, person, wraps, now))
     }
 
-    /// Reads the names in a log. A later entry counts before an earlier one: a group can get a new name. What does not
-    /// open, or is no name, is left out.
+    /// Reads the names in a log. The newest entry about somebody counts, also when its name cannot be read here.
     #[must_use]
     pub(super) fn of(log: &TeamLog, opened: OpenedKey) -> Names {
         let OpenedKey { key, damaged } = opened;
@@ -325,40 +357,74 @@ impl Names {
         if let Some(key) = &key {
             let (opens, account) = (seal_key(key), log.account());
             for entry in log.entries() {
-                let (Some(sealed), Some(about)) = (&entry.sealed, entry.op.names_about()) else {
+                // An entry without names says that there is none. Example: an invitation from a device that has no key yet.
+                let (Some(about), Some(_)) = (entry.op.names_about(), entry.names) else {
                     continue;
                 };
-                let Ok(text) = open_names(&opens, &account, &about, sealed) else {
-                    continue;
-                };
-                if let Ok(read) = EntryNames::read(&text) {
-                    names.take(&entry.op, about, read);
-                }
+                let sealed = entry.sealed.as_ref().ok_or(NoNameNow::KeptBack);
+                let read = sealed.and_then(|sealed| {
+                    let text = open_names(&opens, &account, &about, sealed);
+                    let text = text.map_err(|_| NoNameNow::Unreadable)?;
+                    EntryNames::read(&text).map_err(|_| NoNameNow::Unreadable)
+                });
+                names.take(entry, about, read);
             }
         }
         Names { key, ..names }
     }
 
-    fn take(&mut self, order: &Op, about: About, names: EntryNames) {
+    /// The entry counts whole: what it does not say about somebody is over. An address that goes is left out of the next entry.
+    fn take(&mut self, entry: &RawEntry, about: About, read: Result<EntryNames, NoNameNow>) {
+        let before = self.forget(&about);
+        let now = read.and_then(|names| self.put(&entry.op, about, names));
+        if let Err(why) = now {
+            self.not_shown.insert(about, why);
+        }
+        if matches!(
+            entry.op.order_in_it(),
+            Op::Rename { .. } | Op::GroupRename { .. }
+        ) {
+            let renamed = Renamed { about, before, now };
+            self.renamed.insert(entry.seq, renamed);
+        }
+    }
+
+    /// The name that counted until now.
+    fn forget(&mut self, about: &About) -> Option<Name> {
+        self.not_shown.remove(about);
+        match about {
+            About::Member(member) => {
+                self.mails.remove(member);
+                self.persons.remove(member)
+            }
+            About::Device(device) => self.devices.remove(device),
+            About::Group(group) => self.groups.remove(group),
+        }
+    }
+
+    fn put(&mut self, order: &Op, about: About, names: EntryNames) -> Result<Name, NoNameNow> {
         match (names, about) {
             (EntryNames::Person { name, mail, device }, About::Member(member)) => {
-                self.persons.insert(member, name);
+                self.persons.insert(member, name.clone());
                 self.mails.extend(mail.map(|mail| (member, mail)));
                 if let Op::Genesis { device: first, .. } = order {
                     self.devices.extend(device.map(|name| (*first, name)));
                 }
+                Ok(name)
             }
             (EntryNames::Device { name }, About::Device(device)) => {
-                self.devices.insert(device, name);
+                self.devices.insert(device, name.clone());
+                Ok(name)
             }
             (EntryNames::Group { name }, About::Group(group)) => {
-                self.groups.insert(group, name);
+                self.groups.insert(group, name.clone());
+                Ok(name)
             }
             // The device that signed this entry has put a name of another kind beside it.
             (
                 EntryNames::Person { .. } | EntryNames::Device { .. } | EntryNames::Group { .. },
                 About::Member(_) | About::Device(_) | About::Group(_),
-            ) => {}
+            ) => Err(NoNameNow::Unreadable),
         }
     }
 
@@ -380,7 +446,8 @@ impl Names {
         self.persons.get(member)
     }
 
-    /// The mail address to which the invitation went, or the one of whoever opened the account.
+    /// The mail address that stands beside the newest name. At first it is the one to which the invitation went, or the one of whoever
+    /// opened the account.
     #[must_use]
     pub fn mail(&self, member: &MemberId) -> Option<&Name> {
         self.mails.get(member)
@@ -394,6 +461,19 @@ impl Names {
     #[must_use]
     pub fn group(&self, group: &GroupId) -> Option<&Name> {
         self.groups.get(group)
+    }
+
+    /// Why somebody has no name here although the log says that he has one. `None`: the name is here, or nobody has given him one, or this
+    /// device has no key ([`Names::key`]).
+    #[must_use]
+    pub fn not_shown(&self, about: &About) -> Option<NoNameNow> {
+        self.not_shown.get(about).copied()
+    }
+
+    /// What the entry at this place has renamed, for the list of what was changed. `None`: it is another order.
+    #[must_use]
+    pub fn renamed(&self, at: ChainSeq) -> Option<&Renamed> {
+        self.renamed.get(&at)
     }
 }
 

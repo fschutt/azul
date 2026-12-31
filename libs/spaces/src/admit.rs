@@ -49,9 +49,13 @@
 //! Nobody removes the last manager. An app principal signs a rekey and its own leaving, nothing else. A
 //! suspended or removed member, and a device that is not active, sign nothing.
 
+use std::iter;
+
 use azlin_chain::{ChainRefusal, Placement, StampedBeforeHead};
 use azlin_known::Read;
-use azlin_policy::{quorum_met, AuditLevel, ExternalSharing, Policy, QuorumClass, Signatory};
+use azlin_policy::{
+    quorum_met, required_people, AuditLevel, ExternalSharing, Policy, QuorumClass, Signatory,
+};
 use azlin_regbase::{Fits, LogName, PasskeyProof, Place, RecordPlace, RequestId};
 use azlin_seams::{
     mutant, AccountId, AccountRole, ByteCount, ChainSeq, DeviceId, Epoch, GroupId, Hash48, KeyId,
@@ -304,7 +308,7 @@ pub trait AccountView {
     fn taken_out_after(&self, of: AccountId, place: ChainSeq) -> Read<Vec<TakenOut>>;
 
     /// How many people of this account are an active owner or admin now. An app does not count. It is asked only
-    /// when fewer people have signed than the `admin_quorum` of the policy says.
+    /// when fewer people have signed than the `admin_quorum` of the policy says, or fewer of them with a passkey.
     ///
     /// Example: the rule of a company says two, and it has one owner and one admin. The admin leaves. From then on
     /// the answer is 1, and what the owner signs alone holds. `azlin_teamlog` counts in the same way for the orders
@@ -524,7 +528,7 @@ pub enum SpaceRefusal {
     ClearingNeedsAnApp,
     /// What the order takes away cannot be given back, so a person has to say yes with a passkey, and none of hers
     /// signed it. Or a passkey lies beside an order that could wait without one, and it is not hers or signed
-    /// another entry.
+    /// another entry. Or two people had to sign the order, and the passkey of one alone lies beside it.
     #[error("{op} needs a passkey of the person who signs it")]
     NeedsAPasskey {
         /// The op.
@@ -852,16 +856,7 @@ impl Ctx<'_> {
             Ok(()) => return Ok(counted),
             Err(short) => short,
         };
-        let there_are = match self.account.admins() {
-            // More than 255 are never fewer than the rule says. Whoever signs is one of them, so 0 is a mistake.
-            Read::Known(people) => u8::try_from(people.max(1)).unwrap_or(u8::MAX),
-            Read::NotThere | Read::NotKnown(_) => return Err(SpaceRefusal::TeamLogUnreadable),
-        };
-        let need = if mutant!("spaces_quorum_of_people_who_are_not_there") {
-            short.need
-        } else {
-            short.need.min(there_are)
-        };
+        let need = self.admins_needed()?;
         if short.have >= need {
             Ok(counted)
         } else {
@@ -869,6 +864,60 @@ impl Ctx<'_> {
                 have: short.have,
                 need,
             })
+        }
+    }
+
+    /// How many owners and admins have to sign an override: as many as the rule says, or all of them when there
+    /// are fewer.
+    fn admins_needed(&self) -> Result<u8, SpaceRefusal> {
+        let by_the_rule = required_people(self.account.policy(), QuorumClass::AdminChange);
+        if mutant!("spaces_quorum_of_people_who_are_not_there") {
+            return Ok(by_the_rule);
+        }
+        match self.account.admins() {
+            // More than 255 are never fewer than the rule says. Whoever signs is one of them, so 0 is a mistake.
+            Read::Known(people) => {
+                let there_are = u8::try_from(people.max(1)).unwrap_or(u8::MAX);
+                Ok(by_the_rule.min(there_are))
+            }
+            Read::NotThere | Read::NotKnown(_) => Err(SpaceRefusal::TeamLogUnreadable),
+        }
+    }
+
+    /// Whether the people behind an order said yes to it with a passkey. `cosigners` are those whose signatures
+    /// it needed beside the one of the signer. When there are some, as many people have to say yes as have to
+    /// sign.
+    ///
+    /// Example: Anna names a manager for a space that has none, and touches her key. Eve is the other
+    /// administrator, and somebody has broken into her laptop. A program there signs beside Anna. Only one person
+    /// has looked at the order. So her passkey alone is not enough, the order waits for a day, and Eve can stop it.
+    fn people_say(
+        &self,
+        entry: &SpaceEntry,
+        cosigners: &[MemberId],
+    ) -> Result<PersonSays, SpaceRefusal> {
+        let says = |member: &MemberId| {
+            let who = Actor {
+                account: self.who.account,
+                member: *member,
+            };
+            self.account.person_says(&who, &entry.hash, &entry.passkeys)
+        };
+        let signer = says(&self.who.member);
+        if cosigners.is_empty() || mutant!("spaces_one_passkey_for_two_people") {
+            return Ok(signer);
+        }
+        let others = cosigners.iter().map(says);
+        let answers: Vec<PersonSays> = iter::once(signer).chain(others).collect();
+        let yes = answers.iter().filter(|says| **says == PersonSays::Yes);
+        let seen = u8::try_from(yes.count()).unwrap_or(u8::MAX);
+        let by_the_rule = required_people(self.account.policy(), QuorumClass::AdminChange);
+        if seen >= by_the_rule || (seen > 0 && seen >= self.admins_needed()?) {
+            Ok(PersonSays::Yes)
+        } else if answers.contains(&PersonSays::NotKnown) {
+            Ok(PersonSays::NotKnown)
+        } else {
+            Ok(PersonSays::No)
         }
     }
 
@@ -1406,7 +1455,8 @@ pub fn admit(
         e.text.epoch,
     )?;
     let person = person_for(state, account, &e.text.op)?;
-    let counts_from = counts_from(person, account, (&actor, e), now)?;
+    let says = || ctx.people_say(e, &cosigners);
+    let counts_from = counts_from(person, account, (e, says), now)?;
     if counts_from > now {
         waits::has_room(state, &actor)?;
     }

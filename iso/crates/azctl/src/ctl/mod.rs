@@ -9109,7 +9109,13 @@ async fn run(
                     out::emit(&d, health::repair_status_text)?;
                 }
                 (None, Some(RepairCmd::Now { disk, pg, cluster })) => {
-                    let d = health::repair_trigger(&ops, &cluster, "now", disk, pg, None).await?;
+                    use azinit::contract::orders::pieces::First;
+                    let first = match (disk, pg) {
+                        (Some(disk), _) => First::Disk(disk),
+                        (None, Some(group)) => First::Group(group),
+                        (None, None) => First::TheWorst,
+                    };
+                    let d = health::repair_now(&ops, &cluster, first).await?;
                     out::emit(&d, |d| d.text())?;
                     return Ok(finding(d.ok()));
                 }
@@ -9117,14 +9123,12 @@ async fn run(
                     let secs = azlin_proto::time::parse_duration_secs(&for_).ok_or_else(|| {
                         out::err(out::USAGE, format!("{for_:?} is no duration (30m, 4h, 2d)"))
                     })?;
-                    let d = health::repair_trigger(&ops, &cluster, "pause", None, None, Some(secs))
-                        .await?;
+                    let d = health::repair_pause(&ops, &cluster, secs).await?;
                     out::emit(&d, |d| d.text())?;
                     return Ok(finding(d.ok()));
                 }
                 (None, Some(RepairCmd::Resume { cluster })) => {
-                    let d =
-                        health::repair_trigger(&ops, &cluster, "resume", None, None, None).await?;
+                    let d = health::repair_resume(&ops, &cluster).await?;
                     out::emit(&d, |d| d.text())?;
                     return Ok(finding(d.ok()));
                 }

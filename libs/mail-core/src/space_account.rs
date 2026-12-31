@@ -172,7 +172,7 @@ impl Mailbox {
     }
 
     /// Through which server the mailbox `address` sends, when an owner or an admin of the account has written it into the log of the team
-    /// (`azdrive cloud mail-server --domain`). `None`: nobody has, or the server is for the addresses of another domain. It goes by what
+    /// (`azdrive cloud mail-server --domain`). `None`: nobody has, or only for the addresses of other domains. It goes by what
     /// [`Mailbox::receive`] has read, and asks nobody.
     ///
     /// # Errors
@@ -186,11 +186,13 @@ impl Mailbox {
 /// The entry as the settings of one mailbox. It names no mailboxes, for the servers of the storage read it. So the person signs in with her
 /// address.
 fn settings_from(is: AddressIs, address: &str) -> Result<Option<ServerSettings>, String> {
-    let MailAddress { domain, send, read } = match is {
-        AddressIs::Nowhere => return Ok(None),
-        AddressIs::At(server) if server.has(address) => server,
-        AddressIs::At(_of_another_domain) => return Ok(None),
+    let server = match is {
+        AddressIs::Nowhere => None,
+        AddressIs::At(servers) => servers.into_iter().find(|server| server.has(address)),
         AddressIs::NotReadable(why) => return Err(why.to_string()),
+    };
+    let Some(MailAddress { domain, send, read }) = server else {
+        return Ok(None);
     };
     let address = address.trim().to_string();
     Ok(Some(ServerSettings {

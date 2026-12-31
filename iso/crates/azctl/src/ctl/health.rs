@@ -1,33 +1,33 @@
 //! The storage's health from the operator's laptop: `azctl check` ("is everything OK?"),
 //! `azctl repair now|pause|resume|status`, `azctl scrub start` and `azctl disk compact`.
 //!
-//! Every server of the published map does the work on its own disks through its admin endpoint
-//! (`/admin/pg/...`): the check reads the sampled chunks' shards where they lie, so no data
+//! Every server of the published map does the work on its own disks, and gets a signed order for it
+//! (`super::server_orders`): the check reads the sampled chunks' shards where they lie, so no data
 //! reaches the laptop, only the verdicts. azctl adds what only it sees (each server's
 //! configuration check, the SMART snapshots in Turso, which nodes answered) and
 //! `azlin_proto::pghealth::assess` turns it all into one green, amber or red verdict with its
 //! reasons. AzCtl's Health page shows the same documents (`--json`).
 
 use std::collections::BTreeMap;
-use std::time::Duration;
 
+use azinit::contract::orders::pieces::{
+    Chunks, First, Groups, Pause, PiecesDone, PiecesOrder, Reads,
+};
 use azlin_proto::control::Node;
 use azlin_proto::hwcheck::{Level, Row};
 use azlin_proto::pghealth::{
     assess, eta_secs, CheckInput, Histogram, NodeCheck, PgHealth, Priority, SmartFlag,
 };
 use azlin_proto::placement::{ClusterMap, DiskId, Placer, ServerId};
+use azlin_proto::units::Secs;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::json;
 
 use super::ops::{DiskRow, Ops};
 use super::out;
 use super::signed::Signed;
-use super::{map, servers, sites};
+use super::{map, servers};
 use azinit::util::{human_bytes, human_secs, now};
-
-/// How long one server's check may take: a survey of its groups and the sampled reads.
-const CHECK_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The published map and the nodes of its servers.
 async fn servers_of(ops: &Ops, cluster: &str) -> anyhow::Result<(ClusterMap, Vec<Signed<Node>>)> {
@@ -153,25 +153,19 @@ pub async fn check(
 ) -> anyhow::Result<CheckDoc> {
     let (m, nodes) = servers_of(ops, cluster).await?;
     let acting = pg.and_then(|p| acting_server(&m, p));
+    let chunks = if deep { Chunks::All } else { Chunks::OneOfEach };
     let mut answers = Vec::new();
     let mut unreachable = Vec::new();
     for n in &nodes {
         // a named group goes to the server that acts for it; the others report their health
-        let body = match pg {
-            Some(p) if acting.is_some_and(|a| i64::from(a) == n.id) => {
-                json!({ "pg": p, "deep": deep })
-            }
-            Some(_) => json!({ "sample": 0 }),
-            None => json!({ "sample": sample, "deep": deep }),
+        let groups = match pg {
+            Some(p) if acting.is_some_and(|a| i64::from(a) == n.id) => Groups::This(p),
+            Some(_) => Groups::ByChance(0),
+            None => Groups::ByChance(sample),
         };
-        match sites::admin_post_with(ops, n, "/admin/pg/check", body, CHECK_TIMEOUT).await {
-            Ok(text) => match serde_json::from_str::<NodeCheck>(&text) {
-                Ok(c) => answers.push(c),
-                Err(e) => {
-                    unreachable.push(format!("{} (an answer that does not parse: {e})", n.name))
-                }
-            },
-            Err(e) => unreachable.push(format!("{} ({e})", n.name)),
+        match ops.check_pieces(n, groups, chunks).await {
+            Ok(check) => answers.push(check),
+            Err(e) => unreachable.push(format!("{} ({e:#})", n.name)),
         }
     }
     // what could not be read goes into the verdict as unverified, not into the stderr only
@@ -327,10 +321,7 @@ pub async fn repair_status(ops: &Ops, cluster: &str) -> anyhow::Result<RepairSta
         settled: true,
     };
     for n in &nodes {
-        let r = ops.admin_get(n, "/admin/pg/status").await;
-        let parsed =
-            r.and_then(|t| serde_json::from_str::<PgHealth>(&t).map_err(|e| e.to_string()));
-        match parsed {
+        match ops.pieces_health(n).await {
             Ok(h) => {
                 for (p, c) in &h.backlog {
                     *doc.backlog.entry(*p).or_default() += c;
@@ -352,7 +343,7 @@ pub async fn repair_status(ops: &Ops, cluster: &str) -> anyhow::Result<RepairSta
                 doc.nodes.push(NodeRepair {
                     name: n.name.clone(),
                     health: None,
-                    error: Some(e),
+                    error: Some(format!("{e:#}")),
                 });
             }
         }
@@ -412,8 +403,8 @@ pub fn repair_status_text(d: &RepairStatusDoc) -> String {
 #[derive(Debug, Clone, Serialize)]
 pub struct NodeAnswer {
     pub node: String,
-    /// What it answered (a compaction's progress, `{"ok": true}`); none when it failed.
-    pub answer: Option<Value>,
+    /// What it answered, for example how far a compaction is; none when it failed.
+    pub answer: Option<PiecesDone>,
     /// Why it refused or did not answer.
     pub error: Option<String>,
 }
@@ -426,10 +417,10 @@ pub struct TriggerDoc {
 }
 
 impl TriggerDoc {
-    fn push(&mut self, node: &str, r: Result<Value, String>) {
+    fn push(&mut self, node: &str, r: anyhow::Result<PiecesDone>) {
         let (answer, error) = match r {
-            Ok(v) => (Some(v), None),
-            Err(e) => (None, Some(e)),
+            Ok(done) => (Some(done), None),
+            Err(e) => (None, Some(format!("{e:#}"))),
         };
         self.nodes.push(NodeAnswer {
             node: node.to_string(),
@@ -454,38 +445,47 @@ impl TriggerDoc {
     }
 }
 
-async fn post(ops: &Ops, n: &Signed<Node>, path: &str, body: Value) -> Result<Value, String> {
-    let text = sites::admin_post(ops, n, path, body)
-        .await
-        .map_err(|e| e.to_string())?;
-    serde_json::from_str(&text).map_err(|e| format!("{e}: {text}"))
+/// `azctl repair now [--disk D | --pg P]`: on the disk's server, or on every server of the map.
+pub async fn repair_now(ops: &Ops, cluster: &str, first: First) -> anyhow::Result<TriggerDoc> {
+    let (m, nodes) = servers_of(ops, cluster).await?;
+    let targets: Vec<&Signed<Node>> = match first {
+        First::Disk(disk) => vec![owner(&m, &nodes, disk)?],
+        First::TheWorst | First::Group(_) => nodes.iter().collect(),
+    };
+    Ok(tell(ops, "repair now", &targets, &PiecesOrder::Repair(first)).await)
 }
 
-/// `azctl repair now [--disk D | --pg P]`, `pause [--for 4h]`, `resume`: on the disk's server,
-/// or on every server of the map.
-pub async fn repair_trigger(
+/// `azctl repair pause [--for 4h]`: on every server of the map.
+pub async fn repair_pause(ops: &Ops, cluster: &str, for_: Secs) -> anyhow::Result<TriggerDoc> {
+    let (_, nodes) = servers_of(ops, cluster).await?;
+    let how_long = Pause::For(for_);
+    let order = PiecesOrder::Pause { how_long };
+    let targets: Vec<&Signed<Node>> = nodes.iter().collect();
+    Ok(tell(ops, "repair pause", &targets, &order).await)
+}
+
+/// `azctl repair resume`: on every server of the map.
+pub async fn repair_resume(ops: &Ops, cluster: &str) -> anyhow::Result<TriggerDoc> {
+    let (_, nodes) = servers_of(ops, cluster).await?;
+    let targets: Vec<&Signed<Node>> = nodes.iter().collect();
+    Ok(tell(ops, "repair resume", &targets, &PiecesOrder::Resume).await)
+}
+
+/// Gives each of these servers the order. What one says does not stop the others.
+async fn tell(
     ops: &Ops,
-    cluster: &str,
     action: &str,
-    disk: Option<DiskId>,
-    pg: Option<u32>,
-    for_secs: Option<azlin_proto::units::Secs>,
-) -> anyhow::Result<TriggerDoc> {
-    let (m, nodes) = servers_of(ops, cluster).await?;
-    let targets: Vec<&Signed<Node>> = match disk {
-        Some(d) => vec![owner(&m, &nodes, d)?],
-        None => nodes.iter().collect(),
-    };
-    let body = json!({ "action": action, "disk": disk, "pg": pg, "for_secs": for_secs });
+    targets: &[&Signed<Node>],
+    order: &PiecesOrder,
+) -> TriggerDoc {
     let mut doc = TriggerDoc {
-        action: format!("repair {action}"),
+        action: action.to_string(),
         nodes: Vec::new(),
     };
     for n in targets {
-        let r = post(ops, n, "/admin/pg/repair", body.clone()).await;
-        doc.push(&n.name, r);
+        doc.push(&n.name, ops.tell(n, order.clone()).await);
     }
-    Ok(doc)
+    doc
 }
 
 /// `azctl scrub start --disk D [--deep]`.
@@ -497,36 +497,23 @@ pub async fn scrub_start(
 ) -> anyhow::Result<TriggerDoc> {
     let (m, nodes) = servers_of(ops, cluster).await?;
     let n = owner(&m, &nodes, disk)?;
-    let r = post(
-        ops,
-        n,
-        "/admin/pg/scrub",
-        json!({ "disk": disk, "deep": deep }),
-    )
-    .await;
-    let mut doc = TriggerDoc {
-        action: format!(
-            "{} scrub of disk {disk}",
-            if deep { "deep" } else { "light" }
-        ),
-        nodes: Vec::new(),
+    let (which, reads) = if deep {
+        ("deep", Reads::Everything)
+    } else {
+        ("light", Reads::Heads)
     };
-    doc.push(&n.name, r);
-    Ok(doc)
+    let action = format!("{which} scrub of disk {disk}");
+    let order = PiecesOrder::Scrub { disk, reads };
+    Ok(tell(ops, &action, &[n], &order).await)
 }
 
 /// `azctl disk compact <disk> --abort`: the disk comes back at once, as it was.
 pub async fn compact_abort(ops: &Ops, cluster: &str, disk: DiskId) -> anyhow::Result<TriggerDoc> {
     let (m, nodes) = servers_of(ops, cluster).await?;
     let n = owner(&m, &nodes, disk)?;
-    let body = json!({ "disk": disk, "action": "abort" });
-    let r = post(ops, n, "/admin/pg/compact", body).await;
-    let mut doc = TriggerDoc {
-        action: format!("compaction abort of disk {disk}"),
-        nodes: Vec::new(),
-    };
-    doc.push(&n.name, r);
-    Ok(doc)
+    let action = format!("compaction abort of disk {disk}");
+    let order = PiecesOrder::StopCompacting { disk };
+    Ok(tell(ops, &action, &[n], &order).await)
 }
 
 /// `azctl disk compact <disk> [--dry-run]`: the plan asks the disk's node whether it may start
@@ -540,15 +527,12 @@ pub async fn compact(
 ) -> anyhow::Result<out::Action> {
     let (m, nodes) = servers_of(ops, cluster).await?;
     let n = owner(&m, &nodes, disk)?;
-    let action = if dry_run { "check" } else { "start" };
-    let answer = post(
-        ops,
-        n,
-        "/admin/pg/compact",
-        json!({ "disk": disk, "action": action }),
-    )
-    .await
-    .map_err(|e| out::err(out::REFUSED, format!("{}: {e}", n.name)))?;
+    let order = if dry_run {
+        PiecesOrder::MayCompact { disk }
+    } else {
+        PiecesOrder::Compact { disk }
+    };
+    let answer = ops.tell(n, order).await?;
     let mut a = out::Action::new(
         "disk compact",
         dry_run,
@@ -568,7 +552,7 @@ pub async fn compact(
         "another disk failing stops it at once and brings this disk back as it was".into(),
     ];
     a.details = json!({ "disk": disk, "node": n.name });
-    a.finish(answer);
+    a.finish(json!(answer));
     Ok(a)
 }
 

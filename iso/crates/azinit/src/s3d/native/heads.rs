@@ -52,7 +52,9 @@ async fn seen<S: Store>(allowed: &Allowed<S, may::Read>) -> Seen {
         // everything that the leader had when it was asked, and so the newest head
         Ok(()) => Seen::Leader,
         Err(why) => {
-            log::info!(target: "azlin::native", "azlin/1: a head is read that may be an old one: {why:?}");
+            allowed.told().old_heads.say(|| {
+                log::info!(target: "azlin::native", "azlin/1: a head is read that may be an old one: {why:?}");
+            });
             Seen::MaybeOld
         }
     }
@@ -104,7 +106,9 @@ pub(super) async fn head_get<S: Store>(
         // No other server has a newer one, so `lagging` would be wrong. The device judges what it means that a head went
         // back.
         (true, Seen::Leader) => {
-            log::error!(target: "azlin::native", "azlin/1: a device has seen a newer head than the one that is here");
+            allowed.told().newer_head.say(|| {
+                log::error!(target: "azlin::native", "azlin/1: a device says that it has seen a newer head than the one that is here");
+            });
         }
         (true, Seen::MaybeOld) => {
             let leader = allowed.leader().await;

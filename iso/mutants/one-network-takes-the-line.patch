@@ -1,0 +1,15 @@
+# row: S0982
+# why: one network takes the whole line in which credentials wait for their check
+# killers: azinit:s3d::native::credential::tests::one_network_leaves_room_in_the_line_for_the_others
+# replay: iso/scripts/mutants.sh --patch iso/mutants/one-network-takes-the-line.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/native/credential.rs
++++ b/iso/crates/azinit/src/s3d/native/credential.rs
+@@ -101,7 +101,7 @@
+     fn new(most: usize, of_one_network: u64) -> Line {
+         Line {
+             places: Semaphore::new(most),
+-            of_one_network: Counts::new(of_one_network),
++            of_one_network: Counts::new(of_one_network.max(u64::MAX)),
+         }
+     }
+ 

@@ -653,6 +653,9 @@ pub(crate) enum Job {
     /// "Computers of the account".
     #[cfg(feature = "encryption")]
     Devices(crate::account_devices::DeviceJob),
+    /// A step on the page "Plan and payments" of an account.
+    #[cfg(feature = "encryption")]
+    Plan(crate::pay_page::PayJob),
     /// The window for a link that somebody has sent.
     #[cfg(feature = "encryption")]
     OpenLink(Box<crate::link_window::LinkJob>),
@@ -706,6 +709,8 @@ impl Job {
             Job::Storage { work, .. } => work.cuts_data(),
             #[cfg(feature = "encryption")]
             Job::Devices(job) => job.cuts_data(),
+            #[cfg(feature = "encryption")]
+            Job::Plan(job) => job.cuts_data(),
             #[cfg(feature = "encryption")]
             Job::OpenLink(job) => job.cuts_data(),
             #[cfg(feature = "encryption")]
@@ -794,6 +799,8 @@ impl Job {
             Job::Storage { .. } => KeyringUse::None,
             #[cfg(feature = "encryption")]
             Job::Devices(_) => KeyringUse::Person("the computers of an account"),
+            #[cfg(feature = "encryption")]
+            Job::Plan(_) => KeyringUse::Person("the payments of an account"),
             #[cfg(feature = "encryption")]
             Job::OpenLink(job) if job.asks_keyring() => KeyringUse::Person("open a link"),
             #[cfg(feature = "encryption")]
@@ -1240,6 +1247,9 @@ pub(crate) enum Outcome {
     },
     #[cfg(feature = "encryption")]
     Devices(crate::account_devices::DeviceOutcome),
+    /// What a [`Job::Plan`] came to.
+    #[cfg(feature = "encryption")]
+    Plan(crate::pay_page::PayOutcome),
     #[cfg(feature = "encryption")]
     OpenLink(crate::link_window::LinkOutcome),
     #[cfg(feature = "encryption")]
@@ -5041,6 +5051,8 @@ fn run_job(job: Job, sender: &mut ThreadSender, keyrings: &crate::keyrings::Keyr
         },
         #[cfg(feature = "encryption")]
         Job::Devices(job) => Outcome::Devices(job.run(keyrings.accounts(), &keyrings.store(azul_storage::keyring::Asking::User))),
+        #[cfg(feature = "encryption")]
+        Job::Plan(job) => Outcome::Plan(job.run(keyrings.accounts(), &keyrings.store(azul_storage::keyring::Asking::User))),
         #[cfg(feature = "encryption")]
         Job::OpenLink(job) => Outcome::OpenLink(job.run(keyrings.accounts(), &keyrings.store(azul_storage::keyring::Asking::User))),
         #[cfg(feature = "encryption")]

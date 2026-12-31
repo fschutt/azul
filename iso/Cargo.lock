@@ -648,6 +648,7 @@ dependencies = [
  "azlin-keys",
  "azlin-known",
  "azlin-linkkit",
+ "azlin-policy",
  "azlin-regbase",
  "azlin-requests",
  "azlin-run-program",
