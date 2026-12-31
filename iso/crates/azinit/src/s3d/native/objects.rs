@@ -180,10 +180,6 @@ pub(super) async fn object_delete<S: Store>(
     body: &mut impl Body,
 ) -> Result<Reply<S>, Refused> {
     allowed.may_delete()?;
-    if allowed.deletes_from().is_some() {
-        // somebody came back into the account with a recovery code, and for some days nobody deletes there
-        return Err(Refused::ReadOnly);
-    }
     let record: Record = read_body(body, Record::MOST).await?;
     let order = SyncCmd::Order(GivenOrder {
         account: allowed.account(),

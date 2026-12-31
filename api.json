@@ -280242,7 +280242,7 @@
                     },
                     "PasskeyStatus": {
                         "doc": [
-                            "How a `Passkey::create` or `Passkey::get` ended. The names are the DOMException names a browser throws."
+                            "How a `Passkey::create` or `Passkey::get` ended. The names are the DOMException names a browser throws. `NoPasskey` and `TimedOut` are two cases of `NotAllowedError` that Windows and Android tell apart and a browser does not."
                         ],
                         "external": "azul_dll::unified::passkey::PasskeyStatus",
                         "derive": [
@@ -280264,7 +280264,7 @@
                                 },
                                 "NotAllowed": {
                                     "doc": [
-                                        "`NotAllowedError`: the person cancelled, the time ran out, or no passkey answered."
+                                        "`NotAllowedError`: the person cancelled. On Apple platforms and in a browser also: none of the passkeys that may answer is here."
                                     ]
                                 },
                                 "Abort": {
@@ -280305,6 +280305,16 @@
                                 "NotAvailable": {
                                     "doc": [
                                         "This build or platform offers no passkeys."
+                                    ]
+                                },
+                                "NoPasskey": {
+                                    "doc": [
+                                        "None of the passkeys that may answer is on this device, or for a `create`: no authenticator is there that can make one."
+                                    ]
+                                },
+                                "TimedOut": {
+                                    "doc": [
+                                        "Nobody answered before the time was over."
                                     ]
                                 }
                             }

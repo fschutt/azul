@@ -2,8 +2,8 @@
 //!
 //! - PID 1 runs `init`
 //! - `azinit s3d` is the S3 server it supervises, `azinit logship` its log shipper, and `azinit door`,
-//!   `azinit rows` and `azinit copy` work beside the store (`init::children`). They take no arguments, get
-//!   their settings from init and close their locks first (`init::locks`)
+//!   `azinit rows`, `azinit copy` and `azinit keys` work beside the store (`init::children`). They take no
+//!   arguments, get their settings from init and close their locks first (`init::locks`)
 //! - `azctl dev up --processes` starts `azinit s3d` as plain host processes for local testing
 //! - `azctl dev up` without it boots the real qemu VM images (wtih this binary as PID 1)
 //!   - see iso/crates/azctl/src/ctl/dev.rs, functions `up` and `spawn_vm`
@@ -56,6 +56,12 @@ fn main() {
             rest,
             Threads::OnePerProcessor,
             azinit::s3d::offsite::program::main,
+        ),
+        #[cfg(target_os = "linux")]
+        Some(roles::KEYS) => under_init(
+            rest,
+            Threads::OnePerProcessor,
+            azinit::s3d::keyholder::program::main,
         ),
         // init sets the kernel's `poweroff_cmd` to this. It signals PID 1, which then shuts down in
         // order.

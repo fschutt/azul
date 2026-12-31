@@ -1,6 +1,7 @@
 use azcloud_kit::settings::{Flags, OsDirs};
 use azlin_client::first::{AccountAddress, AccountNumber, InvitationSecret, InvitedAddress};
 use azul_appkit_config::azlin_config::AzlinConfig;
+use azul_testroom::Room;
 
 use super::*;
 
@@ -112,8 +113,7 @@ fn the_words_count_however_they_are_typed_and_another_word_does_not() {
 /// counts when the storage does not answer.
 #[test]
 fn coming_back_asks_before_it_throws_anybody_out_and_keeps_the_old_paper() {
-    let folder = std::env::temp_dir().join(format!("azcloud-paper-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = Room::new("azcloud-paper");
     let settings = with_state(&folder.join("state"));
     let old = folder.join("paper.txt");
     std::fs::write(&old, "azlin-paper:1\n").unwrap();
@@ -131,5 +131,4 @@ fn coming_back_asks_before_it_throws_anybody_out_and_keeps_the_old_paper() {
     let onto_itself = says(&format!("recover --paper {old} --recovery-out {}/./paper.txt", folder.display()));
     assert!(onto_itself.contains("give another file"), "{onto_itself}");
     assert_eq!(std::fs::read(folder.join("paper.txt")).unwrap(), b"azlin-paper:1\n");
-    std::fs::remove_dir_all(&folder).unwrap();
 }

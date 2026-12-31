@@ -449,6 +449,7 @@ fn a_head_from_before_refuses_an_older_stamp() {
         let heads = Heads {
             seen: Some(SeenHead {
                 place: place_of(ends_at),
+                times: None,
                 signed,
             }),
             now: signed,

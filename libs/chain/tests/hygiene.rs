@@ -573,6 +573,10 @@ const MUTANTS: &[(&str, &str)] = &[
         "an_entry_that_a_head_does_not_cover_is_not_older_than_the_head",
     ),
     (
+        "chain_seen_other_times_accepted",
+        "one_server_changes_no_time_of_an_entry",
+    ),
+    (
         "chain_time_of_another_group_accepted",
         "the_time_of_another_group_is_not_taken",
     ),

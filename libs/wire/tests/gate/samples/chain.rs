@@ -153,6 +153,16 @@ fn team(rows: &mut Rows) {
     );
 }
 
+/// Carol's company, and how far the author of the new key had read its team log.
+pub(super) fn guest_places() -> GuestPlaces {
+    GuestPlaces {
+        places: list(vec![GuestPlace {
+            account: account(),
+            place: place(4),
+        }]),
+    }
+}
+
 fn spaces(rows: &mut Rows) {
     let of = KeyOf::Space { space: space() };
     adding(
@@ -172,10 +182,7 @@ fn spaces(rows: &mut Rows) {
                 wrapped(WrapKind::Older, of),
             ]),
             ends: Setting::Is(papers::signed_ends()),
-            guests: Setting::Is(list(vec![GuestPlace {
-                account: account(),
-                place: place(4),
-            }])),
+            guests: Setting::Is(guest_places()),
             ..space_change()
         },
     );

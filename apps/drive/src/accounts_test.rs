@@ -1,19 +1,23 @@
-//! The seat of an account: it is opened once, and a closing counts from the moment in which the window asked for it.
+//! The seat of an account: it is opened once, a closing counts from the moment in which the window asked for it, and new keys come right after
+//! somebody was taken out.
 
 use std::sync::{atomic::AtomicUsize, Barrier};
 
-use azcloud_kit::devices::{AccountAddress, AzlinText};
+use azcloud_kit::devices::{AccountAddress, AzlinText, KeysLeft, KeysNow, SpaceKeyNow};
 use azlin_wire::claimed::Claimed;
 
 use super::*;
 
-/// A device that counts how often it was closed.
+/// A device that counts how often it was closed. Its rounds for the keys go well, or as `plans` says.
 #[derive(Clone, Default)]
-struct Fake(Arc<AtomicUsize>);
+struct Fake {
+    closed: Arc<AtomicUsize>,
+    plans: Arc<Mutex<Option<Fault>>>,
+}
 
 impl Closes for Fake {
     fn close(self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.closed.fetch_add(1, Ordering::SeqCst);
     }
 
     fn look(&self) -> Result<(), NotOpen> {
@@ -23,11 +27,19 @@ impl Closes for Fake {
     fn keep_paid(&self) -> std::time::Duration {
         std::time::Duration::MAX
     }
+
+    fn key_round(&self) -> KeyRound {
+        let plans = locked(&self.plans).clone().map_or(Ok(SpaceKeyNow::Good), Err);
+        KeyRound {
+            account: Ok(KeysNow::Good),
+            spaces: BTreeMap::from([(PLANS, plans)]),
+        }
+    }
 }
 
 impl Fake {
     fn closed(&self) -> usize {
-        self.0.load(Ordering::SeqCst)
+        self.closed.load(Ordering::SeqCst)
     }
 
     /// The thread that closes it is another one.
@@ -37,6 +49,48 @@ impl Fake {
             self.closed() == 1
         })
     }
+}
+
+const PLANS: azlin_seams::SpaceId = azlin_seams::SpaceId::from_bytes([8; 16]);
+
+/// Waits until the thread of the account has made a round after which this holds.
+fn soon(seat: &Seat<Fake>, holds: impl Fn(KeysLeft<'_>) -> bool) -> bool {
+    (0..500).any(|_| {
+        thread::sleep(Duration::from_millis(10));
+        locked(&seat.keys).as_ref().is_some_and(|round| holds(round.left(PLANS)))
+    })
+}
+
+/// Anna removes a stolen laptop in the window, and the storage does not answer when the new keys are made. RED when nothing asks for them, when the
+/// window does not say that they are due, and when it says so after they were made.
+#[test]
+fn after_a_take_out_in_the_window_every_space_has_a_new_key() {
+    let seat = Arc::new(Seat::new());
+    let device = Fake::default();
+    *locked(&device.plans) = Some(Fault::NoAnswer(NotDone::NoNode(NoLink::Silent)));
+    seat.open(|| Ok(device.clone())).expect("it opens");
+    seat.makes_new_keys();
+    assert!(soon(&seat, |left| matches!(left, KeysLeft::NoAnswer(_))), "nobody says that keys are due");
+    *locked(&device.plans) = None;
+    seat.makes_new_keys();
+    assert!(soon(&seat, |left| left == KeysLeft::Nothing), "the keys are made, and the window still says otherwise");
+}
+
+/// What was said of an account is over when it is locked. The next one that opens it hears of the next round.
+#[test]
+fn a_closed_account_says_nothing_of_its_keys() {
+    let seat = Arc::new(Seat::new());
+    let device = Fake::default();
+    *locked(&device.plans) = Some(Fault::NotConfirmed);
+    seat.makes_new_keys();
+    seat.open(|| Ok(device.clone())).expect("it opens");
+    seat.makes_new_keys();
+    assert!(soon(&seat, |left| matches!(left, KeysLeft::Alarm(_))));
+    seat.close();
+    assert!(device.is_closed_soon());
+    // The thread that closes it still holds the seat for a moment.
+    drop(locked(&seat.held));
+    assert_eq!(*locked(&seat.keys), None);
 }
 
 #[test]

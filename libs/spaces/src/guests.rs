@@ -314,9 +314,10 @@ impl<'a> Writers<'a> {
     pub fn with_others(
         mut self,
         others: &'a [&'a dyn OtherTeam],
-        restores: &Restores,
+        restores: &'a Restores,
     ) -> Writers<'a> {
         self.others = others;
+        self.restores_of_others = restores;
         for other in others.iter().copied() {
             let account = other.account();
             if self.team(account).is_some() {
@@ -333,26 +334,28 @@ impl<'a> Writers<'a> {
         self
     }
 
-    fn other(&self, account: AccountId) -> Option<&'a dyn OtherTeam> {
+    pub(crate) fn other(&self, account: AccountId) -> Option<&'a dyn OtherTeam> {
         let mut others = self.others.iter().copied();
         others.find(|other| other.account() == account)
     }
 
     /// Whether the log of this account goes as far as `place`. An invented number is not known, and never a
     /// place where everything is allowed.
-    fn reaches(&self, account: AccountId, place: ChainSeq) -> Read<()> {
-        if self.team(account).is_some() {
-            return self.team_at(account, place).map(|_| ());
-        }
-        let Some(other) = self.other(account) else {
-            return Read::NotKnown(Why::NoAnswer);
-        };
-        other.newest().and_then(|newest| {
-            if place <= newest {
-                Read::Known(())
-            } else {
-                Read::NotKnown(Why::NoAnswer)
+    fn reaches(&self, account: AccountId, place: &Place) -> Read<()> {
+        self.today(account, place).and_then(|place| {
+            if self.team(account).is_some() {
+                return self.team_at(account, place).map(|_| ());
             }
+            let Some(other) = self.other(account) else {
+                return Read::NotKnown(Why::NoAnswer);
+            };
+            other.newest().and_then(|newest| {
+                if place <= newest {
+                    Read::Known(())
+                } else {
+                    Read::NotKnown(Why::NoAnswer)
+                }
+            })
         })
     }
 
@@ -367,10 +370,12 @@ impl<'a> Writers<'a> {
             }
             Home::Elsewhere { account, log } => (account, log),
         };
-        self.reaches(here, at.team_log)
-            .and_then(|()| self.entry_at(at.space_chain))
+        let list = at.space_chain.seq;
+        self.reaches(here, &at.team_log)
+            .and_then(|()| self.entry_at(list))
             .and_then(|entry| {
-                let place = self.looked_up_at(account, own, at.space_chain);
+                let own = self.today(account, &own);
+                let place = own.and_then(|own| self.looked_up_at(account, own, list));
                 place.and_then(|place| {
                     // The log says more than a proof.
                     if self.team(account).is_some() {
@@ -404,7 +409,7 @@ impl<'a> Writers<'a> {
                 Stood::NotYet { until } => Writer::NotYet { until },
                 Stood::Out { .. } | Stood::IsNot => return Read::Known(Writer::MayNot),
             };
-            let caps = self.caps_by_proofs(other, &author.member, at.space_chain, &moment);
+            let caps = self.caps_by_proofs(other, &author.member, at.space_chain.seq, &moment);
             caps.map(|caps| {
                 if caps.can_make_entries() {
                     may
@@ -526,10 +531,12 @@ impl<'a> Writers<'a> {
             Home::Elsewhere { account, .. } if account == here => return Read::NotThere,
             Home::Elsewhere { account, log } => (account, log),
         };
-        self.reaches(here, at.team_log)
-            .and_then(|()| self.entry_at(at.space_chain))
+        let list = at.space_chain.seq;
+        self.reaches(here, &at.team_log)
+            .and_then(|()| self.entry_at(list))
             .and_then(|entry| {
-                let place = self.looked_up_at(account, own, at.space_chain);
+                let own = self.today(account, &own);
+                let place = own.and_then(|own| self.looked_up_at(account, own, list));
                 place.and_then(|place| {
                     // The log says more than a proof.
                     if self.team(account).is_some() {
@@ -670,27 +677,35 @@ impl<'a> Writers<'a> {
             Home::Here => (here, at.team_log),
             Home::Elsewhere { account, log } => (account, log),
         };
-        let mut ask = match self.reaches(here, at.team_log) {
+        let list = at.space_chain.seq;
+        let mut ask = match self.reaches(here, &at.team_log) {
             Read::Known(()) => Vec::new(),
             Read::NotThere | Read::NotKnown(_) => vec![ToAsk::HowFar { account: here }],
         };
         if self.team(account).is_some() {
             return ask;
         }
-        let place = match self.looked_up_at(account, own, at.space_chain) {
+        let looked_up = self
+            .today(account, &own)
+            .and_then(|own| self.looked_up_at(account, own, list));
+        let place = match looked_up {
             Read::Known(place) => place,
             // An account of which nobody has shown anything yet.
-            Read::NotThere | Read::NotKnown(_) => own,
+            Read::NotThere | Read::NotKnown(_) => own.seq,
         };
-        let device = ToAsk::Device {
-            account,
-            device: author.device,
+        // An answer about his device brings the newest head of his log, so nobody asks for that one alone beside it.
+        let first_his_device = |mut ask: Vec<ToAsk>| {
+            ask.retain(|question| question.account() != account);
+            ask.push(ToAsk::Device {
+                account,
+                device: author.device,
+            });
+            ask
         };
         let Some(other) = self.other(account) else {
-            ask.push(device);
-            return ask;
+            return first_his_device(ask);
         };
-        let entry = match self.entry_at(at.space_chain) {
+        let entry = match self.entry_at(list) {
             Read::Known(entry) => entry,
             Read::NotThere | Read::NotKnown(_) => return ask,
         };
@@ -700,20 +715,17 @@ impl<'a> Writers<'a> {
             now: self.now,
         };
         match other.device(&author.device, &author.member, &moment) {
-            Read::NotKnown(_) => {
-                ask.push(device);
-                return ask;
-            }
+            Read::NotKnown(_) => return first_his_device(ask),
             Read::Known(Stood::Is(_) | Stood::NotYet { .. }) => {}
             // That is an answer, whatever his role is.
             Read::Known(Stood::Out { .. } | Stood::IsNot) | Read::NotThere => return ask,
         }
         let member = author.member;
         let groups: Vec<GroupId> = match about {
-            About::Writing => match self.caps_by_proofs(other, &member, at.space_chain, &moment) {
+            About::Writing => match self.caps_by_proofs(other, &member, list, &moment) {
                 Read::Known(_) | Read::NotThere => Vec::new(),
                 Read::NotKnown(_) => {
-                    let groups = self.groups_with_a_role(at.space_chain);
+                    let groups = self.groups_with_a_role(list);
                     let writing = groups.filter(|(_, caps)| caps.can_make_entries());
                     let is_open = |group: &GroupId| {
                         let answer = other.in_group(&member, group, &moment);
@@ -723,7 +735,7 @@ impl<'a> Writers<'a> {
                 }
             },
             About::Standing => {
-                let rights = self.all_rights(other, &member, at.space_chain, &moment);
+                let rights = self.all_rights(other, &member, list, &moment);
                 let missing = rights.missing().filter_map(|open| match open.why {
                     NotShownYet::Ask(_) => Some(open.group),
                     NotShownYet::Asked => None,

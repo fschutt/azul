@@ -415,11 +415,11 @@ fn apply_emits_log_appended_to_every_admin_and_the_subjects_devices() {
         );
         assert!(effects.applied);
     }
-    // Every op of the table is among them.
+    // Every op of the table is among them, but for the one that carries an order: its notice is the one of that order
+    // (`carry_tests`).
     let seen: BTreeSet<OpName> = expected.iter().map(|(op, _, _)| *op).collect();
-    for op in OpName::ALL {
-        assert!(seen.contains(&op), "{op} has a case");
-    }
+    let all: BTreeSet<OpName> = OpName::ALL.into_iter().collect();
+    assert_eq!(&all - &seen, BTreeSet::from([OpName::OrderCarry]));
 }
 
 #[test]
@@ -1565,6 +1565,7 @@ fn apply_of_a_witness_that_does_not_fit_the_chain_is_not_applied() {
         hash: hash(0x42),
         epoch: RestoreEpoch::ZERO,
         at: at(5_000),
+        order: hash(0x42),
     };
     let other_op = |n: u8| Op::GroupCreate {
         group: group(n),
@@ -1660,6 +1661,7 @@ fn genesis_is_the_first_entry_and_only_the_first_entry() {
         hash: hash(1),
         epoch: RestoreEpoch::ZERO,
         at: at(10),
+        order: hash(1),
     };
     let effects = apply(
         &mut empty,

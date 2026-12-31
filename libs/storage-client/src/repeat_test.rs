@@ -243,9 +243,10 @@ fn asks_to_wait(why: WhyWait) -> Refusal {
 
 /// The verbs of this client that change nothing. A person who opens a folder while the servers choose a
 /// new leader has done nothing that could have happened twice.
-const READS: [Verb; 6] = [
+const READS: [Verb; 7] = [
     Verb::Ping,
     Verb::MapGet,
+    Verb::RestoreGet,
     Verb::ObjectGet,
     Verb::ObjectList,
     Verb::HeadGet,

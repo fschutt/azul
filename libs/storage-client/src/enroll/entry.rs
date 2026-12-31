@@ -2,16 +2,17 @@
 
 use std::{collections::BTreeSet, ops::Deref};
 
+use azlin_chain::ChainRefusal;
 use azlin_keys::strong::{names::NamesKey, person::WrapName, KeyBundle};
 use azlin_regbase::{
     document_verifier, CosignedBy, Cosigner, DocumentKey, Fits, Place, ReadList, SignatureSet,
 };
 use azlin_seams::{AccountId, ChainSeq, DeviceId, Entropy, Hash48, RestoreEpoch, Span, Stamp};
 use azlin_teamlog::{
-    admit, apply, canonical_of, check_change, entry_bytes, entry_hash, read_entry,
-    verify_signatures, BadChange, DecodedEntry, Device, EntryCodec, Gives, Invalid, Op,
-    PasskeyParty, RawEntry, Refusal, SentEntry, Signer, TeamState, TooLong, TrustedKeys,
-    TEAM_LOG_DOMAIN,
+    admit, apply, canonical_of, check_change, entry_bytes, entry_hash, how_it_goes, if_sent,
+    read_entry, verify_signatures, BadChange, CarriedOrder, DecodedEntry, Device, EntryCodec,
+    Gives, IfSent, Invalid, Op, PasskeyParty, Proposal, RawEntry, Refusal, SentEntry, Signer,
+    TeamState, TooLong, TrustedKeys, TEAM_LOG_DOMAIN,
 };
 use azlin_wire::{
     values::{List, SealedNames, Setting, Signatures, TeamEntryBytes},
@@ -141,6 +142,16 @@ impl LogEnd {
             None
         }
     }
+
+    /// Behind an older end a device signs only what takes away and counts at once.
+    const fn lets(self, order: Gives) -> Result<(), NoEntry> {
+        match (self, order) {
+            (LogEnd::Older, Gives::Gives) => Err(NoEntry::LogOld),
+            (LogEnd::JustNow, Gives::Gives | Gives::Takes) | (LogEnd::Older, Gives::Takes) => {
+                Ok(())
+            }
+        }
+    }
 }
 
 impl<'a> Inside<'a> {
@@ -214,12 +225,59 @@ impl<'a> Inside<'a> {
         Signed::tried(&self.log, self.end, entries, self.now)
     }
 
+    /// Asks the rules about an order that several people sign: what would happen if it went to the servers now. The log may have
+    /// gone on since it was made, and the answer says how it has to go then.
+    pub(super) fn if_sent(&self, order: &TeamEntry) -> Result<IfSent, NoEntry> {
+        let raw = as_read(order)?;
+        // First whether it still counts, and then the signatures and the passkeys. Example: Anna has taken the passkey out of her list
+        // that she has used for the order. It helps her more to hear that the account has changed than that this passkey is not in it.
+        how_it_goes(&self.log, &raw, self.now)?;
+        check_change(&self.log, std::slice::from_ref(&raw), self.now)?;
+        let sent = if_sent(&self.log, &proposal(&self.log, &raw)?, self.now)?;
+        self.end.lets(sent.gives)?;
+        Ok(sent)
+    }
+
+    /// Puts an order that several people have signed into an entry of this device, behind everything that was read. Its bytes, the
+    /// signatures of all of them and the passkeys stay as they are.
+    ///
+    /// Example: Anna and Bob have signed that Carol becomes an admin, and meanwhile a trainee was invited. Bob's laptop signs an
+    /// entry behind the invitation, with their order in it.
+    pub(super) fn carry(
+        &self,
+        order: &TeamEntry,
+        ent: &mut dyn Entropy,
+    ) -> Result<Signed, NoEntry> {
+        let carried =
+            CarriedOrder::read(order.entry.as_bytes()).map_err(|_| Refusal::BadSignature)?;
+        let first = carried.signed_first().ok_or(Refusal::BadSignature)?;
+        let signatures = SignatureSet::from_bytes(order.signatures.as_bytes())
+            .map_err(|_| Refusal::BadSignature)?;
+        let mut signers = vec![Cosigner {
+            by: first,
+            signatures,
+        }];
+        signers.extend_from_slice(order.cosigners.as_slice());
+        let names = carried.says().names;
+        let entry = Spot::after(&self.log)?.entry(
+            Signer::Device(self.me.id()),
+            self.signs_at,
+            Op::OrderCarry { order: carried },
+            names,
+        )?;
+        let signatures = signs(&self.me.signing_key()?, &entry, ent)?;
+        self.tried(vec![TeamEntry {
+            entry: TeamEntryBytes::new(entry).ok_or(TooLong)?,
+            signatures: Signatures::new(signatures.as_bytes().to_vec()).ok_or(TooLong)?,
+            cosigners: List::new(signers).ok_or(TooLong)?,
+            passkeys: order.passkeys.clone(),
+            names: order.names.clone(),
+        }])
+    }
+
     /// For what gives somebody something without asking the rules: a key, or a signature beside his.
     fn is_read_just_now(&self) -> Result<(), NoEntry> {
-        match self.end {
-            LogEnd::JustNow => Ok(()),
-            LogEnd::Older => Err(NoEntry::LogOld),
-        }
+        self.end.lets(Gives::Gives)
     }
 
     /// Signs one order and does not ask the rules yet. It is for an order that other people sign beside this device: with the
@@ -389,17 +447,12 @@ impl Signed {
             .iter()
             .map(as_read)
             .collect::<Result<Vec<RawEntry>, Refusal>>()?;
+        stands_next(log, &raw)?;
         check_change(log, &raw, now)?;
-        let checks = document_verifier();
-        let trusted = TrustedKeys::none().with_passkeys_of(PasskeyParty::of_our_apps());
         let mut after = log.clone();
         for entry in &raw {
-            let proposal = verify_signatures(&after, entry, &checks, &trusted, &EntryCodec)?;
-            let admitted = admit(&after, &proposal, now)?;
-            match (end, admitted.gives()) {
-                (LogEnd::Older, Gives::Gives) => return Err(NoEntry::LogOld),
-                (LogEnd::JustNow, Gives::Gives | Gives::Takes) | (LogEnd::Older, Gives::Takes) => {}
-            }
+            let admitted = admit(&after, &proposal(&after, entry)?, now)?;
+            end.lets(admitted.gives())?;
             if !apply(&mut after, admitted).applied {
                 // `admit` and `apply` disagree. The key must not be sealed for a log that nobody will have.
                 let why = "an entry that was let in changes nothing";
@@ -408,6 +461,42 @@ impl Signed {
         }
         Ok(Signed { entries, after })
     }
+}
+
+/// The entry with its signatures and passkeys checked, as every server and every other device checks them.
+fn proposal(log: &TeamState, entry: &RawEntry) -> Result<Proposal, Refusal> {
+    let checks = document_verifier();
+    let trusted = TrustedKeys::none().with_passkeys_of(PasskeyParty::of_our_apps());
+    verify_signatures(log, entry, &checks, &trusted, &EntryCodec)
+}
+
+/// Whether the first of these entries stands directly behind the end of the log.
+///
+/// The rules ask that too, but they look at the signatures and the passkeys first. Example: Anna has signed an order on her laptop, and before she confirms
+/// it, she takes that passkey out of the list on her phone. The rules would say "this passkey is not in the list". It helps her more to hear that the
+/// account has changed: the order is made again, and another passkey of hers confirms it.
+fn stands_next(log: &TeamState, entries: &[RawEntry]) -> Result<(), Refusal> {
+    // The first entry of an account and an entry of another account are for the rules, and so is a log with no place left.
+    let (Some(first), Some(last)) = (entries.first(), log.head()) else {
+        return Ok(());
+    };
+    let Some(expected) = log.tip().next_seq() else {
+        return Ok(());
+    };
+    if first.account != log.account() {
+        return Ok(());
+    }
+    if first.seq != expected {
+        let got = first.seq;
+        return Err(Refusal::Chain(ChainRefusal::Gap { expected, got }));
+    }
+    if first.prev != last.hash {
+        return Err(Refusal::Chain(ChainRefusal::WrongPrev {
+            expected: last.hash,
+            got: first.prev,
+        }));
+    }
+    Ok(())
 }
 
 /// The entry with one more signature: this device signs the same bytes as everybody who has signed before.
@@ -455,13 +544,14 @@ pub(super) struct Spot {
 }
 
 impl Spot {
-    /// The first place of a new log.
-    pub(super) const fn first(account: AccountId) -> Spot {
+    /// The first place of a new log. `after` is the newest restore of the storage: every entry names the one after which it was
+    /// written, and the first entry of a new account does too.
+    pub(super) const fn first(account: AccountId, after: RestoreEpoch) -> Spot {
         Spot {
             account,
             seq: ChainSeq::MIN,
             prev: Hash48::ZERO,
-            epoch: RestoreEpoch::ZERO,
+            epoch: after,
         }
     }
 
@@ -546,6 +636,8 @@ pub enum Shown {
 }
 
 /// What the log says about the entry `mine` that a server says it took at `said`.
+///
+/// `mine` is the hash of the entry that this device has sent. When that one carries an order, the order has another hash.
 ///
 /// `read` is what this device has read of the log. It holds only entries that stand under a signed head: an entry that
 /// a server merely answers with is not in it.

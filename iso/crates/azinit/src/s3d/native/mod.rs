@@ -50,6 +50,7 @@ pub mod proofs;
 pub mod refresh;
 pub mod reply;
 pub mod requests;
+mod restores;
 pub mod retention;
 pub mod room;
 #[cfg(target_os = "linux")]

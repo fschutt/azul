@@ -621,11 +621,22 @@ pub struct NodeCheck {
     pub name: String,
     /// The map epoch the node holds.
     pub epoch: Option<u64>,
-    /// The sampled chunks.
+    /// The sampled chunks, those with a fault first.
     pub chunks: Vec<ChunkCheck>,
+    /// So many more were checked and are fine. An answer has room for 1 MiB, and a deep check reads thousands of chunks.
+    #[serde(default)]
+    pub also_fine: u64,
     pub health: PgHealth,
     /// What the node could not do (a placement group it could not list, ...).
     pub errors: Vec<String>,
+}
+
+impl NodeCheck {
+    /// How many chunks the node checked.
+    #[must_use]
+    pub fn checked(&self) -> u64 {
+        self.also_fine.saturating_add(self.chunks.len() as u64)
+    }
 }
 
 /// A disk's SMART warning, from the hourly `disk_health` rows.
@@ -784,6 +795,7 @@ pub fn assess(input: &CheckInput) -> Assessment {
 
     // the sampled chunks
     let chunks: Vec<&ChunkCheck> = input.nodes.iter().flat_map(|n| n.chunks.iter()).collect();
+    let checked: u64 = input.nodes.iter().map(NodeCheck::checked).sum();
     let red: Vec<String> = chunks
         .iter()
         .filter(|c| c.level() == Level::Red)
@@ -795,11 +807,11 @@ pub fn assess(input: &CheckInput) -> Assessment {
         rows.push(row(
             "chunks",
             Level::Red,
-            format!("{} of {} sampled chunks failed their check", red.len(), chunks.len()),
+            format!("{} of {checked} sampled chunks failed their check", red.len()),
             &format!("Short of 4 shards, or parity or hashes that do not match: {}.", some(&red)),
             "The node replaced the shards it could rebuild; run the check again. A chunk short of 4 shards comes back from the off-site copy.",
         ));
-    } else if chunks.is_empty() {
+    } else if checked == 0 {
         // K5: no sample verifies nothing
         rows.push(row(
             "chunks",
@@ -813,8 +825,7 @@ pub fn assess(input: &CheckInput) -> Assessment {
             "chunks",
             Level::Amber,
             format!(
-                "{} sampled chunks verified, {amber} with a shard missing, {fixed} shards replaced",
-                chunks.len()
+                "{checked} sampled chunks verified, {amber} with a shard missing, {fixed} shards replaced"
             ),
             "Every chunk could be read and matched its hashes; the missing shards are being rebuilt.",
             "Nothing to do unless it stays: `azctl repair status` shows the backlog.",
@@ -824,8 +835,7 @@ pub fn assess(input: &CheckInput) -> Assessment {
             "chunks",
             Level::Green,
             format!(
-                "{} sampled chunks verified: all 6 shards, parity and hashes match",
-                chunks.len()
+                "{checked} sampled chunks verified: all 6 shards, parity and hashes match"
             ),
             "Each node read every shard of its samples, recomputed the parity and checked the chunk's hash.",
             "",

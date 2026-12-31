@@ -1,12 +1,17 @@
 //! Whoever is full can still delete, and nobody stores a file with that.
 
+use std::collections::HashMap;
+
 use azlin_proto::contract4::native::Status;
-use azlin_proto::control::{Bucket as Row, ReadOnlyWhy};
+use azlin_proto::control::{Bucket as OldRow, ControlSnapshot, ReadOnlyWhy};
 use azlin_proto::raft::{ObjectMeta, Proof, RaftResponse, Sure};
+use azlin_proto::units::Days;
 use azlin_regbase::LeaderTime;
 use azlin_registry::dispatch::sync::{HeadDone, OrderDone, OrderSays, SyncReply};
+use azlin_registry::rows::{AccountRow, AccountState, Holds};
 use azlin_registry::sync_rows::HeadPlace;
-use azlin_seams::Epoch;
+use azlin_registry::{Change, RegistryStore};
+use azlin_seams::{ByteCount, Epoch};
 use azlin_wire::bad::Bad;
 use azlin_wire::head::Header;
 use azlin_wire::ids::{Again, HeadHash, HeadNumber, ObjectName};
@@ -22,8 +27,9 @@ use super::super::names::Place;
 use super::super::test_bed::{name_of, new_head, pack, part, record, row, Bed, ALICE, HERS, NOW};
 use super::*;
 use crate::s3d::meta::db::MetaDb;
+use crate::s3d::meta::registry::SqlRegistry;
 use crate::s3d::placed::tests::{MemMeta, ROOMY};
-use crate::s3d::{seal_entry, LeaderView};
+use crate::s3d::{seal_entry, LeaderView, SealRefusal};
 
 const MIB: u64 = 1 << 20;
 const PLAN: u64 = 1 << 30;
@@ -46,8 +52,8 @@ async fn deletes_and_goes_on(case: Case) {
     let alice = bed.laptop().await;
     let (old, new) = (pack(50_000), pack(40_000));
     let plan = |bytes| {
-        let plan = ByteSize::new(bytes);
-        bed.desk.change(&ALICE, |row| row.quota_bytes = plan);
+        let plan = ByteCount::new(bytes);
+        bed.desk.change(&ALICE, |row| row.quota = plan);
     };
     let (file, _) = bed.store(&alice, HERS, &old).await;
     let full = old.len() as u64;
@@ -100,7 +106,11 @@ async fn deletes_and_goes_on(case: Case) {
         Case::Full => {}
         Case::FullAndUnpaid | Case::OverItsPlanAndUnpaid => {
             // somebody pays again
-            bed.desk.change(&ALICE, |row| row.read_only = false);
+            bed.desk.change(&ALICE, |row| {
+                row.state = AccountState::Writable;
+                row.holds = row.holds.without(ReadOnlyWhy::Unpaid);
+                row.held = None;
+            });
             plan(full);
         }
     }
@@ -135,7 +145,7 @@ async fn a_file_pack_of_a_full_account_is_refused_before_its_body() {
     bed.store(&alice, HERS, &old).await;
     let full = old.len() as u64;
     bed.desk
-        .change(&ALICE, |row| row.quota_bytes = ByteSize::new(full));
+        .change(&ALICE, |row| row.quota = ByteCount::new(full));
     let entries = bed.desk.entries();
     let new = pack(1_000);
     let breaks = Some(Broke::Wrong(Bad::CutOff));
@@ -151,48 +161,87 @@ async fn a_file_pack_of_a_full_account_is_refused_before_its_body() {
     assert_eq!(bed.desk.entries(), entries);
 }
 
-fn paid() -> Row {
-    Row {
-        quota_bytes: ByteSize::new(PLAN),
+fn paid() -> AccountRow {
+    AccountRow {
+        quota: ByteCount::new(PLAN),
         ..row(&ALICE)
     }
 }
 
-fn unpaid() -> Row {
-    Row {
-        read_only: true,
-        read_only_reason: ReadOnlyWhy::Unpaid,
+/// Nobody pays for it any more, and `held` is what it had on that day.
+fn unpaid(held: Option<u64>) -> AccountRow {
+    AccountRow {
+        state: AccountState::ReadOnly,
+        holds: Holds::empty().with(ReadOnlyWhy::Unpaid).unwrap(),
+        held: held.map(ByteCount::new),
         ..paid()
     }
 }
 
-/// The line with which the leader logs an entry that another node proposed.
-fn logged(db: &MetaDb, row: &Row, held: Option<u64>, entry: RaftRequest) -> (RaftRequest, u64) {
-    let rows = ControlSnapshot {
-        buckets: vec![row.clone()],
-        ..ControlSnapshot::default()
-    };
-    let frozen_bytes = held.map(|held| (row.name.clone(), held));
+/// What the leader logs when another node proposes `entry`. The control database has no row for an account of this protocol.
+fn sealed(db: &MetaDb, entry: RaftRequest) -> Result<RaftRequest, SealRefusal> {
+    sealed_by(db, &ControlSnapshot::default(), entry)
+}
+
+fn sealed_by(
+    db: &MetaDb,
+    rows: &ControlSnapshot,
+    entry: RaftRequest,
+) -> Result<RaftRequest, SealRefusal> {
     let leader = LeaderView {
         db,
-        snap: &rows,
-        frozen_bytes: &frozen_bytes.into_iter().collect(),
-        now: 1_000,
+        snap: rows,
+        frozen_bytes: &HashMap::new(),
+        now: NOW as i64,
         sure: Sure::Agreed,
         me: 1,
         group_speaks_6: false,
     };
-    let mut entry = seal_entry(&leader, entry, 2, None).unwrap();
-    let line = match entry.quota_mut() {
-        Some((_, QuotaCheck::Enforce(StoredBytes(line)))) => *line,
-        other => panic!("{other:?}"),
-    };
-    (entry, line)
+    seal_entry(&leader, entry, 2, None)
 }
 
-fn line_of(row: &Row, held: Option<u64>, entry: RaftRequest) -> u64 {
-    let db = MetaDb::open_memory().unwrap();
-    logged(&db, row, held, entry).1
+fn has(db: &MetaDb, row: AccountRow) {
+    let mut rows = SqlRegistry::new(&db.conn);
+    rows.commit(&[Change::PutAccount(row)]).unwrap();
+}
+
+fn line_in(entry: &mut RaftRequest) -> u64 {
+    match entry.quota_mut() {
+        Some((_, QuotaCheck::Enforce(StoredBytes(line)))) => *line,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The most bytes that the account may have after the entry, as the leader writes it into the entry. The account has a file of
+/// `stored` bytes.
+fn line_with(row: &AccountRow, stored: u64, entry: RaftRequest) -> Result<u64, SealRefusal> {
+    let group = MemMeta::new();
+    group.with_db(|db| has(db, row.clone()));
+    if stored > 0 {
+        fills(&group, stored);
+    }
+    let sealed = group.with_db(|db| sealed(db, entry));
+    sealed.map(|mut entry| line_in(&mut entry))
+}
+
+fn line_of(row: &AccountRow, entry: RaftRequest) -> u64 {
+    line_with(row, 0, entry).unwrap()
+}
+
+/// The account has a file of so many bytes.
+fn fills(group: &MemMeta, bytes: u64) {
+    let file = RaftRequest::Put {
+        bucket: ALICE.to_string(),
+        key: key(&name_of(&pack(10))),
+        meta: ObjectMeta {
+            size: ByteSize::new(bytes),
+            ..ObjectMeta::default()
+        },
+        if_match: None,
+        if_none_match_any: false,
+        quota: ROOMY,
+    };
+    assert!(matches!(group.apply(&file), RaftResponse::Written { .. }));
 }
 
 fn commit(bucket: &str, key: &str, size: u64) -> RaftRequest {
@@ -235,9 +284,9 @@ fn key(name: &ObjectName) -> String {
 fn a_file_gets_no_allowance_whatever_the_node_says() {
     let alice = ALICE.to_string();
     let entry = key(&part("log/1"));
-    assert_eq!(line_of(&paid(), None, commit(&alice, &entry, 1)), MORE);
+    assert_eq!(line_of(&paid(), commit(&alice, &entry, 1)), MORE);
     let most = commit(&alice, &entry, INDEX_OBJECT_MAX);
-    assert_eq!(line_of(&paid(), None, most), MORE);
+    assert_eq!(line_of(&paid(), most), MORE);
 
     let file = key(&name_of(&pack(10)));
     let drop = format!("s/{HERS}/.azlin/drop/{0}/{0}", "d1".repeat(16));
@@ -249,13 +298,11 @@ fn a_file_gets_no_allowance_whatever_the_node_says() {
         &drop,
         &no_name,
     ] {
-        let line = line_of(&paid(), None, commit(&alice, key, 1));
+        let line = line_of(&paid(), commit(&alice, key, 1));
         assert_eq!(line, PLAN, "{key}");
-        // an unpaid account has its old line for these: the lower of its plan and of what it held and 64 MiB
-        let line = line_of(&unpaid(), Some(10), commit(&alice, key, 1));
-        assert_eq!(line, 10 + INDEX_ALLOWANCE, "{key}");
-        let line = line_of(&unpaid(), Some(2 * PLAN), commit(&alice, key, 1));
-        assert_eq!(line, PLAN, "{key}");
+        // an unpaid account takes none of these
+        let line = line_with(&unpaid(Some(10)), 10, commit(&alice, key, 1));
+        assert!(matches!(line, Err(SealRefusal::Refused(_))), "{key}");
     }
     // Old messages that were packed go out of the metadata, so a full account may do that. Their pack has the name of a
     // pack, and its mark says what it is.
@@ -264,76 +311,106 @@ fn a_file_gets_no_allowance_whatever_the_node_says() {
         if let RaftRequest::Commit { meta, .. } = &mut entry {
             meta.etag = format!("{mark}-{}", "ab".repeat(32));
         }
-        line_of(&paid(), None, entry)
+        line_of(&paid(), entry)
     };
     assert_eq!((marked("records"), marked("pack")), (MORE, PLAN));
     let too_long = commit(&alice, &entry, INDEX_OBJECT_MAX + 1);
-    assert_eq!(line_of(&paid(), None, too_long), PLAN);
-    // the same key in a bucket of the old door
-    let old = Row {
-        name: "d-a".to_string(),
-        ..paid()
-    };
-    assert_eq!(line_of(&old, None, commit("d-a", &entry, 1)), PLAN);
-    assert_eq!(line_of(&old, None, open("d-a", 1, 1, ANY)), PLAN);
+    assert_eq!(line_of(&paid(), too_long), PLAN);
 
     // Without a name there is only the word of the node. It wins room for one entry, and no more than that.
-    assert_eq!(line_of(&paid(), None, open(&alice, 1, 1, ANY)), MORE);
-    assert_eq!(line_of(&paid(), None, open(&alice, 1, 1, PLAN)), PLAN);
-    assert_eq!(line_of(&paid(), None, open(&alice, 1, 1, 7)), PLAN);
+    assert_eq!(line_of(&paid(), open(&alice, 1, 1, ANY)), MORE);
+    assert_eq!(line_of(&paid(), open(&alice, 1, 1, PLAN)), PLAN);
+    assert_eq!(line_of(&paid(), open(&alice, 1, 1, 7)), PLAN);
     let long = open(&alice, 1, INDEX_OBJECT_MAX + 1, ANY);
-    assert_eq!(line_of(&paid(), None, long), PLAN);
+    assert_eq!(line_of(&paid(), long), PLAN);
 }
 
-/// What an unpaid account held counts, and not its plan. As long as nobody has written that down, there is no line
-/// from which the little more could begin.
+/// The same key in a bucket of the old door is a file like every other. Its row is in the control database.
+#[test]
+fn an_old_bucket_gets_no_allowance_by_a_name_of_this_protocol() {
+    let bucket = OldRow {
+        name: "d-a".to_string(),
+        block_id: 1,
+        quota_bytes: ByteSize::new(PLAN),
+        read_only: false,
+        canary: false,
+        created_at: 0,
+        deleted_at: None,
+        retention_days: Days::new(14),
+        lockdown_until: None,
+        ban_until: None,
+        read_only_reason: ReadOnlyWhy::default(),
+    };
+    let rows = ControlSnapshot {
+        buckets: vec![bucket],
+        ..ControlSnapshot::default()
+    };
+    let db = MetaDb::open_memory().unwrap();
+    let entry = key(&part("log/1"));
+    for entry in [commit("d-a", &entry, 1), open("d-a", 1, 1, ANY)] {
+        let mut entry = sealed_by(&db, &rows, entry).unwrap();
+        assert_eq!(line_in(&mut entry), PLAN);
+    }
+}
+
+/// The group has not read of the account. RED when the entry gets the line that the node has proposed: any node then stores
+/// something that belongs to nobody, and that nobody pays for or deletes.
+#[test]
+fn nothing_is_stored_for_an_account_that_the_group_does_not_know() {
+    let entry = key(&part("log/1"));
+    let db = MetaDb::open_memory().unwrap();
+    let alice = ALICE.to_string();
+    for entry in [commit(&alice, &entry, 1), open(&alice, 1, 1, 7)] {
+        let said = sealed(&db, entry);
+        assert!(matches!(said, Err(SealRefusal::Refused(_))), "{said:?}");
+    }
+}
+
+/// What an unpaid account held counts, and not its plan. As long as nobody has written that down, it held nothing. RED when
+/// the line is then "what it has now": it grows with every entry, and there is no end.
 #[test]
 fn an_unpaid_account_has_the_line_of_the_day_it_was_frozen() {
     let alice = ALICE.to_string();
     let entry = || commit(&alice, &key(&part("log/1")), 1);
     for held in [0, PLAN, 2 * PLAN] {
-        let line = held + INDEX_ALLOWANCE;
-        assert_eq!(line_of(&unpaid(), Some(held), entry()), line);
+        let (row, line) = (unpaid(Some(held)), held + INDEX_ALLOWANCE);
+        assert_eq!(line_with(&row, held, entry()).unwrap(), line);
         let session = open(&alice, 1, 1, ANY);
-        assert_eq!(line_of(&unpaid(), Some(held), session), line);
-        assert_eq!(line_of(&unpaid(), Some(held), open(&alice, 1, 1, 7)), 7);
+        assert_eq!(line_with(&row, held, session).unwrap(), line);
+        assert_eq!(line_with(&row, held, open(&alice, 1, 1, 7)).unwrap(), 7);
     }
-    assert_eq!(line_of(&unpaid(), None, entry()), PLAN);
-    // in this state it takes no entries at all, so it gets nothing for them
-    let moving = Row {
-        read_only_reason: ReadOnlyWhy::Moving,
-        ..unpaid()
+    let forgotten = line_with(&unpaid(None), PLAN, entry());
+    assert_eq!(forgotten.unwrap(), INDEX_ALLOWANCE);
+    // in this state it takes no entries at all
+    let moving = AccountRow {
+        holds: Holds::empty().with(ReadOnlyWhy::Moving).unwrap(),
+        ..unpaid(Some(PLAN))
     };
-    assert_eq!(line_of(&moving, Some(PLAN), entry()), PLAN);
+    let moving = line_with(&moving, PLAN, entry());
+    assert!(matches!(moving, Err(SealRefusal::Refused(_))), "{moving:?}");
     // and an account without a plan stores nothing
-    let none = Row {
-        quota_bytes: ByteSize::new(0),
+    let none = AccountRow {
+        quota: ByteCount::ZERO,
         ..paid()
     };
-    assert_eq!(line_of(&none, None, entry()), 0);
-    assert_eq!(line_of(&none, None, open(&alice, 1, 1, ANY)), 0);
+    assert_eq!(line_of(&none, entry()), 0);
+    assert_eq!(line_of(&none, open(&alice, 1, 1, ANY)), 0);
 }
 
-/// A guest has a limit of his own, and it is the one that counts for him.
+/// Nobody can say to whom the bytes of somebody's share belong who has none in this account. RED when such an entry gets the
+/// line of the owner.
 #[test]
 fn a_guest_gets_no_allowance() {
     let alice = ALICE.to_string();
-    let rows = ControlSnapshot {
-        buckets: vec![paid()],
-        ..ControlSnapshot::default()
-    };
-    let entry = commit(&alice, &key(&part("log/1")), 1);
-    assert_eq!(
-        of_entry(&entry, &rows, 0, None),
-        Some(StoredBytes(MORE)),
-        "of the owner"
-    );
+    let db = MetaDb::open_memory().unwrap();
+    has(&db, paid());
     let charged = RaftRequest::Charged {
         share: "s_1".to_string(),
         cap_bytes: 5,
-        inner: Box::new(entry),
+        inner: Box::new(commit(&alice, &key(&part("log/1")), 1)),
     };
-    assert_eq!(of_entry(&charged, &rows, 0, None), None);
+    let said = sealed(&db, charged);
+    assert!(matches!(said, Err(SealRefusal::Refused(_))), "{said:?}");
 }
 
 /// Forty entries of 2 MiB come at the same time to an account that is full. Each fits alone. RED when the node
@@ -344,18 +421,8 @@ fn the_allowance_is_given_once() {
     let fits = (INDEX_ALLOWANCE / (2 * MIB)) as usize;
     let filled = || {
         let group = MemMeta::new();
-        let file = RaftRequest::Put {
-            bucket: alice.clone(),
-            key: key(&name_of(&pack(10))),
-            meta: ObjectMeta {
-                size: ByteSize::new(PLAN),
-                ..ObjectMeta::default()
-            },
-            if_match: None,
-            if_none_match_any: false,
-            quota: ROOMY,
-        };
-        assert!(matches!(group.apply(&file), RaftResponse::Written { .. }));
+        group.with_db(|db| has(db, paid()));
+        fills(&group, PLAN);
         group
     };
     // before they are sent
@@ -363,7 +430,7 @@ fn the_allowance_is_given_once() {
     let mut taken = 0;
     for session in 0..40 {
         let ask = open(&alice, session, 2 * MIB, ANY);
-        let ask = group.with_db(|db| logged(db, &paid(), None, ask).0);
+        let ask = group.with_db(|db| sealed(db, ask)).unwrap();
         match group.apply(&ask) {
             RaftResponse::Ok => taken += 1,
             said => assert_eq!(said, RaftResponse::QuotaExceeded),
@@ -385,7 +452,7 @@ fn the_allowance_is_given_once() {
                 if_none_match_any: false,
                 quota: ROOMY,
             };
-            group.with_db(|db| logged(db, &paid(), None, entry).0)
+            group.with_db(|db| sealed(db, entry)).unwrap()
         })
         .collect();
     let said = entries.iter().map(|entry| group.apply(entry));

@@ -147,6 +147,8 @@ pub struct NodeCheckBody {
     pub name: String,
     pub epoch: Option<u64>,
     pub chunks: Vec<ChunkBody>,
+    /// So many more were checked and are fine. A long check does not list them.
+    pub also_fine: u64,
     pub health: HealthBody,
     pub errors: Vec<String>,
 }
@@ -522,7 +524,7 @@ fn check_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 verdict.push(quiet(when));
             }
             body.add_child(hrow("gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px;", verdict));
-            let chunks: usize = d.nodes.iter().map(|n| n.chunks.len()).sum();
+            let chunks: u64 = d.nodes.iter().map(|n| n.also_fine.saturating_add(n.chunks.len() as u64)).sum();
             body.add_child(hrow(
                 "gap: 18px; flex-wrap: wrap; padding: 4px 0px;",
                 vec![

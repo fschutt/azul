@@ -152,9 +152,10 @@ impl Shown {
 /// A file that the disks give in three pieces of this length.
 async fn three_pieces(length: usize) -> mpsc::Receiver<Read> {
     let (disks, pieces) = mpsc::channel(3);
+    let piece = Bytes::from(vec![0; length]);
     for _ in 0..3 {
-        let piece = Bytes::from(vec![7; length]);
-        disks.send(Ok(piece)).await.expect("there is room");
+        let piece = Ok(piece.clone());
+        disks.send(piece).await.expect("there is room");
     }
     pieces
 }

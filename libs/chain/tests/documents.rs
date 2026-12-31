@@ -46,6 +46,7 @@ fn team_head() -> TeamHead {
             restores: epoch(2),
         },
         state: hash_of_fill(0x33),
+        times: hash_of_fill(0x3a),
         signed: at(NOON),
     }
 }
@@ -59,6 +60,7 @@ fn space_head(log: SpaceLog) -> SpaceHead {
             hash: hash_of_fill(0x22),
             restores: epoch(2),
         },
+        times: hash_of_fill(0x3a),
         log,
         signed: at(NOON),
     }
@@ -128,13 +130,15 @@ fn one_form<T: Document + PartialEq + std::fmt::Debug>(document: &T, bytes: &[u8
 #[test]
 fn the_head_of_a_team_log_has_these_bytes() {
     let bytes = joined(&[
-        &[0xa6, 0x01],
+        &[0xa7, 0x01],
         &id(0x11),
         &[0x02, 0x18, 57, 0x03],
         &hash(0x22),
         &[0x04, 0x02, 0x05],
         &hash(0x33),
         &[0x06],
+        &hash(0x3a),
+        &[0x07],
         &NOON_BYTES,
     ]);
     one_form(&team_head(), &bytes, "azlin-team-head-v1");
@@ -143,20 +147,22 @@ fn the_head_of_a_team_log_has_these_bytes() {
 #[test]
 fn the_head_of_a_space_has_these_bytes() {
     let before = joined(&[
-        &[0xa7, 0x01],
+        &[0xa8, 0x01],
         &id(0x11),
         &[0x02],
         &id(0x44),
         &[0x03, 0x09, 0x04],
         &hash(0x22),
         &[0x05, 0x02, 0x06],
+        &hash(0x3a),
+        &[0x07],
     ]);
     // A list: the number of the case, the entry as a map of number and hash, the restore.
     let with_an_entry = joined(&[
         &before,
         &[0x83, 0x02, 0xa2, 0x01, 0x18, 41, 0x02],
         &hash(0x55),
-        &[0x03, 0x07],
+        &[0x03, 0x08],
         &NOON_BYTES,
     ]);
     one_form(
@@ -166,7 +172,7 @@ fn the_head_of_a_space_has_these_bytes() {
     );
     // Without an entry only the restore stands beside the number of the case: the first entry always gets the number 1.
     let never = SpaceLog::Never { restores: epoch(3) };
-    let without = joined(&[&before, &[0x82, 0x01, 0x03, 0x07], &NOON_BYTES]);
+    let without = joined(&[&before, &[0x82, 0x01, 0x03, 0x08], &NOON_BYTES]);
     one_form(&space_head(never), &without, "azlin-space-head-v1");
 }
 
@@ -778,10 +784,14 @@ fn nobody_signs_a_hash_of_zeros() {
     let none = hash_of_fill(0);
     let mut state = team_head();
     state.state = none;
+    let mut times = team_head();
+    times.times = none;
     let mut place = team_head();
     place.place.hash = none;
     let mut list = space_head(entry_41());
     list.place.hash = none;
+    let mut list_times = space_head(entry_41());
+    list_times.times = none;
     let files = space_head(SpaceLog::At {
         entry: LastEntry {
             number: number(41),
@@ -797,8 +807,10 @@ fn nobody_signs_a_hash_of_zeros() {
     log.ends[1].end.running = none;
     let written = [
         state.text(),
+        times.text(),
         place.text(),
         list.text(),
+        list_times.text(),
         files.text(),
         time_without.text(),
         log.text(),
@@ -810,9 +822,11 @@ fn nobody_signs_a_hash_of_zeros() {
     let refused = Err(NoDocument::NotAllowed);
     let team = |fill| TeamHead::read(&without_hash(&team_head(), fill)).map(|_| ());
     assert_eq!(team(0x33), refused);
+    assert_eq!(team(0x3a), refused);
     assert_eq!(team(0x22), refused);
     let space = |fill| SpaceHead::read(&without_hash(&space_head(entry_41()), fill)).map(|_| ());
     assert_eq!(space(0x22), refused);
+    assert_eq!(space(0x3a), refused);
     assert_eq!(space(0x55), refused);
     let read = SignedTime::read(&without_hash(&time(), 0x66)).map(|_| ());
     assert_eq!(read, refused);

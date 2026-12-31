@@ -5,8 +5,8 @@ use azlin_seams::{Hash48, RestoreEpoch};
 use azlin_space_log::body::{MOST_LISTED, MOST_PACKS};
 use azlin_space_log::testkit::{at, Person};
 use azlin_space_log::{
-    Before, Body, EntryName, EntryRef, Flaw, Kind, LogPoint, MakeError, NotTaken, Pack, Remembered,
-    Sealed, Unknown, Versions,
+    Before, Body, EntryName, EntryRef, Flaw, Kind, LogPoint, Losses, MakeError, NotTaken, Pack,
+    Remembered, Sealed, Unknown,
 };
 
 use crate::world::{number, World};
@@ -22,14 +22,14 @@ impl Parts {
         let value = decode(entry, &Limits::OBJECT).unwrap();
         let mut map = IntMap::new(&value).unwrap();
         Parts {
-            text: map.req_bytes(1).unwrap().to_vec(),
-            signatures: map.req_bytes(2).unwrap().to_vec(),
+            text: map.req_bytes(2).unwrap().to_vec(),
+            signatures: map.req_bytes(3).unwrap().to_vec(),
         }
     }
 
     /// The same entry with another number for its form.
     pub fn with_form(&self, form: u64) -> Vec<u8> {
-        self.with_field(1, Value::Uint(form))
+        whole(form, &self.text, &self.signatures)
     }
 
     /// The same entry with another value for one key of its text, or with one key more.
@@ -39,22 +39,30 @@ impl Parts {
         entries.retain(|(name, _)| *name != Value::Uint(key));
         entries.push((Value::Uint(key), value));
         let text = Value::Map(Map::from_entries(entries).unwrap());
-        let changed = Parts {
-            text: encode(&text, &Limits::OBJECT).unwrap(),
-            signatures: self.signatures.clone(),
-        };
-        with_signatures(&changed, &self.signatures)
+        whole(
+            FORM,
+            &encode(&text, &Limits::OBJECT).unwrap(),
+            &self.signatures,
+        )
     }
+}
+
+/// The form of an entry that every program writes today.
+const FORM: u64 = 2;
+
+fn whole(form: u64, text: &[u8], signatures: &[u8]) -> Vec<u8> {
+    let entry = IntMapBuilder::new()
+        .put(1, Value::Uint(form))
+        .put(2, Value::Bytes(text.to_vec()))
+        .put(3, Value::Bytes(signatures.to_vec()))
+        .build()
+        .unwrap();
+    encode(&entry, &Limits::OBJECT).unwrap()
 }
 
 /// An entry of this text with these signatures.
 pub fn with_signatures(parts: &Parts, signatures: &[u8]) -> Vec<u8> {
-    let entry = IntMapBuilder::new()
-        .put(1, Value::Bytes(parts.text.clone()))
-        .put(2, Value::Bytes(signatures.to_vec()))
-        .build()
-        .unwrap();
-    encode(&entry, &Limits::OBJECT).unwrap()
+    whole(FORM, &parts.text, signatures)
 }
 
 /// A field that this program does not know may change what the entry means. So the entry is not read without it.
@@ -63,12 +71,16 @@ fn a_field_that_nobody_knows_makes_an_entry_unreadable() {
     let mut world = World::new();
     let entry = world.anna_writes(1);
     let parts = Parts::of(world.log.bytes(&entry).unwrap());
-    let more = parts.with_field(99, Value::Uint(1));
-    let entry = world.log.add_bytes(number(1), more).unwrap();
-    assert_eq!(
-        world.look(&entry),
-        Err(NotTaken::NotKnown(Unknown::Unreadable))
-    );
+    let more = parts.with_field(13, Value::Uint(1));
+    // An entry of the form before this one had no word about what it takes away.
+    let older = parts.with_form(1);
+    for bytes in [more, older] {
+        let entry = world.log.add_bytes(number(1), bytes).unwrap();
+        assert_eq!(
+            world.look(&entry),
+            Err(NotTaken::NotKnown(Unknown::Unreadable))
+        );
+    }
 }
 
 fn sealed(what: u8) -> Sealed {
@@ -143,6 +155,23 @@ fn checkpoint(start: EntryRef, listed: Vec<Hash48>) -> Kind {
     }
 }
 
+fn change(taken: u64, of: u64) -> Kind {
+    Kind::Change {
+        rows: sealed(4),
+        losses: Losses {
+            taken,
+            ..Losses::none(of)
+        },
+    }
+}
+
+fn set_back(to: EntryRef) -> Kind {
+    Kind::SetBack {
+        to,
+        losses: Losses::none(0),
+    }
+}
+
 #[test]
 fn an_entry_that_makes_no_sense_is_not_made_and_not_read() {
     has_the_flaw(Flaw::NotAbove, |body| body.number = number(2));
@@ -173,6 +202,26 @@ fn an_entry_that_makes_no_sense_is_not_made_and_not_read() {
     });
     has_the_flaw(Flaw::ListedNotBefore, |body| {
         body.kind = checkpoint(an_entry_at(3, 1), vec![before(body)]);
+    });
+    has_the_flaw(Flaw::MoreThanThere, |body| body.kind = change(4, 3));
+    // The first entry of a space has nothing that it could take away.
+    has_the_flaw(Flaw::MoreThanThere, |body| {
+        body.before = Before::First;
+        body.kind = change(0, 1);
+    });
+    // The entry before has number 2. This is another one with that number, or one that comes later.
+    has_the_flaw(Flaw::SpeaksOfALaterOne, |body| {
+        body.kind = set_back(an_entry_at(2, 9));
+    });
+    has_the_flaw(Flaw::SpeaksOfALaterOne, |body| {
+        body.kind = Kind::Yes {
+            to: an_entry_at(3, 9),
+            passkey: None,
+        };
+    });
+    has_the_flaw(Flaw::SpeaksOfALaterOne, |body| {
+        body.before = Before::First;
+        body.kind = set_back(an_entry_at(1, 9));
     });
 }
 
@@ -218,8 +267,8 @@ fn an_entry_says_the_same_after_it_was_written_and_read() {
     world.people.let_in(&guest, 0);
     let first = world.anna_writes(1);
     let kinds = [
-        Kind::Change(Versions::None),
-        Kind::Change(Versions::Listed(sealed(1))),
+        change(0, 5),
+        change(5, 5),
         Kind::Compaction { origins: sealed(2) },
         checkpoint(first, Vec::new()),
     ];

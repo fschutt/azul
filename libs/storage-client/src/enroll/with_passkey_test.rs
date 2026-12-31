@@ -3,6 +3,7 @@
 
 use std::{collections::BTreeSet, time::Instant};
 
+use azlin_keys::strong::{KeyBundle, StrongKeys};
 use azlin_seams::{AccountKind, MemberId, Stamp};
 use azlin_teamlog::{PasskeyRefusal, Refusal, Role, A_DAY};
 use azlin_webauthn::{PasskeyAnswer, PasskeyQuestion, WebauthnError};
@@ -210,7 +211,30 @@ fn a_new_device_that_a_finger_lets_in_has_her_key_at_once() {
     company.servers.take(&change, now);
     let team = company.servers.log(now).at(now);
     let opened = person_key(&team, new.own(), &company.servers.wraps, now).unwrap();
-    assert_eq!(opened.public(), company.anna.person().public());
+    let public = |key: &KeyBundle| StrongKeys::from_bundle(key).unwrap().public().unwrap();
+    assert_eq!(public(&opened), public(company.anna.person()));
+}
+
+/// The key of Anna goes to a device of her own and beside no other order. Bob cannot have her phone seal it for an order of his either.
+#[test]
+fn her_key_goes_beside_no_other_order() {
+    let company = Company::of(AccountKind::Team);
+    let now = at(LATER);
+    let (log, none) = (company.servers.log(now), BTreeSet::new());
+    let phone = company.anna.first_device();
+    let inside = WithKey::of(&log, phone, company.anna.person(), &none, now).unwrap();
+    let order = carol_is_admin(&company, now);
+    let refused = order.change_with_her_key(&inside, &mut drawn(71));
+    assert!(matches!(refused, Err(NotOrdered::NotAnOrder)));
+
+    let (_, vouched) = tablet(72);
+    let bobs = company.servers.read_on(company.bobs(), now, |bob| {
+        let order = vouched.order(bob, &note(bob), &mut drawn(73)).unwrap();
+        order.for_another().unwrap()
+    });
+    let bobs = AdminOrder::read(&inside, &bobs).unwrap();
+    let refused = bobs.change_with_her_key(&inside, &mut drawn(74));
+    assert!(matches!(refused, Err(NotOrdered::NotAnOrder)));
 }
 
 /// A program on her phone has taken her passkey out and lets a tablet in a minute later. Nobody has confirmed that, so the tablet waits, and

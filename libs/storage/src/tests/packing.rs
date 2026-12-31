@@ -837,7 +837,7 @@ fn a_pack_whose_every_file_went_is_retired_and_collected_after_a_restart_too() {
     let emptied = drive
         .entry(&gone[0].0)
         .unwrap()
-        .object
+        .object()
         .unwrap()
         .bucket_object()
         .bucket_key();

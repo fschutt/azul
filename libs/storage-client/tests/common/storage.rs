@@ -13,16 +13,18 @@ use std::{
 };
 
 use azlin_chain::{
-    LogEnd, RestoreNotice, RestoreRow, RestoreRows, RestoreSig, RestoreSigner, SpaceLog,
+    ChainId, ChainKind, LogEnd, RestoreNotice, RestoreRecord, RestoreRow, RestoreRows, RestoreSig,
+    RestoreSigner, RowName, SpaceLog,
 };
 use azlin_client::{Anchors, NodeAt, NodeId};
 use azlin_cluster_map::{
     fixture,
     keys::MapKey,
-    map::Rule,
+    map::{ClusterMap, Rule},
     names::{LinkId, MapHash as MapName},
-    open::SignedMap,
+    open::{SignedMap, SignedSeeds},
     pay_at::PayAt,
+    sign::MapRow,
 };
 use azlin_content::{PackId, PackName};
 use azlin_contract::native::{RequestPrefix, Verb, REQUEST_PREFIX_BYTES};
@@ -111,6 +113,28 @@ pub struct Head {
     pub restores: RestoreEpoch,
 }
 
+/// A signed restore, and everything that survived it.
+pub struct Announced {
+    record: RestoreRecord,
+    rows: RestoreRows,
+}
+
+impl Announced {
+    /// The document for somebody who may see these rows.
+    pub fn shown(&self, may_see: impl Fn(&RowName) -> bool) -> Vec<u8> {
+        let (record, rows) = (self.record.clone(), self.rows.show(may_see).unwrap());
+        let document = SignedRestore::try_from(RestoreNotice { record, rows }).unwrap();
+        document.encode().unwrap()
+    }
+}
+
+fn is_team_log(row: &RowName) -> bool {
+    match row {
+        RowName::Chain(ChainId { kind, .. }) => matches!(kind, ChainKind::TeamLog),
+        RowName::Log(_) => false,
+    }
+}
+
 struct Upload {
     space: SpaceId,
     pack: PackId,
@@ -126,6 +150,8 @@ pub struct State {
     pub group: Arc<Group>,
     /// The signed map, and which one it is.
     pub map: Option<(MapMark, Vec<u8>)>,
+    /// The signed list of the first servers, which a stranger gets in place of the map. It names no server: a client keeps those that it has.
+    pub list: Vec<u8>,
     pub objects: BTreeMap<(SpaceId, ObjectName), Object>,
     /// What was deleted and can still come back.
     pub hidden: BTreeMap<(SpaceId, ObjectName), Object>,
@@ -136,6 +162,8 @@ pub struct State {
     pub restores: BTreeMap<SpaceId, RestoreEpoch>,
     /// The notices of restores, as documents.
     pub notices: BTreeMap<(SpaceId, RestoreEpoch), Vec<u8>>,
+    /// The restores of the whole storage ([`Storage::announce_rows`]).
+    pub announced: BTreeMap<RestoreEpoch, Announced>,
     /// The account has no room for files any more. Entries and lists are still taken.
     pub full: bool,
     /// The key of the space that counts.
@@ -310,12 +338,14 @@ impl Storage {
             state: Arc::new(Mutex::new(State {
                 group,
                 map: None,
+                list: Vec::new(),
                 objects: BTreeMap::new(),
                 hidden: BTreeMap::new(),
                 orders: Vec::new(),
                 heads: BTreeMap::new(),
                 restores: BTreeMap::new(),
                 notices: BTreeMap::new(),
+                announced: BTreeMap::new(),
                 full: false,
                 key: Epoch::new(1).unwrap(),
                 uploads: BTreeMap::new(),
@@ -386,8 +416,13 @@ impl Storage {
 
     /// The same with another map key. The root has vouched for it.
     pub fn publish_map_by(&self, key: &MapKey, epoch: u64) {
-        let map = self.signed_map(key, MapEpoch::new(epoch).unwrap());
-        self.state().map = Some(map);
+        let epoch = MapEpoch::new(epoch).unwrap();
+        let (map, row) = self.map_row(key, epoch);
+        let list = SignedSeeds::of(&row, &map, &fixture::vouched(key, 0));
+        let signed = self.signed_map(key, epoch);
+        let mut state = self.state();
+        state.map = Some(signed);
+        state.list = list.to_bytes().expect("bytes");
     }
 
     /// The operator says with these keys that the storage was set back to a copy, and that the log of
@@ -396,6 +431,21 @@ impl Storage {
         let number = RestoreEpoch::new(number);
         let before = RestoreEpoch::ZERO;
         let rows = RestoreRows::new([RestoreRow::Log { space, end, before }]).unwrap();
+        let bytes = Storage::signed_restore(keys, number, rows).shown(|_| true);
+        self.state().notices.insert((space, number), bytes);
+    }
+
+    /// The operator says with these keys that the whole storage was set back to a copy, and that this has survived. Each space shows its own rows
+    /// and the one of the team log, and so does the question without a space, which shows no row to a stranger.
+    pub fn announce_rows(&self, keys: &[MapKey], number: u64, rows: Vec<RestoreRow>) {
+        let number = RestoreEpoch::new(number);
+        let rows = RestoreRows::new(rows).unwrap();
+        let announced = Storage::signed_restore(keys, number, rows);
+        self.state().announced.insert(number, announced);
+    }
+
+    /// A restore with the signatures of these keys. The rows say of what.
+    pub fn signed_restore(keys: &[MapKey], number: RestoreEpoch, rows: RestoreRows) -> Announced {
         let mut record = rows.record(number, NOW).unwrap();
         let signed = record.signed_bytes();
         let signature = |key: &MapKey| RestoreSig {
@@ -404,14 +454,18 @@ impl Storage {
             sig: key.sign_restore(&signed).unwrap(),
         };
         record.signatures = keys.iter().map(signature).collect();
-        let rows = rows.show(|_| true).unwrap();
-        let document = SignedRestore::try_from(RestoreNotice { record, rows }).unwrap();
-        let bytes = document.encode().unwrap();
-        self.state().notices.insert((space, number), bytes);
+        Announced { record, rows }
     }
 
     /// A map with all the nodes, and which one it is.
     pub fn signed_map(&self, key: &MapKey, epoch: MapEpoch) -> (MapMark, Vec<u8>) {
+        let (_, row) = self.map_row(key, epoch);
+        let signed = SignedMap::of(&row, &fixture::vouched(key, 0));
+        let bytes = signed.to_bytes().expect("bytes");
+        (row.mark().expect("a number"), bytes)
+    }
+
+    fn map_row(&self, key: &MapKey, epoch: MapEpoch) -> (ClusterMap, MapRow) {
         let mut map = fixture::first(CLUSTER, Rule::ONE_SERVER, 0);
         map.epoch = epoch.get();
         map.dcs.push(fixture::dc(1));
@@ -436,9 +490,7 @@ impl Storage {
             map.prev = MapName::from_bytes([7; 48]);
         }
         let row = key.sign(&map).expect("signs");
-        let signed = SignedMap::of(&row, &fixture::vouched(key, 0));
-        let bytes = signed.to_bytes().expect("bytes");
-        (row.mark().expect("a number"), bytes)
+        (map, row)
     }
 
     pub fn anchors() -> Anchors {
@@ -835,14 +887,18 @@ impl Node {
                 } else if state.known.contains(exporter) {
                     (MapBody::Map, &bytes[..])
                 } else {
-                    // What stands in the list is written in the tests that need one.
-                    (MapBody::Seeds, &[][..])
+                    // The tests of the first contact write a list with servers.
+                    (MapBody::Seeds, &state.list[..])
                 };
                 done(MapGetAnswer { map: *map, body }, bytes)
             }
             Question::SessionRefresh(_) => {
                 let exporter = Exporter::from_bytes(*exporter);
                 self.person.refresh(body, &exporter)
+            }
+            Question::RestoreGet(asked) => {
+                let is_known = state.known.contains(exporter);
+                restore_get(state, asked.number, is_known)
             }
             Question::PackPut(put) => pack_put(state, &put, body),
             Question::PackCommit(commit) => self.pack_commit(state, &commit),
@@ -904,11 +960,20 @@ impl Node {
             Wanted::Repository { name } => ObjectName::Repository { name: name.clone() },
             Wanted::Drop { .. } => return refused(missing(Missing::Object), &[]),
             Wanted::Restore { number } => {
-                let Some(document) = state.notices.get(&(get.space, *number)) else {
-                    return refused(missing(Missing::Restore), &[]);
+                let is_shown = |row: &RowName| {
+                    is_team_log(row)
+                        || *row == RowName::Log(get.space)
+                        || *row == RowName::Chain(ChainId::space(get.space))
                 };
-                let hash = azlin_content::pack::pack_name(document);
-                return part_of(document, hash, get);
+                let document = match state.notices.get(&(get.space, *number)) {
+                    Some(document) => document.clone(),
+                    None => match state.announced.get(number) {
+                        Some(announced) => announced.shown(is_shown),
+                        None => return refused(missing(Missing::Restore), &[]),
+                    },
+                };
+                let hash = azlin_content::pack::pack_name(&document);
+                return part_of(&document, hash, get);
             }
         };
         if state.late.contains(&self.index) {
@@ -1176,6 +1241,24 @@ fn object_delete(state: &mut State, space: SpaceId, body: &[u8]) -> Vec<u8> {
 }
 
 /// Brings hidden objects back.
+fn restore_get(state: &State, number: Setting<RestoreEpoch>, is_known: bool) -> Vec<u8> {
+    let announced = match number {
+        Setting::Is(number) => state.announced.get(&number),
+        Setting::Unset => state.announced.values().next_back(),
+    };
+    match announced {
+        Some(announced) => {
+            let found = RestoreFound::Here;
+            let document = announced.shown(|row| is_known && is_team_log(row));
+            done(RestoreGetAnswer { found }, &document)
+        }
+        None => {
+            let found = RestoreFound::NotThere;
+            done(RestoreGetAnswer { found }, &[])
+        }
+    }
+}
+
 fn object_restore(state: &mut State, space: SpaceId, body: &[u8]) -> Vec<u8> {
     let (order, names) = order_of(body);
     assert_eq!(order.text().space, space);

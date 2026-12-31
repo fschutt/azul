@@ -10,7 +10,7 @@ use azlin_proto::units::{UnixSecs, WorkerClock};
 
 use crate::{
     blind, claim_key, credits_tick, ending, error_code, kept, log_err, payments, providers, tax,
-    Problem, Service, EVENT_TICK, QUIET, UNPAID,
+    unfetched, Problem, Service, EVENT_TICK, QUIET, UNPAID,
 };
 
 /// The lease of a payments program: two that run side by side take turns.
@@ -113,6 +113,10 @@ impl<H: HttpPost> Service<H> {
             fail(what);
         }
         payments::purge_handoffs(self, now.get()).await;
+        // before the plans of ended orders: it ends more of them
+        for what in unfetched::end(self, now).await {
+            fail(what);
+        }
         // plans of ended orders that still run at their provider
         for what in ending::finish(self, now).await {
             fail(what);

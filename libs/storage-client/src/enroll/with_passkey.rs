@@ -23,7 +23,7 @@
 
 use azlin_regbase::{CosignedBy, PasskeyDocument, PasskeyId, PasskeyProof, PasskeySignature};
 use azlin_seams::{Entropy, Hash48, MemberId};
-use azlin_teamlog::{PasskeyParty, PasskeyRefusal, Refusal, TeamState};
+use azlin_teamlog::{Op, PasskeyParty, PasskeyRefusal, Refusal, TeamState};
 use azlin_webauthn::{PasskeyAnswer, PasskeyQuestion, WebauthnError};
 use azlin_wire::verbs::{TeamChange, TeamEntry};
 
@@ -62,13 +62,22 @@ pub enum AskAgain {
 
 impl AskAgain {
     /// `None`: it failed for another reason, and to ask again would not help.
+    ///
+    /// The caller looks for [`AdminOrder::hash`] in the log first ([`TeamLog::has`](crate::signed_in::TeamLog::has)). When only the answer
+    /// of the servers got lost, the order itself is what stands behind the place for which it was signed. Without that look she would hear
+    /// that somebody has changed the account, and put her finger on the sensor once more for the same thing.
     #[must_use]
     pub const fn why(why: &NoEntry) -> Option<AskAgain> {
         match why {
-            // A restore of the servers also moves the end of the log.
-            NoEntry::Refused(Refusal::Chain(_) | Refusal::EpochNotAnnounced { .. }) => {
-                Some(AskAgain::SomebodyElse)
-            }
+            // A restore of the servers also moves the end of the log. What somebody else wrote and is about something else ends
+            // no order: its device carries it ([`AdminOrder::to_send`]).
+            NoEntry::Refused(
+                Refusal::Chain(_)
+                | Refusal::EpochNotAnnounced { .. }
+                | Refusal::ChangedSince { .. }
+                | Refusal::OrderTooOld
+                | Refusal::NotOfThisLog,
+            ) => Some(AskAgain::SomebodyElse),
             NoEntry::LogOld => Some(AskAgain::TooLate),
             NoEntry::Refused(_)
             | NoEntry::Empty
@@ -137,6 +146,7 @@ impl AdminOrder {
             // The passkey of somebody who signs first is asked when the others have signed. By then the order is back with him.
             Needs::People { .. }
             | Needs::OnlySending
+            | Needs::InTheLog { .. }
             | Needs::Time {
                 sooner: Sooner::No, ..
             } => return Ok(ToAsk::Nobody),
@@ -168,15 +178,21 @@ impl AdminOrder {
     ///
     /// # Errors
     ///
-    /// As for [`AdminOrder::change`].
+    /// [`NotOrdered::NotAnOrder`]: this order lets no device of hers in, or somebody else has signed it first. Otherwise as for
+    /// [`AdminOrder::change`].
     pub fn change_with_her_key(
         &self,
         inside: &WithKey<'_>,
         ent: &mut dyn Entropy,
     ) -> Result<TeamChange, NotOrdered> {
+        let me = inside.own()?.member;
+        let for_her = matches!(self.order(), Op::DeviceAdd { member, .. } if *member == me);
+        if !for_her || self.asked_by(inside) != Some(me) {
+            return Err(NotOrdered::NotAnOrder);
+        }
         let alone = self.change(inside)?;
         let signed = inside.tried(alone.entries.as_slice().to_vec())?;
-        let person = person_in(&signed.after, &inside.own()?.member, inside.now)?;
+        let person = person_in(&signed.after, &me, inside.now)?;
         let older = older_of(&person);
         let envelopes = seal(inside, inside.stored, &person, inside.person, older, ent)?;
         Ok(change_of(signed.entries, envelopes, &person, alone.note)?)

@@ -2,7 +2,7 @@ use azlin_proto::units::Secs;
 
 use super::*;
 use crate::s3d::offsite::tests::{beside, dav_server, node_that_copies, Shared};
-use crate::s3d::offsite::{object_path, sidecar_path, DavClient, CURSOR};
+use crate::s3d::offsite::{object_path, sidecar_path, snapshot_path, DavClient, CURSOR};
 
 fn holds(dav: &Shared, path: &str) -> bool {
     dav.lock()
@@ -17,11 +17,20 @@ fn upload(piece: &'static [u8]) -> Bytes {
 
 /// A version in the copy, as the copier puts it there.
 async fn copies(client: &DavClient, version: u64) -> Result<String, DavError> {
+    puts(client, version, b"bytes").await.map(|(path, _)| path)
+}
+
+/// Other `bytes` under the name of a version, and whether they took its place.
+async fn puts(
+    client: &DavClient,
+    version: u64,
+    bytes: &'static [u8],
+) -> Result<(String, Placed), DavError> {
     let path = object_path("b", "a", version);
     let part = layout::part_of(&path);
-    client.put_bytes(&part, upload(b"bytes")).await?;
-    client.rename(&part, &path).await?;
-    Ok(path)
+    client.put_bytes(&part, upload(bytes)).await?;
+    let placed = client.rename(&part, &path).await?;
+    Ok((path, placed))
 }
 
 /// RED when the program gets the key that opens the copy, or the store keeps the login.
@@ -101,17 +110,84 @@ async fn only_so_many_files_leave_the_copy_within_an_hour() {
     client.delete(&paths[0]).await.unwrap();
     client.delete(&paths[1]).await.unwrap();
     // another file in the place of one
-    copies(&client, 3).await.unwrap();
+    let (_, placed) = puts(&client, 3, b"other bytes").await.unwrap();
+    assert_eq!(placed, Placed::Now);
     let later = |e: DavError| matches!(e, DavError::Later(_));
     assert!(later(client.delete(&paths[3]).await.unwrap_err()));
-    assert!(later(copies(&client, 4).await.unwrap_err()));
+    assert!(later(puts(&client, 4, b"other bytes").await.unwrap_err()));
     assert!(holds(&dav, &paths[3]) && holds(&dav, &paths[4]));
+    // the same version once more takes the place of none
+    let (_, placed) = puts(&client, 4, b"bytes").await.unwrap();
+    assert_eq!(placed, Placed::ThereAlready);
+    assert!(!holds(&dav, &layout::part_of(&paths[3])));
     // the copy goes on: a new version, the cursor, and the rest of an upload that broke off
     copies(&client, 6).await.unwrap();
     client.put_meta(CURSOR, b"1").await.unwrap();
     client.put_meta(CURSOR, b"2").await.unwrap();
-    client.delete(&layout::part_of(&paths[3])).await.unwrap();
-    assert!(!holds(&dav, &layout::part_of(&paths[3])));
+    let part = layout::part_of(&paths[4]);
+    client.put_bytes(&part, upload(b"half")).await.unwrap();
+    client.delete(&part).await.unwrap();
+    assert!(!holds(&dav, &part));
+}
+
+/// Somebody took over the store and wants that no restore is possible. RED when he can put his own snapshot in the place of one, or take all of
+/// them away within a day.
+#[tokio::test]
+async fn a_snapshot_is_never_replaced_and_only_a_few_go_within_a_day() {
+    let (url, dav) = dav_server().await;
+    let client = beside(&url, None, 1_000);
+    let puts = |path: String, bytes: &'static [u8]| {
+        let client = &client;
+        async move {
+            let part = layout::part_of(&path);
+            client.put_bytes(&part, upload(bytes)).await?;
+            client.rename(&part, &path).await
+        }
+    };
+    let most = u64::from(SNAPSHOT_FILES_A_DAY) / 2;
+    for index in 0..=most {
+        let path = snapshot_path(index);
+        puts(sidecar_path(&path), b"{}").await.unwrap();
+        puts(path, b"rows").await.unwrap();
+    }
+    let first = snapshot_path(0);
+    for (path, bytes) in [
+        (first.clone(), b"rows" as &'static [u8]),
+        (first.clone(), b"others" as &[u8]),
+        (sidecar_path(&first), b"[]" as &[u8]),
+    ] {
+        let why = puts(path.clone(), bytes).await.unwrap_err();
+        assert!(
+            why.to_string().contains("is never replaced"),
+            "{path}: {why}"
+        );
+    }
+    assert!(dav.lock().unwrap().files[&format!("/copy/{first}")] == b"rows");
+    for index in 0..most {
+        let path = snapshot_path(index);
+        client.delete(&sidecar_path(&path)).await.unwrap();
+        client.delete(&path).await.unwrap();
+    }
+    let last = snapshot_path(most);
+    let error = client.delete(&last).await.unwrap_err();
+    assert!(
+        matches!(&error, DavError::Later(why) if why.contains("within the last day")),
+        "{error}"
+    );
+    assert!(holds(&dav, &last));
+    // the versions have a number of their own
+    let version = copies(&client, 1).await.unwrap();
+    client.delete(&version).await.unwrap();
+}
+
+/// node.toml can say how many files may leave. RED when the number does not get to the program, or when one that is missing means none or all.
+#[test]
+fn node_toml_says_how_many_files_may_leave_within_an_hour() {
+    let mut node = node_that_copies("https://dav.test/copy/", None);
+    let most = |node: &NodeToml| CopySettings::of(node).unwrap().deletes_an_hour;
+    assert_eq!(most(&node), DELETES_AN_HOUR);
+    node.offsite.deletes_an_hour = Some(5_000);
+    assert_eq!(most(&node), 5_000);
 }
 
 /// RED when the limit does not end after an hour, or ends before it.
@@ -119,7 +195,7 @@ async fn only_so_many_files_leave_the_copy_within_an_hour() {
 fn a_file_that_left_counts_for_an_hour() {
     let began = Instant::now();
     let at = |seconds: u64| began + Duration::from_secs(seconds);
-    let mut deletes = Deletes::new(3);
+    let mut deletes = Leaves::new("files", 3, Within::Hour);
     for seconds in [0, 59, 1_800] {
         deletes.take(at(seconds)).unwrap();
     }
@@ -135,6 +211,22 @@ fn a_file_that_left_counts_for_an_hour() {
         deletes.take(at(3_662)).is_err(),
         "the third one still counts"
     );
+}
+
+/// The log has one line for each hour in which files left. RED when it says each file, says nothing, or counts a file twice.
+#[test]
+fn each_hour_in_which_files_left_is_said_once() {
+    let began = Instant::now();
+    let at = |seconds: u64| began + Duration::from_secs(seconds);
+    let mut hour = Hour::default();
+    assert_eq!(hour.is_over(at(10_000)), None, "none left");
+    hour.one_left(at(10_000));
+    hour.one_left(at(13_000));
+    assert_eq!(hour.is_over(at(13_599)), None);
+    assert_eq!(hour.is_over(at(13_600)), Some(2));
+    assert_eq!(hour.is_over(at(17_300)), None);
+    hour.one_left(at(20_000));
+    assert_eq!(hour.is_over(at(23_600)), Some(1));
 }
 
 /// RED when names or the cursor reach the provider in the clear because of a fault in the store.
@@ -222,6 +314,26 @@ async fn an_upload_that_breaks_off_or_has_another_length_is_no_file() {
         .await
         .unwrap_err();
     assert!(error.to_string().contains("a disk that fails"), "{error}");
+    // each byte is there, and the hash behind the last one is another one: a shard was damaged
+    for pieces in [
+        vec![upload(b"0123456789")],
+        vec![upload(b"01234"), upload(b"56789")],
+    ] {
+        let wrong = Err(NodeError::Body("another hash".to_string()));
+        let pieces = pieces.into_iter().map(Ok).chain([wrong]);
+        let whole: BodyStream = Box::pin(stream::iter(pieces.collect::<Vec<_>>()));
+        let error = client
+            .put_stream(&part, whole, ByteSize::new(10))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("another hash"), "{error}");
+        // some servers keep what came of an upload that broke off
+        let kept = dav.lock().unwrap().files.remove(&format!("/copy/{part}"));
+        assert!(
+            kept.is_none_or(|kept| kept.len() < 10),
+            "the target has the whole file"
+        );
+    }
     let short: BodyStream = Box::pin(stream::iter([Ok(upload(b"too short"))]));
     assert!(client
         .put_stream(&part, short, ByteSize::new(100))

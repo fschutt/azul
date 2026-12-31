@@ -2,12 +2,13 @@
 
 use azlin_chain::VerifiedRestore;
 use azlin_known::Read;
-use azlin_regbase::SignerPublic;
-use azlin_seams::{Epoch, RestoreEpoch, SpaceId, UnixTime};
+use azlin_regbase::{EndOfList, Fits, Place as PlaceInAList, SignerPublic};
+use azlin_seams::{Epoch, Hash48, RestoreEpoch, SpaceId, UnixTime};
 
 use crate::body::{Author, Position};
 use crate::cuts::Cut;
-use crate::names::UpTo;
+use crate::names::{LogPoint, UpTo};
+use crate::places::{Waits, WhichList};
 
 /// The space, as far as this device knows it.
 #[derive(Clone, Copy)]
@@ -18,12 +19,16 @@ pub struct Space<'a> {
     pub place: Place,
     /// Who may write there.
     pub members: &'a dyn Members,
+    /// How far this device has read the lists in which the entries name places.
+    pub lists: &'a dyn ReadSoFar,
     /// The announced restores that this device holds, each with the signature that counts. The check looks for those that have a row for
     /// the log of this space ([`VerifiedRestore::log`]).
     ///
     /// The newest one is enough to judge a head. Whether an entry was lost can need the earlier ones too, back to the one after which the
     /// last entry of this device was made. What two histories have in common depends on none of them.
     pub restores: &'a [&'a VerifiedRestore],
+    /// Since when the device waits for the lists to reach the places that some entries name.
+    pub waits: &'a Waits,
 }
 
 impl Space<'_> {
@@ -54,6 +59,31 @@ impl Space<'_> {
         })
     }
 
+    /// Whether something signed says that this entry was the last one of the log at some time: the record of a restore, or a new key. What
+    /// lies at or below such an entry was taken by everybody then.
+    pub(crate) fn is_named(&self, point: &LogPoint) -> bool {
+        self.named_ends().any(|end| end == *point)
+    }
+
+    /// The same for the entries that a checkpoint lists by their hashes.
+    pub(crate) fn names_one_of(&self, hashes: &[Hash48]) -> bool {
+        self.named_ends().any(|end| hashes.contains(&end.hash))
+    }
+
+    fn named_ends(&self) -> impl Iterator<Item = LogPoint> + '_ {
+        let keys = match self.members.key_changes() {
+            Read::Known(changes) => changes,
+            // Whoever may write is not known then either, and that is said before anybody asks this.
+            Read::NotThere | Read::NotKnown(_) => &[],
+        };
+        let by_restores = self.cuts().map(|cut| cut.end);
+        let by_keys = keys.iter().map(|change| change.after);
+        by_restores.chain(by_keys).filter_map(|end| match end {
+            UpTo::Entry(point) => Some(point),
+            UpTo::Nothing => None,
+        })
+    }
+
     /// The epoch of that restore; 0 when there is none.
     pub(crate) fn newest_restore(&self) -> RestoreEpoch {
         self.set_back()
@@ -80,13 +110,31 @@ pub trait Members: Sync {
     ///
     /// - [`Writer::May`], [`Writer::NotYet`] and [`Writer::MayNot`] are for an author that the lists know.
     /// - [`Read::NotThere`]: the lists do not know this member, device or key.
-    /// - [`Read::NotKnown`]: this device cannot say it now, for example because it has not read the lists as far as `at`. That goes for a
-    ///   guest too, whose device is looked up in the log of his own account: along the log no place falls, so a guest with a made-up
-    ///   number for the team log would keep everybody else from writing.
+    /// - [`Read::NotKnown`]: this device cannot say it now.
+    ///
+    /// It is asked only when [`ReadSoFar::fits`] has said [`Fits::Same`] for every place in `at`, and for the place that a guest names in the
+    /// log of his own account. So the answer goes by the numbers of the places. One exception: a place in `at` can be the one of a new key
+    /// ([`KeyChange::at`]), and since that key a restore can have taken the end of the team log away. Then the last entry of that time
+    /// which is still there counts.
     fn writer(&self, author: &Author, at: &Position) -> Read<Writer>;
 
     /// Every new key of the space so far (`space_rekey`), in the order of the member list. An empty list says that there was none.
     fn key_changes(&self) -> Read<&[KeyChange]>;
+}
+
+/// How far this device has read the lists that say who may write. Whoever holds the entries of the lists answers it. The state that comes out
+/// of them does not know the hash of each entry any more.
+pub trait ReadSoFar: Sync {
+    /// How a place that an entry names fits this device's own copy of that list ([`PlaceInAList::fits`]).
+    ///
+    /// For an account of a guest whose log this device has not read the answer is [`Fits::NotReadYet`], and the program reads that log.
+    fn fits(&self, list: WhichList, place: &PlaceInAList) -> Fits;
+
+    /// The end of a list by the newest signed head of it that this device has checked; `None` when it has none. For the account of a guest
+    /// it is the head in the proof of that account.
+    ///
+    /// An answer that is a little old is no fault: the device waits a little longer then.
+    fn end(&self, list: WhichList) -> Option<EndOfList>;
 }
 
 /// Whether an author may write.

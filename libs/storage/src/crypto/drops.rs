@@ -1,7 +1,7 @@
 //! Incoming mail for an encrypted drive, in the older form: a Cloudflare Email Worker sealed each
 //! message to the drive's DROP KEY and put it into the bucket; a device of the drive opens it,
 //! files it into the encrypted mail folders and deletes the drop. The Worker is gone. What it left
-//! in a bucket is still read here.
+//! in a bucket is still read here. Only the tests seal a drop or make a first drop key.
 //!
 //! - The DROP KEY ([`DropSecret`]) is an X25519 key pair per drive. Its public half goes into
 //!   the customer's Worker configuration (set by the app with the customer's own Cloudflare API
@@ -42,14 +42,18 @@ use std::fmt;
 
 use azul_crypto::{
     aead::{aead_open_with_nonce, aead_seal_with_nonce, AeadAlg},
-    compat::{azlin_drop_v1_key_id, legacy_seal_azlin_drop_v1, open_azlin_drop_v1, x25519_public_of},
+    compat::{azlin_drop_v1_key_id, open_azlin_drop_v1, x25519_public_of},
     CryptoError as SuiteError,
 };
+#[cfg(test)]
+use azul_crypto::compat::legacy_seal_azlin_drop_v1;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+#[cfg(test)]
+use super::device;
 use super::{
-    device, hex_array, hybrid_drop,
+    hex_array, hybrid_drop,
     keys::associated_data,
     keystate::{DropFile, Op, Permit},
     random_bytes, to_hex, CryptoError, DriveKey, KeyId, KEY_LEN, NONCE_LEN, TAG_LEN,
@@ -232,7 +236,8 @@ pub fn is_drop_key(key: &str) -> bool {
 }
 
 /// A new drop's object key (128 random bits).
-pub fn new_drop_key() -> Result<String, CryptoError> {
+#[cfg(test)]
+pub(crate) fn new_drop_key() -> Result<String, CryptoError> {
     let mut id = [0u8; 16];
     random_bytes(&mut id)?;
     Ok(format!("{DROP_PREFIX}{}", to_hex(&id)))
@@ -252,6 +257,7 @@ fn drop_aad(header: &[u8], drive: &str, object_key: &str) -> Vec<u8> {
 }
 
 /// The plaintext a drop seals: the header line, a newline, the message.
+#[cfg(test)]
 fn drop_plaintext(received: u64, folder: DropFolder, raw: &[u8]) -> Zeroizing<Vec<u8>> {
     let line = serde_json::to_vec(&DropHeader {
         v: 1,
@@ -267,8 +273,9 @@ fn drop_plaintext(received: u64, folder: DropFolder, raw: &[u8]) -> Zeroizing<Ve
 }
 
 /// The AZD1 bytes of `raw` for the drive `drive`, to be stored at `object_key`, sealed to
-/// `to`: what the Worker does (the Rust double of it, for tests and tools).
-pub fn seal_drop(
+/// `to`: what the Worker did.
+#[cfg(test)]
+pub(crate) fn seal_drop(
     to: &DropPublic,
     drive: &str,
     object_key: &str,
@@ -284,6 +291,7 @@ pub fn seal_drop(
 }
 
 /// [`seal_drop`] with a given ephemeral secret and nonce: the test vector only.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn seal_drop_with(
     ephemeral: &[u8; KEY_LEN],
@@ -589,7 +597,7 @@ pub(crate) fn drop_file_fact(
 ///
 /// A drop key file that is sealed under ANOTHER drive key is no "none": it is `KeyRefused` - this device's
 /// key was replaced, and the key it holds opens nothing of the mail that waits (X-DELTA-KEYS3-2: it used to
-/// answer `None`, and [`enable_drop`] then wrote a new key over the one the newer key sealed).
+/// answer `None`, and a new key was then written over the one the newer key sealed).
 pub fn load_drop_key(
     bucket: &dyn Drive,
     drive_key: &DriveKey,
@@ -730,7 +738,8 @@ pub(super) fn permitted(permit: &Permit, drive_key: &DriveKey, drive: &str) -> R
 /// # Errors
 ///
 /// A permit that does not fit (`Denied`), the refusals above, the bucket's.
-pub fn enable_drop(
+#[cfg(test)]
+pub(crate) fn enable_drop(
     permit: &Permit,
     bucket: &dyn Drive,
     drive_key: &DriveKey,
@@ -788,7 +797,8 @@ pub(crate) fn replace_drop_key(
 /// # Errors
 ///
 /// As [`enable_drop`].
-pub fn disable_drop(
+#[cfg(test)]
+pub(crate) fn disable_drop(
     permit: &Permit,
     bucket: &dyn Drive,
     drive_key: &DriveKey,

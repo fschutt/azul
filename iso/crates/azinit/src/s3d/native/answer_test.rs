@@ -53,6 +53,7 @@ fn every_refusal_can_be_written() {
         (Refused::NotProven, Status::Forbidden),
         (Refused::Expired, Status::Forbidden),
         (Refused::OutOfScope, Status::Forbidden),
+        (Refused::ShutElsewhere, Status::Forbidden),
         (
             Refused::NoCredential(Bytes::from_static(b"why there is none")),
             Status::Forbidden,
