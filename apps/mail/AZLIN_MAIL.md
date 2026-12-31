@@ -266,7 +266,7 @@ not from the account.
   (`apps/drive/scripts/s3_server.py`), on free ports or `--token-port 8081 --s3-port
   9000`.
 - `scripts/azlin_token_conformance.py --mock` / `--token-url <URL>`: the same HTTP checks
-  against the mock and against the real token server (`azctl dev up --processes`), so the two
+  against the mock and against the real token server (`azctl dev start --processes`), so the two
   cannot drift.
 - `scripts/azmail_seed_azlin.py [--token-url URL] [--s3-url URL] [--big-mb N] [--out FILE]`:
   signs up a test drive and puts realistic, made-up mail into it (plain text, HTML with an
