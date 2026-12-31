@@ -341,8 +341,12 @@ impl Ask for ObjectGet {
     const VERB: Verb = Verb::ObjectGet;
     type Answer = ObjectGetAnswer;
 
+    /// A file that somebody sent to a request is for whoever takes it into the space, as in `inbox_list`. Everybody else reads it there afterwards.
     fn right(&self) -> Right {
-        Right::Open
+        match self.object {
+            Wanted::Drop { .. } => Right::Change,
+            Wanted::Pack { .. } | Wanted::Repository { .. } | Wanted::Restore { .. } => Right::Open,
+        }
     }
 }
 
@@ -753,8 +757,12 @@ impl Ask for ObjectList {
     const VERB: Verb = Verb::ObjectList;
     type Answer = ObjectListAnswer;
 
+    /// The files that came in through requests are listed for the same people as in `inbox_list`.
     fn right(&self) -> Right {
-        Right::Read
+        match self.class {
+            ObjectClass::Drop => Right::Change,
+            ObjectClass::Pack | ObjectClass::Repository | ObjectClass::Records => Right::Read,
+        }
     }
 
     fn check(&self) -> Result<(), Bad> {

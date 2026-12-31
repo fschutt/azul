@@ -1,6 +1,8 @@
 //! Lists in which nothing may stand twice: the changes of a link, the wrapped keys of a change, and what a device watches.
 
-use azlin_regbase::{LeaderTime, LogIndex, MemberId, MetaGroupEpoch, MetaGroupId, SpaceId};
+use azlin_regbase::{
+    AccountId, LeaderTime, LogIndex, MemberId, MetaGroupEpoch, MetaGroupId, SpaceId,
+};
 use azlin_seams::{Epoch, KeyId};
 use azlin_wire::{
     bad::Bad,
@@ -13,7 +15,7 @@ use azlin_wire::{
 
 use crate::samples::{
     chain::{space_change, team_entry},
-    list, region, signatures, space, NOW,
+    list, place, region, signatures, space, NOW,
 };
 
 fn space_of(byte: u8) -> SpaceId {
@@ -91,6 +93,36 @@ fn brought(keys: &[WrappedKey]) -> Result<(), Bad> {
     assert_eq!(answers[0], answers[1]);
     assert_eq!(answers[0], answers[2]);
     answers[0]
+}
+
+/// The list goes to the node with a new key and comes back to a device, and both times the same rule holds.
+#[test]
+fn each_account_of_guests_has_one_place() {
+    let places = |accounts: &[u8]| GuestPlaces {
+        places: list(
+            accounts
+                .iter()
+                .map(|account| GuestPlace {
+                    account: AccountId::from_bytes([*account; 16]),
+                    place: place(4),
+                })
+                .collect(),
+        ),
+    };
+    let wrong = Err(Bad::NotAllowed { field: "places" });
+    for (accounts, said) in [
+        (&[1, 2][..], Ok(())),
+        (&[2, 2][..], wrong),
+        (&[2, 1][..], wrong),
+    ] {
+        let guests = places(accounts);
+        assert_eq!(guests.check(), said, "{accounts:?}");
+        let change = SpaceChange {
+            guests: Setting::Is(guests),
+            ..space_change()
+        };
+        assert_eq!(change.check(), said, "{accounts:?} with a new key");
+    }
 }
 
 #[test]
