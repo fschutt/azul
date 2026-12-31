@@ -430,6 +430,7 @@ impl TeamToSign {
                 restores: self.team.tip().epoch(),
             },
             state,
+            times: self.team.tip().times()?,
             signed: self.at,
         })
     }

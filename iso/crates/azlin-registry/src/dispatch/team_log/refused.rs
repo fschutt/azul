@@ -260,6 +260,14 @@ closed_enum! {
         Invalid = 25 => "entry_makes_no_sense",
         /// Somebody who stands higher has stopped an order of this way back, so for 30 days it signs only a stop.
         WayIsBarred = 26 => "way_back_is_barred",
+        /// Since the order was signed, somebody has changed what it is about. Everybody signs again.
+        ChangedSince = 27 => "changed_since_it_was_signed",
+        /// The order was signed more than a day ago. Everybody signs again.
+        OrderTooOld = 28 => "order_too_old",
+        /// The order stands in the log already, because the device of another signer was faster. That is no fault.
+        CountedAlready = 29 => "order_counted_already",
+        /// The order was signed for another log, or before the storage came back from a copy.
+        OrderOfAnotherLog = 30 => "order_of_another_log",
     }
 }
 
@@ -295,6 +303,10 @@ impl From<&log::Refusal> for RuleSays {
             Why::KeyRefused => RuleSays::KeyWasRefused,
             Why::WayIsBarred { .. } => RuleSays::WayIsBarred,
             Why::AnotherOneWaits => RuleSays::AnotherOneWaits,
+            Why::ChangedSince { .. } => RuleSays::ChangedSince,
+            Why::OrderTooOld => RuleSays::OrderTooOld,
+            Why::CountedAlready { .. } => RuleSays::CountedAlready,
+            Why::NotOfThisLog => RuleSays::OrderOfAnotherLog,
             Why::AccountDeleted => RuleSays::AccountDeleted,
             Why::PolicyForbids(_) => RuleSays::Policy,
             Why::LastOwner => RuleSays::LastOwner,
@@ -312,7 +324,12 @@ impl RuleSays {
     /// Whether to read the log again, or to tell somebody.
     fn code(self) -> Code {
         match self {
-            RuleSays::NotInPlace | RuleSays::AnotherOneWaits => Code::Conflict,
+            // With the newest entries in its hand the device finds out which one it was, or that its order counts by now.
+            RuleSays::NotInPlace
+            | RuleSays::AnotherOneWaits
+            | RuleSays::ChangedSince
+            | RuleSays::CountedAlready
+            | RuleSays::OrderOfAnotherLog => Code::Conflict,
             RuleSays::SignerRevoked => Code::Revoked,
             RuleSays::NobodyThere => Code::NotFound,
             RuleSays::SignedAhead
@@ -336,6 +353,7 @@ impl RuleSays {
             | RuleSays::GroupCycle
             | RuleSays::Delegation
             | RuleSays::Invitation
+            | RuleSays::OrderTooOld
             | RuleSays::ConsentMissing => Code::Forbidden,
         }
     }
