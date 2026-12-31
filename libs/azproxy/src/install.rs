@@ -894,8 +894,8 @@ pub fn external_reachability_message(host: &str, port: u16, local_open: bool, ex
 /// redirect (80), or the server did not say it. `None` when there is no such firewall or both ports are listed.
 pub fn firewall_hint(which: Option<&str>, closed: Option<&str>, configured: &[u16]) -> Option<String> {
     let sentence = firewall_sentence(which, closed, configured)?;
-    if matches!(which, Some("ufw" | "firewalld")) {
-        Some(format!("{sentence} (also check sudo nft list ruleset and any hoster firewall)"))
+    if matches!(which, Some("ufw" | "firewalld" | "not-known")) {
+        Some(format!("{sentence} (also check sudo ufw status, sudo nft list ruleset, and any hoster firewall)"))
     } else {
         Some(sentence)
     }
@@ -908,7 +908,7 @@ fn firewall_sentence(which: Option<&str>, closed: Option<&str>, configured: &[u1
     }
     let list = ports.join(" and ");
     let allow = match which? {
-        "not-known" => return Some(format!("the server did not say whether its firewall lets port {list} in: if visitors cannot connect, check ufw/nftables (sudo ufw status; sudo nft list ruleset) and any hoster firewall")),
+        "not-known" => return Some(format!("the server did not say whether its firewall lets port {list} in: if visitors cannot connect, look at the firewall")),
         "ufw" => ports.iter().map(|port| format!("sudo ufw allow {port}/tcp")).collect::<Vec<_>>().join(" && "),
         "firewalld" => format!("{} && sudo firewall-cmd --reload", ports.iter().map(|port| format!("sudo firewall-cmd --permanent --add-port={port}/tcp")).collect::<Vec<_>>().join(" && ")),
         _ => return None,
