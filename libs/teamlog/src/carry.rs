@@ -25,7 +25,7 @@ use crate::admit::{check_signed_time, Refusal};
 use crate::codec::{name_of_the_order, EntryCodec};
 use crate::decode::{canonical_of, DecodedEntry, EntryDecoder, NotAnEntry};
 use crate::hash::entry_hash;
-use crate::ops::{AppName, Op, OpName, PolicyScope, Which};
+use crate::ops::{AppName, NameOf, Op, OpName, PolicyScope, Which};
 use crate::order::A_DAY;
 use crate::proposal::{RawEntry, Signer};
 use crate::state::TeamState;
@@ -68,6 +68,7 @@ pub(crate) const fn may_be_carried(op: OpName) -> MayBeCarried {
         | OpName::GroupMove
         | OpName::GroupKind
         | OpName::GroupRename
+        | OpName::Rename
         | OpName::GroupState
         | OpName::GroupRole
         | OpName::GroupRekey
@@ -134,6 +135,13 @@ impl CarriedOrder {
     #[must_use]
     pub fn says(&self) -> &DecodedEntry {
         &self.says
+    }
+
+    /// The first signer, as he stands beside the entry that carries the order. `None`: a key of a service signed it. No device
+    /// belongs to that one, so nobody can carry its order.
+    #[must_use]
+    pub fn signed_first(&self) -> Option<CosignedBy> {
+        first_signer(&self.says.signer)
     }
 
     /// The hash of the order. The passkeys of those who signed it have answered to this one.
@@ -207,6 +215,10 @@ pub(crate) enum Whom {
     Account,
     /// The order of the entry at this place, while it waits.
     Order(ChainSeq),
+    /// What somebody or something is called. That is another thing than the person. Example: Anna and Bob make Carol an admin,
+    /// and between the two signatures somebody corrects her name. The order goes on. Two orders that both give her a name do
+    /// not: the one that was signed first does not take the place of the newer name.
+    Name(NameOf),
 }
 
 /// Whom an order is about. It is asked for the order that somebody carries and for every entry that came in between, and this is
@@ -291,9 +303,7 @@ pub(crate) fn about(state: &TeamState, op: &Op) -> BTreeSet<Whom> {
             PolicyScope::Account => BTreeSet::from([Whom::Rules]),
             PolicyScope::Group(of) => BTreeSet::from([Whom::Rules, group(of)]),
         },
-        Op::EscrowSet { holders, .. } => {
-            holders.iter().map(member).chain([Whom::Rules]).collect()
-        }
+        Op::EscrowSet { holders, .. } => holders.iter().map(member).chain([Whom::Rules]).collect(),
         Op::AdminQuorumSet { .. } | Op::Delegate { .. } => BTreeSet::from([Whom::Rules]),
         Op::AuditKeySet { .. } => BTreeSet::from([Whom::AuditKey]),
         // What the account has paid for. No right of anybody depends on it.
@@ -306,6 +316,7 @@ pub(crate) fn about(state: &TeamState, op: &Op) -> BTreeSet<Whom> {
         },
         Op::AccountDelete => BTreeSet::from([Whom::Account]),
         Op::OrderCarry { order } => about(state, &order.says().op),
+        Op::Rename { who } => BTreeSet::from([Whom::Name(*who)]),
     }
 }
 
@@ -419,6 +430,11 @@ impl LastDay {
         self.0.iter()
     }
 
+    #[cfg(test)]
+    pub(crate) fn newest(&mut self) -> Option<&mut Row> {
+        self.0.back_mut()
+    }
+
     /// The entry in which this order stands.
     fn entry_with(&self, hash: &Hash48) -> Option<Place> {
         let found = self.0.iter().find(|row| match &row.what {
@@ -530,8 +546,7 @@ fn signs(state: &TeamState, by: &CosignedBy) -> Vec<Whom> {
     }
 }
 
-/// The first signer of an order, as he stands beside the entry that carries it. `None`: a key of a service signed it. No device
-/// belongs to that one, so nobody can carry its order.
+/// See [`CarriedOrder::signed_first`].
 pub(crate) const fn first_signer(signer: &Signer) -> Option<CosignedBy> {
     match signer {
         Signer::Device(device) => Some(CosignedBy::Device { device: *device }),

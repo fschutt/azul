@@ -255,6 +255,7 @@ fn takes_out(op: &Op) -> bool {
         | Op::App { .. }
         | Op::GroupKind { .. }
         | Op::GroupRename { .. }
+        | Op::Rename { .. }
         | Op::GroupState { .. }
         | Op::GroupRole { .. }
         | Op::MemberRekey { .. }
@@ -306,6 +307,7 @@ fn needs_of(op: &Op) -> AccountNeeds {
         | Op::GroupMove { .. }
         | Op::GroupKind { .. }
         | Op::GroupRename { .. }
+        | Op::Rename { .. }
         | Op::GroupState { .. }
         | Op::GroupRole { .. }
         | Op::PolicySet { .. }
@@ -682,6 +684,9 @@ fn append(
 #[cfg(test)]
 #[path = "team_log/bed_test.rs"]
 pub(crate) mod bed;
+#[cfg(test)]
+#[path = "team_log/carry_test.rs"]
+mod carry_tests;
 #[cfg(test)]
 #[path = "team_log/tests.rs"]
 mod tests;

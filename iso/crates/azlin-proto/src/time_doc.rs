@@ -114,7 +114,8 @@ pub enum ClockState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClockDoubt {
-    /// The time servers that the map of the cluster names cannot be asked, for example because a key is none.
+    /// The time servers that the map of the cluster names cannot be asked, for example because a key is none, or the server lost its copy
+    /// of the map. The text beside it says which.
     NoServers,
     /// No time server was asked since this server started.
     NotAsked,

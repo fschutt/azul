@@ -165,6 +165,8 @@ fn the_state_in_a_header_says_which_body_follows() {
     assert_eq!(page(LogPage::InPacks { through }), BodyLength::None);
     assert_eq!(page(LogPage::Ends), BodyLength::UpTo(LOG_ENDS_BODY_MOST));
     assert_eq!(page(LogPage::NoEnds), BodyLength::None);
+    assert_eq!(page(LogPage::Guests), BodyLength::UpTo(GuestPlaces::MOST));
+    assert_eq!(page(LogPage::NoGuests), BodyLength::None);
 }
 
 #[test]
@@ -387,8 +389,12 @@ fn the_record_that_somebody_without_a_space_gets_is_the_one_he_asked_for() {
         path: List::new(vec![]).unwrap(),
         before: RestoreEpoch::ZERO,
     };
+    let (anna, carol) = (
+        AccountId::from_bytes([0x11; 16]),
+        AccountId::from_bytes([0x12; 16]),
+    );
     let team = Survived::TeamLog {
-        account: AccountId::from_bytes([0x11; 16]),
+        account: anna,
         seq: ChainSeq::new(6),
         hash,
     };
@@ -403,28 +409,60 @@ fn the_record_that_somebody_without_a_space_gets_is_the_one_he_asked_for() {
         shown: List::new(shown.into_iter().map(row).collect()).unwrap(),
         ..set_back()
     };
-    let asked = |number| RestoreGet { number };
+    let asked = |number| RestoreGet {
+        number,
+        of: WhoseRow::Own,
+    };
     let (newest, second) = (
         asked(Setting::Unset),
         asked(Setting::Is(RestoreEpoch::new(2))),
     );
     for ask in [&newest, &second] {
         assert_eq!(Ask::check(ask), Ok(()));
-        assert_eq!(ask.check_record(&with(2, vec![])), Ok(()), "a stranger");
-        assert_eq!(ask.check_record(&with(2, vec![team])), Ok(()), "a member");
         let shown = Err(Bad::NotAllowed { field: "shown" });
-        assert_eq!(ask.check_record(&with(2, vec![chain])), shown);
-        assert_eq!(ask.check_record(&with(2, vec![team, team])), shown);
-        let of = Err(Bad::NotAllowed { field: "of" });
-        assert_eq!(ask.check_record(&set_back()), of, "the one of a space");
+        let own = ask.check_record(&with(2, vec![team]), Some(anna));
+        assert_eq!(own, Ok(()), "a member");
+        for not_hers in [Some(carol), None] {
+            assert_eq!(ask.check_record(&with(2, vec![team]), not_hers), shown);
+        }
+        for asker in [Some(anna), None] {
+            assert_eq!(ask.check_record(&with(2, vec![]), asker), Ok(()));
+            assert_eq!(ask.check_record(&with(2, vec![chain]), asker), shown);
+            assert_eq!(ask.check_record(&with(2, vec![team, team]), asker), shown);
+            let of = Err(Bad::NotAllowed { field: "of" });
+            let said = ask.check_record(&set_back(), asker);
+            assert_eq!(said, of, "the one of a space");
+        }
     }
-    assert_eq!(newest.check_record(&with(3, vec![])), Ok(()));
+    // Anna asks for the account of her guest, and her own row is no answer to that.
+    let of_carol = RestoreGet {
+        of: WhoseRow::InSpace {
+            space: space(),
+            account: carol,
+        },
+        ..asked(Setting::Unset)
+    };
+    let hers = Survived::TeamLog {
+        account: carol,
+        seq: ChainSeq::new(9),
+        hash,
+    };
+    let said = |shown| of_carol.check_record(&with(2, shown), Some(anna));
+    assert_eq!(said(vec![hers]), Ok(()));
+    assert_eq!(said(vec![]), Ok(()));
+    let shown = Err(Bad::NotAllowed { field: "shown" });
+    assert_eq!(said(vec![team]), shown);
+    assert_eq!(said(vec![hers, team]), shown);
+    assert_eq!(newest.check_record(&with(3, vec![]), None), Ok(()));
     let number = Err(Bad::NotAllowed { field: "number" });
-    assert_eq!(second.check_record(&with(3, vec![])), number);
+    assert_eq!(second.check_record(&with(3, vec![]), None), number);
     let none = asked(Setting::Is(RestoreEpoch::ZERO));
     assert_eq!(Ask::check(&none), number, "0 is no restore");
-    for (found, body) in [(RestoreFound::Here, true), (RestoreFound::NotThere, false)] {
-        assert_eq!(has(Answer::body(&RestoreGetAnswer { found })), body);
+    for (found, body) in [
+        (RestoreFound::Here, BodyLength::UpTo(SignedRestore::MOST)),
+        (RestoreFound::NotThere, BodyLength::None),
+    ] {
+        assert_eq!(Answer::body(&RestoreGetAnswer { found }), body);
     }
 }
 

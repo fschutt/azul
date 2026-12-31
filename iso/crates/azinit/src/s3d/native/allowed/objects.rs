@@ -102,9 +102,28 @@ const fn gives_files(about: &About) -> bool {
     }
 }
 
+/// Whether a right about this lets somebody at this file. A question about one file gives that one alone: a link opens a
+/// document, and whoever has the link must not get to the others.
+fn gives(about: &About, what: &ObjectName) -> bool {
+    match about {
+        About::Object(_, named) | About::Part(_, named, _) => named == what,
+        About::Account
+        | About::Space(_)
+        | About::Log(_, _)
+        | About::Members(_)
+        | About::Orders(_)
+        | About::NewSpace(_)
+        | About::Upload(_)
+        | About::Request(_)
+        | About::Link(_)
+        | About::Invitation { .. }
+        | About::NewAccount { .. } => gives_files(about),
+    }
+}
+
 impl Reads for may::Read {
-    fn reaches(about: &About, _: &ObjectName) -> bool {
-        gives_files(about)
+    fn reaches(about: &About, what: &ObjectName) -> bool {
+        gives(about, what)
     }
 
     fn lets_read(account: &Account) -> Result<(), Refused> {
@@ -113,10 +132,10 @@ impl Reads for may::Read {
 }
 
 impl Reads for may::Open {
-    /// Only the object in the header: a link opens that one, and whoever has the link must not get to the others.
+    /// Only the object in the header: a link opens that one, and nothing else of the space.
     fn reaches(about: &About, what: &ObjectName) -> bool {
         match about {
-            About::Object(_, named) | About::Part(_, named, _) => named == what,
+            About::Object(_, _) | About::Part(_, _, _) => gives(about, what),
             About::Account
             | About::Space(_)
             | About::Log(_, _)
@@ -141,8 +160,8 @@ impl Reads for may::Open {
 macro_rules! reads_what_it_changes {
     ($($right:ident)+) => {
         $(impl Reads for may::$right {
-            fn reaches(about: &About, _: &ObjectName) -> bool {
-                gives_files(about)
+            fn reaches(about: &About, what: &ObjectName) -> bool {
+                gives(about, what)
             }
 
             fn lets_read(_: &Account) -> Result<(), Refused> {
@@ -154,6 +173,68 @@ macro_rules! reads_what_it_changes {
 
 reads_what_it_changes!(Change Append Manage);
 
+/// Where a file came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CameFrom {
+    /// Somebody of the space put it there.
+    TheSpace,
+    /// It came in through a file request, and nobody has taken it into the space yet.
+    ARequest,
+}
+
+impl CameFrom {
+    const fn named(what: &ObjectName) -> CameFrom {
+        match what {
+            ObjectName::Pack { .. } | ObjectName::Repository { .. } => CameFrom::TheSpace,
+            ObjectName::Drop { .. } => CameFrom::ARequest,
+        }
+    }
+
+    const fn of(class: ObjectClass) -> CameFrom {
+        match class {
+            ObjectClass::Pack | ObjectClass::Repository | ObjectClass::Records => {
+                CameFrom::TheSpace
+            }
+            ObjectClass::Drop => CameFrom::ARequest,
+        }
+    }
+}
+
+/// A right with which somebody gets files as the answer: their bytes, or a list of them.
+///
+/// ```text
+///  a tenant sends his papers to a request of the space "office"
+///    Anna changes the space       she sees the papers, and takes them in
+///    Bob only reads the space     he sees them from then on, as files of the space
+/// ```
+pub trait Shows: Reads {
+    fn shows(from: CameFrom) -> bool;
+}
+
+/// A right that shows the files of the space, and nothing that lies in a request.
+macro_rules! shows_the_space {
+    ($($right:ident)+) => {
+        $(impl Shows for may::$right {
+            fn shows(from: CameFrom) -> bool {
+                match from {
+                    CameFrom::TheSpace => true,
+                    CameFrom::ARequest => false,
+                }
+            }
+        })+
+    };
+}
+
+shows_the_space!(Read Open);
+
+impl Shows for may::Change {
+    fn shows(from: CameFrom) -> bool {
+        match from {
+            CameFrom::TheSpace | CameFrom::ARequest => true,
+        }
+    }
+}
+
 /// A right with which objects are written.
 pub trait WritesObjects: Kind<Held = OfSpace> {
     /// Whether it may put something there.
@@ -161,8 +242,8 @@ pub trait WritesObjects: Kind<Held = OfSpace> {
 }
 
 impl WritesObjects for may::Change {
-    fn may_put(about: &About, _: &ObjectName) -> bool {
-        gives_files(about)
+    fn may_put(about: &About, what: &ObjectName) -> bool {
+        gives(about, what)
     }
 }
 
@@ -206,6 +287,13 @@ impl<S: Store, R: Kind<Held = OfSpace>> Allowed<S, R> {
 
     fn place(&self, what: &ObjectName) -> Place {
         Place::object_in(&self.held.bucket, &self.held.space, what)
+    }
+
+    /// An object has a mark that this door does not write, so nobody can say what it is.
+    pub fn not_ours(&self) {
+        self.told().not_ours.say(|| {
+            log::error!(target: "azlin::native", "azlin/1: an object is there that this door did not write");
+        });
     }
 
     /// How much the account may hold after this write.
@@ -348,7 +436,7 @@ impl<S: Store> Allowed<S, may::Read> {
     /// Whether an object is whole, as far as the servers can say now.
     pub async fn health(&self, what: &Readable) -> ObjectHealth {
         let Some(mark) = Mark::parse(&what.object.etag) else {
-            log::error!(target: "azlin::native", "azlin/1: an object is there that this door did not write");
+            self.not_ours();
             let why = WhyNotKnown::Unreadable;
             return ObjectHealth::NotKnown { why };
         };
@@ -372,7 +460,9 @@ impl<S: Store> Allowed<S, may::Read> {
             }
         }
     }
+}
 
+impl<S: Store, R: Reads> Allowed<S, R> {
     /// Whether the files of the space are all there again, when the storage was brought back from a copy.
     async fn comes_back(&self) -> Result<ComesBack, Refused> {
         let (account, space) = (self.held.owner, self.held.space);
@@ -403,20 +493,6 @@ pub struct Sought {
     pub which: WhichObjects,
 }
 
-impl Sought {
-    /// Whether an object belongs into the list. A pack of records lies among the other packs, and only its mark says what it
-    /// is.
-    fn is(&self, mark: &str) -> bool {
-        match Mark::parse(mark) {
-            Some(mark) => mark.holds == Holds::of(self.class),
-            None => {
-                log::warn!(target: "azlin::native", "azlin/1: an object is there that this door did not write; a list leaves it out");
-                false
-            }
-        }
-    }
-}
-
 /// The names of one page that belong into the list, each with what the registry says about it. An object that somebody had
 /// erased is in no list.
 fn listed_of(
@@ -443,21 +519,55 @@ fn listed_of(
     Ok(list)
 }
 
-impl<S: Store> Allowed<S, may::Read> {
+impl<S: Store, R: Shows> Allowed<S, R> {
+    /// Whether an object belongs into the list. A pack of records lies among the other packs, and only its mark says what it
+    /// is. What this door did not write is left out.
+    fn seeks(&self, sought: Sought, mark: &str) -> bool {
+        match Mark::parse(mark) {
+            Some(mark) => mark.holds == Holds::of(sought.class),
+            None => {
+                self.not_ours();
+                false
+            }
+        }
+    }
+
+    /// Whether files that came from there may be the answer.
+    ///
+    /// [`Allowed::lets_read`] is not enough for that: whoever changes something looks at what is there also in an account whose files nobody gets
+    /// any more.
+    fn may_show(&self, from: CameFrom) -> Result<(), Refused> {
+        self.held.account.may_read()?;
+        if R::shows(from) {
+            Ok(())
+        } else {
+            Err(Refused::OutOfScope)
+        }
+    }
+
+    /// An object for whoever wants its bytes. `None`: the metadata group has none.
+    ///
+    /// # Errors
+    /// See [`Allowed::row`]. Or it lies in a request, and his right is only to read the space.
+    pub async fn shown(&self, what: &ObjectName) -> Result<Option<Readable>, Refused> {
+        self.may_show(CameFrom::named(what))?;
+        self.row(what, "looking for an object").await
+    }
+
     /// The next `most` objects behind a name, in the order of the names, and whether there are more.
     ///
     /// The list has everything that was done before the question came: a program looks here what is left to clear away, and an
     /// object that is missing in the list would stay for ever.
     ///
     /// # Errors
-    /// See [`Allowed::row`].
+    /// See [`Allowed::shown`].
     pub async fn list(
         &self,
         sought: Sought,
         after: Option<&ObjectName>,
         most: usize,
     ) -> Result<(Vec<Listed>, Rest), Refused> {
-        self.lets_read()?;
+        self.may_show(CameFrom::of(sought.class))?;
         if !gives_files(self.about()) {
             return Err(Refused::OutOfScope);
         }
@@ -476,7 +586,7 @@ impl<S: Store> Allowed<S, may::Read> {
             let page = page.map_err(|why| Refused::by_store(&why, "listing objects"))?;
             let ends = page.len() < PAGE as usize;
             after = page.last().map(|row| row.key.clone());
-            let names = page.iter().filter(|row| sought.is(&row.mark));
+            let names = page.iter().filter(|row| self.seeks(sought, &row.mark));
             let names = names.filter_map(|row| shelf.name(&row.key));
             let names = names.map(|name| ObjectAt {
                 account: self.held.owner,
@@ -649,7 +759,7 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
             }),
             Some(there) => Ok(Verdict::OtherBytes(there.hash)),
             None => {
-                log::error!(target: "azlin::native", "azlin/1: an object is there that this door did not write");
+                self.not_ours();
                 Err(Refused::NotReadable)
             }
         }

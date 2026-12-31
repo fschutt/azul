@@ -3,7 +3,7 @@
 use azlin_seams::{Epoch, Hash48};
 use azlin_wire::{ids::RecordNumber, values::*, verbs::*};
 
-use super::{list, log, papers, passkey, signatures, space, time, Rows, NOW};
+use super::{chain, list, log, papers, passkey, signatures, space, time, Rows, NOW};
 
 /// A message of somebody.
 fn record() -> Record {
@@ -57,6 +57,15 @@ pub(super) fn rows(rows: &mut Rows) {
             },
         },
     );
+    rows.ask_too(
+        " for the places of the guests",
+        LogGet {
+            space: space(),
+            what: LogWanted::GuestsOfKey {
+                key_epoch: Epoch::new(3).unwrap(),
+            },
+        },
+    );
     rows.answer::<LogGet>(
         "",
         &LogGetAnswer {
@@ -92,4 +101,5 @@ pub(super) fn rows(rows: &mut Rows) {
         },
     );
     rows.add("log_get", "body with the ends", &papers::signed_ends());
+    rows.add("log_get", "body with the guests", &chain::guest_places());
 }

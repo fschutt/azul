@@ -140,6 +140,16 @@ fn an_old_answer_brings_nobody_back() {
     );
     assert_is_out(&anna, 3);
 
+    // Somebody who has seen the old head himself, and then reads in the folder that the log of that company goes on.
+    let mut erin = Phone::of(&servers, &theirs);
+    let taken = erin.takes(&whose(3), &old_head, &old_answer, then);
+    taken.expect("nobody has told him more");
+    assert_eq!(erin.knows.member(&member(3)), Read::Known(Belongs::Yes));
+    erin.knows.must_reach(theirs.place());
+    assert_eq!(erin.knows.member(&member(3)), Read::NotKnown(Why::NoAnswer));
+    erin.asks(&theirs, &whose(3)).expect("a right answer");
+    assert_is_out(&erin, 3);
+
     // Somebody who has seen none, and has read in an entry of the folder that the log of that company goes on.
     let mut bob = Phone::of(&servers, &theirs);
     bob.knows.must_reach(theirs.place());

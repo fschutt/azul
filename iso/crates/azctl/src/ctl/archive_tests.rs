@@ -736,6 +736,7 @@ fn a_failed_verify_after_a_good_one_blocks_release_live() {
             cfg: Default::default(),
             http: azinit::util::http::build_client(std::time::Duration::from_secs(30)),
             down_secs: azlin_proto::units::Secs::new(120),
+            orders: Default::default(),
         };
         let refused = release_live(&ops, "d_x", true, false)
             .await
@@ -807,6 +808,7 @@ fn release_live_without_a_verified_export_sends_no_purge() {
             cfg: Default::default(),
             http: crate::ctl::http::shared(),
             down_secs: azlin_proto::units::Secs::new(60),
+            orders: Default::default(),
         };
         let db = &ops.ctl.client;
         db.execute(
@@ -1025,6 +1027,7 @@ fn b4_16_release_live_refuses_a_verification_older_than_the_knob_lasts() {
             cfg: Default::default(),
             http: crate::ctl::http::shared(),
             down_secs: azlin_proto::units::Secs::new(60),
+            orders: Default::default(),
         };
         let verified = LOCKED + 2 * DAY;
         locked_with_a_verified_export(&ops, verified).await;

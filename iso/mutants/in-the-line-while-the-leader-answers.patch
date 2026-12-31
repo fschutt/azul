@@ -1,0 +1,17 @@
+# row: S0982
+# why: a device keeps its place among the checks while this server asks the leader
+# killers: azinit:s3d::native::credential::tests::whoever_waits_for_the_leader_stands_in_no_line
+# replay: iso/scripts/mutants.sh --patch iso/mutants/in-the-line-while-the-leader-answers.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/native/credential.rs
++++ b/iso/crates/azinit/src/s3d/native/credential.rs
+@@ -156,9 +156,9 @@
+         let shown = Arc::new(shown);
+         let mut looked = None;
+         loop {
++            let _place = self.line.enter(&link.from).ok_or(Refused::Busy)?;
+             let verdict = {
+                 // It is given back before this server reads on. That can take seconds, and no processor has anything to do meanwhile.
+-                let _place = self.line.enter(&link.from).ok_or(Refused::Busy)?;
+                 self.once(store, link, &shown).await?
+             };
+             let what = match verdict {

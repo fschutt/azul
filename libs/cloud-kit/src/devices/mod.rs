@@ -35,6 +35,8 @@
 //! | `links.rs` | the links of a space, for whoever makes them |
 //! | `links_memory.rs` | the same with a storage in memory, for tests |
 //! | `link_visit.rs` | opening a link that somebody has sent |
+//! | `ask_files.rs` | asking somebody for files: the request, and the link that shows it |
+//! | `incoming.rs` | what came in there: keep it or delete it |
 //! | `send_back.rs` | sending a file to whoever made a link |
 //! | `space_change.rs` | another entry in the list of a space |
 //! | `with_passkey.rs` | an order that the person confirms with a passkey |
@@ -52,10 +54,12 @@
 
 mod after_restore;
 mod anew;
+mod ask_files;
 mod change;
 mod coming;
 mod fault;
 mod folder;
+mod incoming;
 mod is_out;
 mod join;
 mod keep;
@@ -104,14 +108,16 @@ pub use azlin_seams::AccountKind;
 pub use azlin_session::{AccountNotice, Closed, Ended, Refused, Said};
 pub use azlin_teamlog::{Role, Wipe};
 pub use azlin_wire::ids::Voucher;
+pub use ask_files::{Asked, AskedFor, ItsLink, Most, NotAsked};
 pub use change::{FilesThere, Listed, NewKey, TakenOut};
 pub use coming::{CameIn, PersonComing};
 pub use fault::{Fault, NotByInvitation, NotByPaper};
 pub use folder::{client_folder, connect, here, Account, AccountFolder, Here, Starts};
+pub use incoming::{Cleared, Incoming, Kept, NotKept, SentAs, SentFile, Unopened};
 pub use is_out::{leaves_if_out, IfOut};
 pub use join::{Joining, Shown};
 pub use keep::{KeysNow, SpaceKeyNow};
-pub use key_round::{KeyClock, KeyRound, KeysLeft};
+pub use key_round::{KeyClock, KeyRound, KeysLeft, WhyNow};
 pub use link_drive::LinkDrive;
 pub use link_visit::{Does, LinkVisit, NoFile};
 pub use links::{LinkFault, MadeLink, MyLinks, Renewed, Share, SpaceLinks};
@@ -120,8 +126,8 @@ pub use mail_server::{MailServer, MailServerStands, RequestIs};
 pub use names::Called;
 pub use new_ways::{Counts, MadeWays, NewWay, OthersThatWait, WayTexts};
 pub use paying::{
-    kind_of, GivenUp, MonthsFor, NeverCounts, NotPaid, OnSale, OrderIs, OrderStands, PaidUntil,
-    Paying, PayingParts, SoldBy, Stand, StorageHas, TakesPaper, ToPay, With,
+    kind_of, EndedOrder, GivenUp, MonthsFor, NeverCounts, NotPaid, OnSale, OrderIs, OrderStands,
+    PaidUntil, Paying, PayingParts, SoldBy, Stand, StorageHas, TakesPaper, ToPay, WhyEnded, With,
 };
 pub use people::{
     AnswerSeen, Colleague, ColleagueStands, Decided, Invited, Invitee, Later, LaterIs, NameIs,

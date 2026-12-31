@@ -13,7 +13,7 @@
 //! |---|---|
 //! | [`may::Read`] | read the objects of one space ([`objects`]) |
 //! | [`may::Open`] | read one object, the one in the header |
-//! | [`may::Change`] | read, write and delete in one space |
+//! | [`may::Change`] | read, write and delete in one space, and get the files that came in through its requests |
 //! | [`may::Drop`] | write into one file request, and read nothing |
 //! | [`may::Signed`] | [`Allowed::take`] an entry that somebody signed, and write nothing else |
 //! | the others | read rows of the registry, and give the orders that [`orders::Order`] lists for the right |
@@ -91,6 +91,7 @@ use super::pay::Prices;
 use super::restores::record_for;
 use super::session::Guest;
 use super::store::{Moves, Standing, Store, TooFast};
+use super::told::Told;
 use super::uploads::{Upload, Uploads};
 use super::verbs::{Inner, Rules};
 use crate::s3d::map::Signed;
@@ -709,6 +710,11 @@ impl<S: Store, R: Kind> Allowed<S, R> {
     #[must_use]
     pub fn free(&self) -> &Free<S> {
         &self.inner.free
+    }
+
+    /// What is said once a minute, however often somebody asks.
+    pub(super) fn told(&self) -> &Told {
+        &self.inner.told
     }
 
     #[must_use]

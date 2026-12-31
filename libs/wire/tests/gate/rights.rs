@@ -8,11 +8,18 @@ use std::{
 };
 
 use azlin_contract::native::{Right, Verb};
-use azlin_wire::{question::Question, scan};
+use azlin_regbase::{DropId, RequestId};
+use azlin_wire::{
+    ids::ObjectName,
+    question::{Ask, Question},
+    scan,
+    values::{Count, InboxCount, ReadBytes},
+    verbs::*,
+};
 
 use crate::{
     bytes::{any_header, Dice},
-    samples::{questions, rows},
+    samples::{questions, rows, space},
 };
 
 static HEADING: &str = "### 2.5 table: the right of every message";
@@ -91,6 +98,40 @@ fn in_the_code(verb: Verb) -> (Right, BTreeSet<Right>) {
     (first, all)
 }
 
+/// Bob only reads in the space "office". Anna, who changes it, takes in what strangers send to its requests. Until then Bob gets none of it, whichever
+/// message he tries.
+#[test]
+fn a_file_of_a_request_is_for_whoever_takes_it_in() {
+    let (request, drop) = (RequestId::from_bytes([1; 16]), DropId::from_bytes([2; 16]));
+    let (whole, start) = (HowMuch::ToTheEnd, ReadBytes::new(0).unwrap());
+    let get = ObjectGet {
+        space: space(),
+        object: Wanted::Drop { request, drop },
+        from: start,
+        much: whole,
+    };
+    let locate = ObjectLocate {
+        space: space(),
+        object: ObjectName::Drop { request, drop },
+        from: start,
+        much: whole,
+    };
+    let list = ObjectList {
+        space: space(),
+        class: ObjectClass::Drop,
+        which: WhichObjects::There,
+        after: After::Start,
+        most: Count::new(1).unwrap(),
+    };
+    let inbox = InboxList {
+        of: InboxOf::Space { space: space() },
+        after: AfterDrop::Start,
+        most: InboxCount::new(1).unwrap(),
+    };
+    let rights = [get.right(), locate.right(), list.right(), inbox.right()];
+    assert_eq!(rights, [Right::Change; 4]);
+}
+
 #[test]
 fn every_message_has_the_right_of_the_table() {
     let mut table = table();
@@ -131,6 +172,10 @@ fn every_message_has_the_right_of_the_table() {
     assert_eq!(
         depends,
         [
+            Verb::RestoreGet,
+            Verb::ObjectGet,
+            Verb::ObjectLocate,
+            Verb::ObjectList,
             Verb::LogAppend,
             Verb::LogGet,
             Verb::SpaceList,

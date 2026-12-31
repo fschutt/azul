@@ -8,6 +8,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use azlin_proto::admin_doc::AllowDowngradeRequest;
 use azlin_proto::control::{Block, Node, NodeStatus};
 use azlin_proto::pghealth::{PgHealth, SETTLED_FRESH};
 use azlin_proto::release;
@@ -808,16 +809,12 @@ pub async fn rollback(
     let done: anyhow::Result<Action> = async {
         if let (true, Some(permission)) = (ordered, permission) {
             for n in &targets {
-                let body = json!({ "version": version, "permission": permission });
-                match super::sites::admin_post(
-                    ops,
-                    n,
-                    azlin_proto::admin_doc::Route::AllowDowngrade.path(),
-                    body,
-                )
-                .await
-                {
-                    Ok(_) => say!("{}: allows {version}", n.name),
+                let with = AllowDowngradeRequest {
+                    version: version.to_string(),
+                    permission: permission.to_string(),
+                };
+                match ops.allow_downgrade(n, with).await {
+                    Ok(()) => say!("{}: allows {version}", n.name),
                     Err(e) => a.warnings.push(format!(
                         "{}: the downgrade was not allowed ({e:#}); it stays where it is",
                         n.name

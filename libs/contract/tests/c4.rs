@@ -1372,7 +1372,10 @@ const NOT_SIGNED: &[(&str, &str)] = &[
     ("azlin-invitation-v1", "hash: the secret of an invitation"),
     ("azlin-link-device-v1", "hash: a device that opened a link"),
     ("azlin-link-state-v1", "hash: the state of a link"),
-    ("azlin-list-times-v1", "hash: the times of the entries of a list"),
+    (
+        "azlin-list-times-v1",
+        "hash: the times of the entries of a list",
+    ),
     (
         "azlin-operator-card-mark-v1",
         "hash: the short mark of a card",
@@ -1397,6 +1400,14 @@ const NOT_SIGNED: &[(&str, &str)] = &[
     (
         "azlin-space-log-sealed-v1",
         "hash: the sealed bytes that an entry of the log of a space names",
+    ),
+    (
+        "azlin-space-path-v1",
+        "hash: the path of a file, as an entry of the log of a space names it",
+    ),
+    (
+        "azlin-space-taken-v1",
+        "hash: what a change takes away, which a person confirms with a passkey",
     ),
     ("azlin-space-version-v1", "hash: a version of a file"),
     ("azlin-spaces-capability-v1", "hash: a capability"),

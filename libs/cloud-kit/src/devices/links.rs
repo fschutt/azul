@@ -25,8 +25,8 @@ use azlin_content::{
 };
 use azlin_known::Read;
 use azlin_linkkit::{
-    list::{SharedFile, SharedList, Source},
-    make::{changes, new_version, plain, NewLink, NoLink, Wish},
+    list::{NotMade, SharedFile, SharedList, Source},
+    make::{changes, may_begin_empty, new_version, plain, NewLink, NoLink, Wish},
     mine::{Keys as LinkKeys, Mine, NoAddress},
     own::Own,
     request::{SendBack, SendTo},
@@ -355,6 +355,10 @@ impl SpaceLinks {
     /// See [`LinkFault`]. When the storage gave no answer three times, the link may be there all the same, and it stands in
     /// [`SpaceLinks::mine`] then.
     pub fn make(&self, share: Share<'_>) -> Result<MadeLink, LinkFault> {
+        // Said before a password is worked on for a second and a list is stored.
+        if share.files.is_empty() && !may_begin_empty(share.kind, share.request.is_some()) {
+            return Err(LinkFault::NotSealed(NoLink::List(NotMade::Empty)));
+        }
         let audience = &share.options.audience;
         let mut link = NewLink::draw(
             &Policy::strongest(),
@@ -483,7 +487,7 @@ impl SpaceLinks {
             .map(|_forced| ())
     }
 
-    /// The folder of a [`LinkKind::FolderLive`] has other files now. Whoever has the address sees them at the next look.
+    /// The folder of a [`LinkKind::FolderLive`] has other files now, or none any more. Whoever has the address sees them at the next look.
     ///
     /// # Errors
     ///
@@ -558,7 +562,7 @@ impl SpaceLinks {
 
     fn with_new_address(&self, link: &Mine, password: Option<&str>) -> Result<MadeLink, LinkFault> {
         let row = &link.row;
-        let own = keys_of(link)?;
+        keys_of(link)?;
         match (&row.options.audience, row.password, password) {
             (Audience::People { .. } | Audience::Approval, _, _) => {
                 return Err(LinkFault::NamedPeople)
@@ -576,16 +580,7 @@ impl SpaceLinks {
             // The storage names a request that does not come from whoever made the link.
             Some(SendBack::Broken) | None => return Err(LinkFault::NoKeys(NoAddress::Broken)),
         };
-        let ObjectName::Pack { id: before } = &row.manifest else {
-            return Err(LinkFault::NoList);
-        };
-        let Found::Here(sealed) = self.storage.read(self.space, *before)? else {
-            return Err(LinkFault::NoList);
-        };
-        let files = own
-            .open_list(&sealed, &self.space)
-            .map_err(|_| LinkFault::NoList)?;
-
+        let files = self.files_of(link)?;
         let mut new = NewLink::draw(
             &Policy::strongest(),
             &row.options.audience,
@@ -627,6 +622,18 @@ impl SpaceLinks {
     }
 
     // ---- inside ----
+
+    /// The files that a link shows now. Somebody who asks for files has a link that shows none.
+    pub(super) fn files_of(&self, link: &Mine) -> Result<SharedList, LinkFault> {
+        let own = keys_of(link)?;
+        let ObjectName::Pack { id: list } = &link.row.manifest else {
+            return Err(LinkFault::NoList);
+        };
+        let Found::Here(sealed) = self.storage.read(self.space, *list)? else {
+            return Err(LinkFault::NoList);
+        };
+        own.open_list(&sealed, &self.space).map_err(|_| LinkFault::NoList)
+    }
 
     fn read(&self, row: Link) -> Mine {
         let key_of = |epoch: Epoch| -> Option<SealKey> {

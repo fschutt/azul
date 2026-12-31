@@ -28,11 +28,15 @@ use crate::s3d::map::Signed;
 /// the same [`Who`].
 pub struct Session {
     pub known: Known,
-    /// Whether there is a key that belongs to it. A link has none.
-    holds: Holds,
-    /// Its place among the connections of the device. A renewed credential takes it over. `None`: a link, which
-    /// as many people open at the same time as have it.
-    place: Option<Arc<Counted<Who>>>,
+    place: Among,
+}
+
+/// The place of a connection among those that are counted together. A renewed credential takes it over.
+enum Among {
+    /// The connections of one device or app.
+    ItsDevice(Arc<Counted<Who>>),
+    /// The connections with which people of one network have opened links. A link has no key and no device.
+    ItsNetwork(Arc<Counted<ComesFrom>>),
 }
 
 /// What somebody holds beside his credential.
@@ -56,6 +60,8 @@ impl Holds {
 /// What the node remembers of one connection.
 pub struct Guest {
     link: Link,
+    /// Whoever holds it says `hello`.
+    says_hello: tokio::sync::Mutex<()>,
     /// When the connection began. A yes of the operator to a new firewall counts only over one that began after the change.
     began: Read<Moment>,
     /// The version of the program at the other end, as it said it in `hello`.
@@ -68,6 +74,7 @@ impl Guest {
     pub fn new(link: Link) -> Guest {
         Guest {
             link,
+            says_hello: tokio::sync::Mutex::new(()),
             began: kernel::now(),
             client: Mutex::new(None),
             session: Mutex::new(None),
@@ -116,6 +123,10 @@ impl<S: Store> Inner<S> {
         ask: Hello,
         body: &mut impl Body,
     ) -> Result<Reply<S>, Refused> {
+        // To check a credential takes a processor a few milliseconds, and everybody waits in one line for that. So a connection has one place in it:
+        // a client that said `hello` a hundred times at once would keep the others out.
+        let one = guest.says_hello.try_lock();
+        let _one = one.map_err(|_| Refused::SecondCaller)?;
         let smallest = self.rules.smallest;
         if ask.client < smallest {
             return Err(Refused::TooOld { smallest });
@@ -174,30 +185,29 @@ impl<S: Store> Inner<S> {
         let known = Known::of(credential);
         let holds = Holds::of(credential);
         let mut session = held(&guest.session);
-        let place = match (session.as_ref(), holds) {
-            (Some(before), holds) if before.known.who == known.who => {
-                match (&before.place, holds) {
-                    (Some(place), Holds::AKey) => Some(Arc::clone(place)),
-                    (None, Holds::Nothing) => None,
-                    // It came with a link and goes on as an app, or the other way round. An app would then have a
-                    // connection that nobody counts.
-                    (None, Holds::AKey) | (Some(_), Holds::Nothing) => {
-                        return Err(Refused::SecondCaller);
-                    }
+        let place = match session.as_ref() {
+            Some(before) if before.known.who == known.who => match (&before.place, holds) {
+                (Among::ItsDevice(place), Holds::AKey) => Among::ItsDevice(Arc::clone(place)),
+                (Among::ItsNetwork(place), Holds::Nothing) => Among::ItsNetwork(Arc::clone(place)),
+                // It came with a link and goes on as an app, or the other way round. An app would then have a
+                // connection that nobody counts as its own.
+                (Among::ItsNetwork(_), Holds::AKey) | (Among::ItsDevice(_), Holds::Nothing) => {
+                    return Err(Refused::SecondCaller);
                 }
-            }
-            (Some(_), _) => return Err(Refused::SecondCaller),
-            (None, Holds::AKey) => {
-                let place = self.devices.one_more(&known.who).ok_or(Refused::Busy)?;
-                Some(Arc::new(place))
-            }
-            (None, Holds::Nothing) => None,
+            },
+            Some(_) => return Err(Refused::SecondCaller),
+            None => match holds {
+                Holds::AKey => {
+                    let place = self.devices.one_more(&known.who).ok_or(Refused::Busy)?;
+                    Among::ItsDevice(Arc::new(place))
+                }
+                Holds::Nothing => {
+                    let place = self.visitors.one_more(&guest.link.from);
+                    Among::ItsNetwork(Arc::new(place.ok_or(Refused::Busy)?))
+                }
+            },
         };
-        *session = Some(Arc::new(Session {
-            known,
-            holds,
-            place,
-        }));
+        *session = Some(Arc::new(Session { known, place }));
         Ok(())
     }
 
@@ -224,9 +234,9 @@ impl<S: Store> Inner<S> {
         let (signed, body) = match guest.session() {
             Some(session) => {
                 self.not_expired(&session)?;
-                match session.holds {
-                    Holds::AKey => (self.free.map(), MapBody::Map),
-                    Holds::Nothing => (self.free.seeds(), MapBody::Seeds),
+                match session.place {
+                    Among::ItsDevice(_) => (self.free.map(), MapBody::Map),
+                    Among::ItsNetwork(_) => (self.free.seeds(), MapBody::Seeds),
                 }
             }
             None => (self.free.seeds(), MapBody::Seeds),

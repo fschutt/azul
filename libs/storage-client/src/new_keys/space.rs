@@ -24,8 +24,8 @@ use azlin_wire::{
     limits::ENVELOPES_MOST,
     values::{Envelope, List, Setting, Signatures, SpaceEntryBytes},
     verbs::{
-        KeyOf, MissingWrap, NewWraps, SpaceChange, SpaceEntry, SpaceKeyRotate, SpaceRow, WrapKind,
-        WrappedKey,
+        GuestPlace, GuestPlaces, KeyOf, MissingWrap, NewWraps, SpaceChange, SpaceEntry,
+        SpaceKeyRotate, SpaceRow, WrapKind, WrappedKey,
     },
 };
 use azul_crypto::{kem::KemPublic, policy::Policy};
@@ -43,7 +43,7 @@ use crate::{
 /// Why somebody makes the next key of a space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
-    /// The lists say so: the first of [`JustRead::space_key_due`].
+    /// The lists say so: the first of [`due_in_space`](super::due_in_space).
     Due(DueReason),
     /// A person asked for it, for example because he thinks that somebody has copied the key. Then the pieces of the files
     /// get new names as well, and each file is uploaded again when it changes the next time.
@@ -148,6 +148,13 @@ impl NextSpaceKey {
             Setting::Is(ends) => Some(TableName::of(&ends.write().map_err(|_| NoNewKey::TooLong)?)),
             Setting::Unset => None,
         };
+        let guests = places_of_guests(lists)?;
+        let guests_table = match &guests {
+            Setting::Is(places) => Some(TableName::of(
+                &places.write().map_err(|_| NoNewKey::TooLong)?,
+            )),
+            Setting::Unset => None,
+        };
         let key = match &before {
             OneBefore::Here(newest) => next_space_key(newest, why.pieces(), ent)?,
             OneBefore::NotForMe(newest) => next_key_without_older(newest, ent)?,
@@ -166,7 +173,7 @@ impl NextSpaceKey {
                 reason: why.word(),
                 after: files.read.files,
                 ends: table,
-                guests: None,
+                guests: guests_table,
             },
         };
         let entry = signed(&text, lists.me, ent)?;
@@ -198,7 +205,7 @@ impl NextSpaceKey {
                 entry,
                 keys: List::new(wraps).ok_or(NoNewKey::TooLong)?,
                 ends,
-                guests: Setting::Unset,
+                guests,
             },
             later: in_parts(rest)?,
             key,
@@ -241,7 +248,8 @@ impl NextSpaceKey {
 }
 
 impl JustRead<'_> {
-    /// Why the space needs a new key now, the first reason first. Empty: it needs none.
+    /// Why the space needs a new key now by the lists of its own account, the first reason first. Empty: it needs none because of
+    /// these. A guest can have left his own account: [`due_in_space`](super::due_in_space).
     ///
     /// # Errors
     ///
@@ -430,6 +438,29 @@ fn reads_the_newest(list: &SpaceState, grant: &Grant) -> bool {
         // It names no entry since which he is in.
         Source::Share(_) => true,
     }
+}
+
+/// How far this device knows the log of each guest's account. Whoever reads the entry of the key later sees by it who has left his
+/// account since ([`due_in_space`](super::due_in_space)).
+///
+/// The grant of a guest names a place too, so one is known also when no server has answered.
+fn places_of_guests(lists: &JustRead<'_>) -> Result<Setting<GuestPlaces>, NoNewKey> {
+    let known = lists.who.places_of_guests();
+    let grants = lists.who.list().state().active_grants();
+    let mut accounts = grants.filter_map(|grant| match grant.grantee {
+        Grantee::External { account, member: _ } => Some(account),
+        Grantee::Member(_) | Grantee::Group(_) | Grantee::Capability(_) => None,
+    });
+    if !accounts.all(|account| known.contains_key(&account)) {
+        return Err(NoNewKey::ListsShort);
+    }
+    if known.is_empty() {
+        return Ok(Setting::Unset);
+    }
+    let places = known.into_iter();
+    let places = places.map(|(account, place)| GuestPlace { account, place });
+    let places = List::new(places.collect()).ok_or(NoNewKey::TooLong)?;
+    Ok(Setting::Is(GuestPlaces { places }))
 }
 
 /// The table with the ends of the logs, as it goes along with the key. This device puts its name under it, so each log that it
