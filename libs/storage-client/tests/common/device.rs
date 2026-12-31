@@ -17,7 +17,8 @@ use azlin_known::{Read, Why};
 use azlin_seams::{AccountId, Epoch, SpaceId, UnixTime};
 use azlin_space_log::{
     testkit::{at, People, Person},
-    Body, EntryName, EntryRef, FilesRoot, KeyChange, Kind, Members, Position, Versions, Written,
+    Body, EntryName, EntryRef, FilesRoot, KeyChange, Kind, Losses, Members, Position, ReadSoFar,
+    Sealed, Written,
 };
 use azlin_sync_node::{
     BeforeRecord, DeviceAuthor, Order, RecordAuthor, RecordText, SignedRecord, What, WhichLog,
@@ -324,7 +325,11 @@ impl Device {
             key_epoch: kept.key,
             restore_epoch: next.restore_epoch,
             made_at: UnixTime::from_secs(1_800_000_000),
-            kind: Kind::Change(Versions::None),
+            kind: Kind::Change {
+                // The client does not open the list of the files that an entry touched.
+                rows: Sealed::of(b"the rows of this entry"),
+                losses: Losses::none(kept.taken.len() as u64),
+            },
         }
     }
 
@@ -415,7 +420,7 @@ impl Device {
     pub fn reads(&self, change: &KeyChange) {
         let mut kept = self.kept();
         kept.key = change.epoch;
-        kept.position = kept.position.later_of(change.at);
+        kept.position = change.at;
     }
 
     async fn send(&self, base: &Base, restore: Option<&VerifiedRestore>) -> Result<Moved, NotDone> {
@@ -556,6 +561,10 @@ impl History for Log<'_> {
     }
 
     fn members(&self) -> &dyn Members {
+        &*self.people
+    }
+
+    fn lists(&self) -> &dyn ReadSoFar {
         &*self.people
     }
 }

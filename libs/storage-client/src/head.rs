@@ -32,7 +32,7 @@ use azlin_known::{Read, Why};
 use azlin_seams::{AccountId, Epoch, Hash48, RestoreEpoch, SpaceId};
 use azlin_space_log::{
     self as log, check::Next, Before, Checked, Deletions, EntryNumber, EntryRef, FilesRoot,
-    LogPoint, Members, Remembered, Unknown,
+    LogPoint, Members, ReadSoFar, Remembered, Unknown,
 };
 use azlin_sync_node::Version;
 use azlin_wire::{
@@ -93,6 +93,16 @@ pub trait History: Sync {
     /// in counts after its waiting time. So a program makes it anew for each call of the client, and
     /// does not keep one from its start.
     fn members(&self) -> &dyn Members;
+
+    /// How far this device has read these two lists, and the logs of the accounts of the guests. [`Who`](crate::Who) answers both
+    /// questions.
+    ///
+    /// An entry names a place in each of them. When this device has not read so far, the look ends with
+    /// [`Unknown::NotReadYet`], and the caller reads the list and looks again. The client notes when it first had the entry. As soon as a
+    /// signed head of the list is younger than that and does not reach the place either, there never was such a place, and the look says
+    /// [`HeadStep::Refused`]. Example: Eve invents "place 9,000" of a team log that has 40 entries. Nobody waits for it longer than ten
+    /// minutes.
+    fn lists(&self) -> &dyn ReadSoFar;
 }
 
 /// The newest state of this device. The caller writes it down together with his files, so it is

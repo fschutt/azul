@@ -8,7 +8,7 @@ use azlin_cluster_map::fixture::{issuer, map_key, map_key_of, root_of, vouched};
 use azlin_cluster_map::keys::MapKey;
 use azlin_regbase::{Again, LogName, Named};
 use azlin_seams::{ChainSeq, Epoch, Hash48, RestoreEpoch, Span};
-use azlin_space_log::{EntryNumber, LogPoint};
+use azlin_space_log::{EntryNumber, EntryRef, LogPoint, Replaced};
 use azlin_sync_node::{Order, WhichLog};
 use azlin_wire::head::Header;
 use azlin_wire::ids::HeadNumber;
@@ -335,6 +335,32 @@ fn of_two_new_states_at_once_one_wins() {
     assert_eq!((again.again, again.at), (Again::Already, won.at));
 }
 
+/// RED when a head is taken whose entry names another head than the one that it replaces, or has another number than the head gets.
+#[test]
+fn a_head_that_does_not_name_the_one_it_replaces_is_refused() {
+    let mut bed = Bed::new();
+    let another = Replaced::Head(Hash48::from_bytes([0x77; 48]));
+    let refused = |bed: &mut Bed, number: u64, replaced: Option<Replaced>| {
+        let (entry, object) = bed.writes_entry(number);
+        let replaced = replaced.unwrap_or(entry.replaced);
+        let entry = EntryRef { replaced, ..entry };
+        let set = bed.head_set(Bob, bed.expected(), &entry, &[object], &[]);
+        let before = bed.newest();
+        assert_eq!(bed.sets_head(set), Err(NoSync::BadHead), "{entry:?}");
+        assert_eq!(bed.newest(), before);
+    };
+    refused(&mut bed, 1, Some(another));
+    refused(&mut bed, 2, None);
+    let first = bed.changes(Anna, &[], &[]);
+    refused(&mut bed, 2, Some(another));
+    refused(&mut bed, 2, Some(Replaced::Nothing));
+    refused(&mut bed, 1, None);
+    refused(&mut bed, 3, None);
+    let second = bed.changes(Bob, &[], &[]);
+    refused(&mut bed, 3, Some(Replaced::Head(first.hash)));
+    assert_eq!(second.number, head(2));
+}
+
 #[test]
 fn a_new_state_with_an_old_key_is_refused() {
     let mut bed = Bed::new();
@@ -441,7 +467,7 @@ fn entry_of(bed: &Bed, number: HeadNumber) -> LogPoint {
     let Some(SyncFact::Head(_, row)) = bed.row(SyncPart::Head(number)) else {
         panic!("no head {number:?}");
     };
-    let entry = azlin_space_log::EntryRef::from_head_value(&row.value);
+    let entry = EntryRef::from_head_value(&row.value);
     entry.expect("the value of a head").point
 }
 
@@ -512,6 +538,38 @@ fn the_operator_brings_the_files_of_thursday_back() {
         time,
     };
     assert_eq!(again, is);
+}
+
+/// The state of Thursday was made by entry 1, and it comes back as head 3. RED when the next entry has to go by the number of that entry, or when it may
+/// name the head that the restore has replaced.
+#[test]
+fn after_a_restore_the_next_entry_fits() {
+    let mut bed = under_an_operator();
+    let thursday = bed.changes(Anna, &[], &[]);
+    let friday = bed.changes(Bob, &[], &[]);
+    let entry = entry_of(&bed, thursday.number);
+    let asked = restore(&bed, 1, thursday.number, entry);
+    bed.restores(asked).expect("the files of Thursday");
+    let back = bed.newest().expect("a head");
+    assert_eq!((back.number, back.hash), (head(3), thursday.hash));
+
+    let (second, object) = bed.writes_entry(2);
+    let set = bed.head_set(Anna, bed.expected(), &second, &[object], &[]);
+    assert_eq!(bed.sets_head(set), Err(NoSync::BadHead));
+    let (entry, object) = bed.writes_entry(4);
+    let behind_friday = EntryRef {
+        replaced: Replaced::Head(friday.hash),
+        ..entry
+    };
+    let needs = [object];
+    let set = bed.head_set(Anna, bed.expected(), &behind_friday, &needs, &[]);
+    assert_eq!(bed.sets_head(set), Err(NoSync::BadHead));
+
+    let set = bed.head_set(Anna, bed.expected(), &entry, &needs, &[]);
+    let done = bed.sets_head(set).expect("the entry behind the restore");
+    assert_eq!((done.again, done.at.number), (Again::Now, head(4)));
+    let after = bed.changes(Bob, &[], &[]);
+    assert_eq!(after.number, head(5));
 }
 
 /// Only the files go back to Thursday. What was written in the conversations since then is there, so their numbers go on.

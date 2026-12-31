@@ -6,6 +6,7 @@
 //! ```text
 //!  head 7 (needs pack a, b)      head 8 = the entry of Bob, "needs: c, freed: a"
 //!     is 7 still the newest?     no  -> "another head", with its value: Bob's device puts his change on top of it
+//!     is 8 made for behind 7?    no  -> refused
 //!     is c there?                no  -> "not found: c"
 //!     c counts as needed since 8, a as freed by 8
 //!     7 stays until the history of the space is over, and with it whoever wants the files of yesterday finds a
@@ -62,6 +63,9 @@ pub(super) fn set<V: RegistryRead>(
     if set.ask.key_epoch != newest {
         return Err(NoSync::OtherKey { newest }.into());
     }
+    if !is_the_next(&entry, &sync) {
+        return Err(NoSync::BadHead.into());
+    }
     are_there(step, set.new.needs.as_slice())?;
     let author = writers.mover(&step.space, &set.by)?;
     let person = Person::Member {
@@ -108,9 +112,6 @@ pub(crate) fn hash_of(value: &[u8]) -> HeadHash {
 
 /// The entry that the new head names. Its own object is among those that the head needs: otherwise somebody could delete the newest state of the
 /// files as an object that nobody needs.
-///
-/// The number of the entry is not compared with the one before. Whoever may write could put a head there that names an entry with a very high number
-/// and that no device follows. The next honest head has a lower number then, and it has to get past.
 fn entry_of(new: &wire::NewHead) -> Result<EntryRef, NoSync> {
     new.check().map_err(|_| NoSync::BadHead)?;
     let entry = EntryRef::from_head_value(new.entry.as_bytes()).map_err(|_| NoSync::BadHead)?;
@@ -124,6 +125,22 @@ fn entry_of(new: &wire::NewHead) -> Result<EntryRef, NoSync> {
     } else {
         Err(NoSync::BadHead)
     }
+}
+
+/// Whether the entry was made for the place behind the newest head: it names the head that it replaces, and it has the number that the new head gets.
+///
+/// Example: the newest head is 100. Anna's laptop makes entry 101, and in it stands the hash of head 100.
+///
+/// After a restore of the files the numbers go on. The state of head 100 comes back as head 1001, and its value still names entry 100. The next entry
+/// has the number 1002 and names head 1001.
+fn is_the_next(entry: &EntryRef, sync: &SpaceSync) -> bool {
+    let newest = sync.heads.map(|kept| kept.newest);
+    let number = match newest {
+        None => Some(HeadNumber::FIRST),
+        Some(newest) => newest.number.next(),
+    };
+    let has_the_number = number.is_some_and(|number| number.get() == entry.number().get());
+    has_the_number && entry.replaces(newest.as_ref().map(|newest| &newest.hash))
 }
 
 fn is_newest(expected: &wire::Expected, sync: &SpaceSync) -> bool {

@@ -154,8 +154,8 @@ impl World {
             let place = company.place();
             (ChainId::team_log(company.account()), place.seq, place.hash)
         });
-        let hash = self.last.expect("a first entry");
-        let list = (ChainId::space(PLANS), self.place().space_chain, hash);
+        let last = self.place().space_chain;
+        let list = (ChainId::space(PLANS), last.seq, last.hash);
         let ends = logs.into_iter().chain([list]);
         let rows = ends.map(|(chain, seq, hash)| RestoreRow::Chain {
             head: azlin_chain::Head { chain, seq, hash },
@@ -189,7 +189,7 @@ impl World {
         Author {
             home: Home::Elsewhere {
                 account: self.theirs.account(),
-                log: self.theirs.place().seq,
+                log: self.theirs.place(),
             },
             member: member(CAROL),
             device: device(CAROL),
@@ -200,8 +200,12 @@ impl World {
     /// The newest places of the member list and of the log of Anna's company.
     fn place(&self) -> Position {
         Position {
-            space_chain: self.rows.last().expect("a first entry").seq,
-            team_log: self.ours.place().seq,
+            space_chain: Place {
+                seq: self.rows.last().expect("a first entry").seq,
+                hash: self.last.expect("a first entry"),
+                restores: self.restore,
+            },
+            team_log: self.ours.place(),
         }
     }
 }
