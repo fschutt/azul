@@ -2004,6 +2004,7 @@ fn m9_bucket_move_finish_plans_the_refusal_and_names_the_deleted_copy() {
             cfg: crate::ctl::config::CtlConfig::default(),
             http: crate::ctl::http::client(std::time::Duration::from_secs(2)).unwrap(),
             down_secs: azlin_proto::units::Secs::new(30),
+            orders: Default::default(),
         };
         let done = super::super::fleet::bucket_finish_action(&ops, "d-x", true)
             .await
