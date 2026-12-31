@@ -333,6 +333,12 @@ impl Books {
 
     fn begins(&mut self, once: &str, say: &Value) -> HttpReply {
         let shown: ShownPrice = serde_json::from_value(say["shown"].clone()).unwrap();
+        let earlier = say["renews"]["checkout_id"].as_str();
+        let earlier = earlier.and_then(|id| self.order(id));
+        if earlier.is_some_and(|earlier| earlier.bank == Bank::GivenBack) {
+            // The money for that order went back, so its price does not count any more.
+            return refused(409, "not_paid");
+        }
         if self.orders.iter().all(|order| order.once != once) {
             let id = format!("ck_{}", self.orders.len() + 1);
             let said = json!({
@@ -887,7 +893,12 @@ fn an_order_whose_month_nobody_fetched_says_so_until_somebody_pays_again() {
     let later = now + 60;
     world.is(later);
     let paying = computer.paying(&world, None);
+    world.asked();
     let to_pay = paying.order(&price(PLAN, 1), MonthsFor::SamePlan, ONLINE, later);
+    // First she wants the price of her earlier order. The site refuses that, and she gets the one of today without a word.
+    let asked = world.asked();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_eq!(paying.open().unwrap()[0].renews, None);
     world.pays(&to_pay.unwrap().order);
     let stand = paying.go_on(world.as_ref(), later).unwrap();
     assert_eq!(stand.ended, None);
