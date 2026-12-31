@@ -70,6 +70,7 @@ where
             cfg: CtlConfig::default(),
             http: crate::ctl::http::client(std::time::Duration::from_secs(2)).unwrap(),
             down_secs: Secs::new(30),
+            orders: Default::default(),
         };
         f(ops).await
     });

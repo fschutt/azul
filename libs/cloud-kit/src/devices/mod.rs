@@ -124,8 +124,8 @@ pub use mail_server::{MailServer, MailServerStands, RequestIs};
 pub use names::Called;
 pub use new_ways::{Counts, MadeWays, NewWay, OthersThatWait, WayTexts};
 pub use paying::{
-    kind_of, GivenUp, MonthsFor, NeverCounts, NotPaid, OnSale, OrderIs, OrderStands, PaidUntil,
-    Paying, PayingParts, SoldBy, Stand, StorageHas, TakesPaper, ToPay, With,
+    kind_of, EndedOrder, GivenUp, MonthsFor, NeverCounts, NotPaid, OnSale, OrderIs, OrderStands,
+    PaidUntil, Paying, PayingParts, SoldBy, Stand, StorageHas, TakesPaper, ToPay, WhyEnded, With,
 };
 pub use people::{
     AnswerSeen, Colleague, ColleagueStands, Decided, Invited, Invitee, Later, LaterIs, NameIs,
