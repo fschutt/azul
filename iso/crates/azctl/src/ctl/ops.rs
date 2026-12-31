@@ -41,6 +41,8 @@ pub struct Ops {
     pub http: reqwest::Client,
     /// Heartbeat age that counts as down (the dev environment heartbeats every 10 s).
     pub down_secs: azlin_proto::units::Secs,
+    /// The way of the signed orders to the servers.
+    pub(crate) orders: super::server_orders::storage::Open,
 }
 
 /// A node's admin port as azctl reaches it (ENTERPRISE27 B01): its `https://` URL and a TLS client
@@ -222,6 +224,7 @@ impl Ops {
             cfg,
             http: super::testing::http_client(),
             down_secs,
+            orders: super::server_orders::storage::Open::default(),
         })
     }
 
@@ -278,37 +281,6 @@ impl Ops {
             }
         }
         self.ctl.node_admin_token(&n.name)
-    }
-
-    pub async fn admin_get(&self, n: &Signed<Node>, path: &str) -> Result<String, String> {
-        let get = reqwest::Method::GET;
-        let (st, text) = self
-            .admin_send(n, get, path, None, Duration::from_secs(5))
-            .await?;
-        if (200..300).contains(&st) {
-            Ok(text)
-        } else {
-            Err(format!("{st}: {}", text.trim()))
-        }
-    }
-
-    /// [`Ops::admin_get`] read as the node's document type `T` (azlin_proto::admin_doc): an
-    /// error when the node does not answer or its answer is not a `T`, never a default.
-    pub async fn admin_doc<T: serde::de::DeserializeOwned>(
-        &self,
-        n: &Signed<Node>,
-        path: &str,
-    ) -> Result<T, String> {
-        let text = self.admin_get(n, path).await?;
-        serde_json::from_str(&text).map_err(|e| format!("{} {path}: {e}", n.name))
-    }
-
-    /// Node `n`'s `GET /admin/status`.
-    pub async fn node_status(
-        &self,
-        n: &Signed<Node>,
-    ) -> Result<azlin_proto::admin_doc::NodeAdminStatus, String> {
-        self.admin_doc(n, "/admin/status").await
     }
 
     /// One admin request to `n` with its token, `(status, body)`. Its token's life is looked after
@@ -375,7 +347,7 @@ impl Ops {
     // ---- status -----------------------------------------------------------------------------------
 
     /// `status [<block>]`: every block's health and nodes; with a block, each node's live figures
-    /// from its `/admin/status`.
+    /// too, from the node itself.
     pub async fn status_report(&self, block: Option<&str>) -> anyhow::Result<StatusDoc> {
         let (blocks, nodes, statuses) = self.fleet().await?;
         if let Some(name) = block {
@@ -406,7 +378,7 @@ impl Ops {
                     };
                     match self.node_status(n).await {
                         Ok(v) => row.live = Some(live_from(&v)),
-                        Err(e) => row.live_error = Some(e),
+                        Err(e) => row.live_error = Some(format!("{e:#}")),
                     }
                 }
             }
@@ -475,7 +447,7 @@ impl Ops {
                 .iter()
                 .find(|x| x.name == n)
                 .ok_or_else(|| out::err(out::NOT_FOUND, format!("no node {n}")))?;
-            doc.ring = Some(match self.admin_get(nd, "/admin/logs").await {
+            doc.ring = Some(match self.newest_log(nd).await {
                 Ok(ring) => LogRing {
                     node: n.to_string(),
                     lines: last_lines(&ring, 200),
@@ -484,7 +456,7 @@ impl Ops {
                 Err(e) => LogRing {
                     node: n.to_string(),
                     lines: Vec::new(),
-                    error: Some(e),
+                    error: Some(format!("{e:#}")),
                 },
             });
         }
@@ -1346,7 +1318,7 @@ impl Ops {
             .collect();
         let mut ring = Vec::new();
         if let Some(n) = nodes.iter().find(|n| n.name == node_name) {
-            if let Ok(lines) = self.admin_get(n, "/admin/logs").await {
+            if let Ok(lines) = self.newest_log(n).await {
                 for line in lines.lines().filter(|l| l.contains(request_id)) {
                     ring.push(RingLine {
                         node: node_name.to_string(),

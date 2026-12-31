@@ -25,6 +25,7 @@ fn ops() -> Ops {
         cfg: CtlConfig::default(),
         http: super::super::testing::http_client(),
         down_secs: azlin_proto::units::Secs::new(30),
+        orders: Default::default(),
     }
 }
 
