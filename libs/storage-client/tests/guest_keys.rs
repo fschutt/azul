@@ -76,7 +76,7 @@ const NO_FILES: Files<'static> = Files {
 };
 
 /// Anna shares a space without a passkey, and that waits for a day. What she has done before yesterday counts by now.
-fn days_ago(days: u64) -> Stamp {
+fn days_ago(days: u32) -> Stamp {
     earlier(Span::days(days))
 }
 

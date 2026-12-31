@@ -15,10 +15,12 @@ use azlin_cluster_map::fixture::{map_key, map_key_of, root};
 use azlin_contract::native::{Status, Verb};
 use azlin_known::Why;
 use azlin_regbase::LeaderTime;
-use azlin_seams::{ChainSeq, Epoch, RestoreEpoch, SpaceId, Span, VerifyError};
+use azlin_seams::{Epoch, RestoreEpoch, SpaceId, Span, VerifyError};
 use azlin_space_log::{
-    self as log, testkit::at, Before, Contradiction, Deletions, EndOfList, EntryNumber, EntryRef,
-    KeyChange, Kind, Position, Sealed, Unknown, UpTo, WhichList,
+    self as log,
+    testkit::{at, place},
+    Before, Contradiction, Deletions, EndOfList, EntryNumber, EntryRef, KeyChange, Kind, Position,
+    Sealed, Unknown, UpTo, WhichList,
 };
 use azlin_sync_node::HeadValue;
 use azlin_wire::{
@@ -33,7 +35,7 @@ use azlin_wire::{
 use azul_testroom::Room;
 use common::{
     bytes_of_folder, damage,
-    device::{settings, Device, Shared},
+    device::{settings, Device, Shared, GUESTS},
     group::{earlier, first_entry, later},
     storage::{some_map, Fate, Head, Storage},
     LIMITS, OTHER_SPACE, SPACE,
@@ -1279,8 +1281,8 @@ async fn a_restore_does_not_let_the_old_device_of_a_guest_back_in() {
     let entry = old_laptop.make_entry(&base).await.unwrap();
     let fell = log::Refusal::GuestFell {
         number: number(7),
-        named: ChainSeq::new(11),
-        before: ChainSeq::new(12),
+        named: place(GUESTS, 11),
+        before: place(GUESTS, 12),
     };
     // Its own client does not send that. A hacked one does.
     let (log, new) = (old_laptop.log(), old_laptop.head_of(&entry));
