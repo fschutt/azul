@@ -7,15 +7,13 @@ use azlin_proto::units::ByteSize;
 use azlin_regbase::{AccountKind, LeaderTime, LogIndex, SpaceId};
 use azlin_registry::account::{files, note, Files};
 use azlin_registry::rows::{AccountRow, AccountState, Holds as Held};
-use azlin_registry::sync_rows::{ObjectAt, ObjectMove};
+use azlin_registry::sync_rows::ObjectMove;
 use azlin_registry::testkit::Fixture;
 use azlin_registry::RegistryStore;
 use azlin_wire::ids::RepositoryName;
 
 use super::super::super::db::MetaDb;
 use super::*;
-use crate::s3d::native::mark::{Holds, Mark};
-use crate::s3d::native::names::Place;
 
 const ANNA: AccountId = AccountId::from_bytes([0xa; 16]);
 const HERS: SpaceId = SpaceId::from_bytes([4; 16]);
@@ -74,12 +72,21 @@ impl Server {
         SqlRegistry::new(&self.db.conn).stored(&ANNA).unwrap()
     }
 
-    /// The object comes in as an entry of its own, as every upload does.
     fn stores(&mut self, name: &ObjectName, bytes: u64) {
+        self.takes(name, bytes, Holds::Files);
+    }
+
+    /// A pack with old messages. It has a name like a file, and only its mark says what it is.
+    fn packs_messages(&mut self, name: &ObjectName, bytes: u64) {
+        self.takes(name, bytes, Holds::Records);
+    }
+
+    /// The object comes in as an entry of its own, as every upload does.
+    fn takes(&mut self, name: &ObjectName, bytes: u64, holds: Holds) {
         self.entries += 1;
         let place = Place::object(&ANNA, &HERS, name);
         let mark = Mark {
-            holds: Holds::Files,
+            holds,
             hash: PackName::from_bytes([1; 32]),
         };
         let put = RaftRequest::Put {
@@ -210,4 +217,50 @@ fn an_old_part_of_the_index_takes_nothing_from_what_is_held() {
     }
     assert_eq!(server.stored(), ByteCount::new(460));
     assert_eq!(server.row().held, holds(400));
+}
+
+/// Anna has 100 in a plan of 50, and goes on writing messages. Each time a longer pack with the old ones takes the place of the last
+/// one. RED when the pack that goes counts like a file: she holds a little less each time, and in the end she can write no entry any
+/// more, so also no delete.
+#[test]
+fn an_old_pack_of_messages_takes_nothing_from_what_is_held() {
+    let mut server = Server::new(1_000);
+    server.stores(&file(200), 100);
+    let row = AccountRow {
+        quota: ByteCount::new(50),
+        ..server.row()
+    };
+    server.commits(&[Change::PutAccount(note(row, server.stored()))]);
+    assert_eq!(server.row().held, holds(100));
+    for number in 1..=30 {
+        server.packs_messages(&file(number), 3);
+        if number > 1 {
+            server.deletes(&file(number - 1));
+        }
+    }
+    assert_eq!(server.stored(), ByteCount::new(103));
+    assert_eq!(server.row().held, holds(100));
+}
+
+/// An unpaid account holds nothing, and fills its little more with packs of messages. It deletes them all and brings them back. RED
+/// when they come back as files: it holds them then and gets the little more a second time, and with each round once more.
+#[test]
+fn messages_that_come_back_give_no_room() {
+    let mut server = Server::new(1_000);
+    server.is_unpaid();
+    assert_eq!(server.row().held, holds(0));
+    let packs = 1..=16;
+    for number in packs.clone() {
+        server.packs_messages(&file(number), 4);
+    }
+    for _ in 0..3 {
+        for number in packs.clone() {
+            server.deletes(&file(number));
+        }
+        for number in packs.clone() {
+            server.brings_back(&file(number));
+        }
+        assert_eq!(server.stored(), ByteCount::new(64));
+        assert_eq!(server.row().held, holds(0));
+    }
 }

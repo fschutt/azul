@@ -8,11 +8,14 @@ use std::collections::BTreeMap;
 
 use azlin_regbase::{AccountId, ObjectName};
 use azlin_registry::account::{moved, FilesMoved};
-use azlin_registry::sync_rows::{ObjectChange, ObjectSeen};
+use azlin_registry::sync_rows::{ObjectAt, ObjectChange, ObjectSeen, OTHER_OBJECT};
 use azlin_registry::{Change, RegistryRead, StoreError};
 use azlin_seams::ByteCount;
 
+use super::super::db::moves;
 use super::SqlRegistry;
+use crate::s3d::native::mark::{Holds, Mark};
+use crate::s3d::native::names::Place;
 
 /// An account whose objects go or come back in this commit.
 pub(super) struct Moving {
@@ -27,8 +30,19 @@ impl SqlRegistry<'_> {
     pub(super) fn moving(&self, changes: &[Change]) -> Result<Vec<Moving>, StoreError> {
         let mut accounts: BTreeMap<AccountId, FilesMoved> = BTreeMap::new();
         for change in changes {
-            if let Change::ChangeObject(change) = change {
-                count(accounts.entry(change.at.account).or_default(), change);
+            let Change::ChangeObject(change) = change else {
+                continue;
+            };
+            let files = accounts.entry(change.at.account).or_default();
+            let length = change.was.length;
+            match way_of(change) {
+                Way::Goes if self.is_a_file(&change.at)? => {
+                    files.gone = files.gone.saturating_add(length);
+                }
+                Way::Comes if self.is_a_file(&change.at)? => {
+                    files.came = files.came.saturating_add(length);
+                }
+                Way::Goes | Way::Comes | Way::Stays => {}
             }
         }
         let accounts = accounts.into_iter().map(|(account, files)| {
@@ -39,6 +53,28 @@ impl SqlRegistry<'_> {
             })
         });
         accounts.collect()
+    }
+
+    /// Whether the object is a file, and so came in under the plan. The other ones came in with the little more that an account has for its
+    /// entries: the parts of the index and the packs with old messages. What they are is read from the same mark by which their room was given.
+    fn is_a_file(&self, at: &ObjectAt) -> Result<bool, StoreError> {
+        match at.name {
+            ObjectName::Pack { .. } | ObjectName::Drop { .. } => {}
+            ObjectName::Repository { .. } => return Ok(false),
+        }
+        let place = Place::object(&at.account, &at.space, &at.name);
+        let newest = moves::newest(self.conn, place.bucket().as_str(), place.key());
+        // The change of an object that is not there is refused when it is written.
+        let Some(newest) = self.told(newest)? else {
+            return Err(OTHER_OBJECT);
+        };
+        match Mark::parse(&newest.etag) {
+            Some(mark) => Ok(match mark.holds {
+                Holds::Files => true,
+                Holds::Records => false,
+            }),
+            None => Err(StoreError::Corrupt("an object that azlin/1 did not write")),
+        }
     }
 
     /// Writes down what each of them holds, after all changes are written.
@@ -62,23 +98,24 @@ impl SqlRegistry<'_> {
     }
 }
 
-fn count(files: &mut FilesMoved, change: &ObjectChange) {
-    match change.at.name {
-        ObjectName::Pack { .. } | ObjectName::Drop { .. } => {}
-        // an entry, a head or a part of the index
-        ObjectName::Repository { .. } => return,
-    }
+/// What a change does to somebody who reads the object.
+enum Way {
+    Goes,
+    Comes,
+    /// He reads it afterwards as he did before, or he still cannot.
+    Stays,
+}
+
+fn way_of(change: &ObjectChange) -> Way {
     let is_there = |seen| match seen {
         ObjectSeen::There => true,
         ObjectSeen::Hidden { .. } => false,
     };
-    let length = change.was.length;
-    let was_there = is_there(change.was.seen);
-    let stays = change.after().is_some_and(|after| is_there(after.seen));
-    match (was_there, stays) {
-        (true, false) => files.gone = files.gone.saturating_add(length),
-        (false, true) => files.came = files.came.saturating_add(length),
-        (true, true) | (false, false) => {}
+    let after = change.after().is_some_and(|after| is_there(after.seen));
+    match (is_there(change.was.seen), after) {
+        (true, false) => Way::Goes,
+        (false, true) => Way::Comes,
+        (true, true) | (false, false) => Way::Stays,
     }
 }
 
