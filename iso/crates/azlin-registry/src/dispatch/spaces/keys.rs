@@ -4,6 +4,8 @@
 //! to refuse a change that would shut somebody out without a word. Example: a manager makes a new key and forgets Bob. Bob could not read
 //! anything new, and nobody would know why. So the change needs a key for everybody who stays, and says for whom one is missing.
 //!
+//! A guest is the exception ([`super::receivers`]): his wrap may be missing, because whoever makes the key cannot always read the log of his company.
+//!
 //! [`check`] runs on every server of the group, in the step that takes the change: exactly the needed keys, each to the newest public key of
 //! whoever should get it. What the envelopes themselves say is in [`super::sealed`].
 
@@ -11,38 +13,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_seams::{DeviceId, Epoch, KeyId, SpaceId};
 use azlin_spaces::{Grantee, SpaceEffects, SpaceState};
-use azlin_teamlog::{KeysNow, NewestKey, PublicKeys, SealsTo, TeamState};
+use azlin_teamlog::PublicKeys;
 use azlin_wire::limits::ENVELOPES_MOST;
 use azlin_wire::verbs::{KeyOf, WrapKind, WrapPlace, WrappedKey};
 
+use super::receivers::{Receivers, Sealing};
 use super::sealed::{Inside, Unsound};
 use crate::damaged::Called;
 use crate::space_rows::{KeyFor, KeyRow};
-
-/// Whose public key a key for this one is sealed to.
-///
-/// `None`: somebody of another account has his key in the log of that account, and whoever has a link has it in the link.
-#[must_use]
-pub const fn seals_to(to: &Grantee) -> Option<SealsTo> {
-    match to {
-        Grantee::Member(member) => Some(SealsTo::Member(*member)),
-        Grantee::Group(group) => Some(SealsTo::Group(*group)),
-        Grantee::External { .. } | Grantee::Capability(_) => None,
-    }
-}
-
-/// The last public key that the team log names for somebody, also when nothing may be sealed to it any more.
-pub(super) fn last_public_key(team: &TeamState, of: SealsTo) -> Option<KeyId> {
-    match of {
-        SealsTo::Member(member) => team.member(&member)?.keys.as_ref().map(id_of),
-        SealsTo::Group(group) => {
-            let newest = team.head()?.seq;
-            let key = team.group_key_at(&group, newest).ok()??;
-            let public = &key.key.public;
-            Some(KeyId::of_sealing(public.suite(), public.keys()))
-        }
-    }
-}
 
 /// The id of the key to which somebody seals for a person or a device.
 pub(super) fn id_of(keys: &PublicKeys) -> KeyId {
@@ -66,10 +44,7 @@ pub enum KeyRefused {
     NotNeeded { epoch: Epoch },
     #[error("a key {epoch} is named as the one of another space, a group or a person")]
     OfSomethingElse { epoch: Epoch },
-    /// His key lies in the log of another account, or nowhere.
-    #[error("this account has no public key of {0:?}")]
-    NoPublicKey(Grantee),
-    /// His time in the team or in the group is over, or a new public key of his is due.
+    /// His time in the team or in the group is over, or a new public key of his is due. Or he is a guest, and has a newer key than this one.
     #[error("{0:?} gets no key any more")]
     NotAnyMore(Grantee),
     /// The change makes this key, and nobody could open it. Example: only the group "sales" manages the space, and its own key is due since somebody was
@@ -91,7 +66,10 @@ pub enum KeyRefused {
 ///
 /// Whoever has left the team keeps his row in the list of the space until a manager takes it out. He gets no key either.
 ///
-/// When everybody is left out, the change is refused ([`KeyRefused::NobodyOpens`]).
+/// A wrap for a guest may be missing: the log of his company is not always there for whoever makes the key. The list of those who miss one names him, and
+/// `keys_add` brings it. One that came is for his newest key, like every other one.
+///
+/// When nobody at all could open the new key, the change is refused ([`KeyRefused::NobodyOpens`]).
 ///
 /// A change has room for 1,000 keys. A space with more people gets the first 1,000 with the change and the others with `keys_add` as well.
 ///
@@ -104,34 +82,29 @@ pub(super) fn check(
     keys: &[WrappedKey],
     effects: &SpaceEffects,
     newest: Epoch,
-    team: &TeamState,
-    now: &KeysNow<'_>,
+    receivers: &Receivers<'_>,
 ) -> Result<Vec<KeyRow>, KeyRefused> {
     let space = list.id();
     let mut wanted: BTreeMap<WrapPlace, Vec<(Grantee, Inside)>> = BTreeMap::new();
     let mut left_out: BTreeMap<KeyId, Grantee> = BTreeMap::new();
     for need in &effects.wraps {
         let inside = Inside::Key(need.epoch);
-        let whom = match need.to {
-            // Whoever has a link has the key in the link. Example: a folder has a link that is open to everybody, and Bob is taken out. The new key has to
-            // come all the same, or Bob would keep the only one there is.
-            Grantee::Capability(_) => continue,
-            Grantee::Member(_) | Grantee::Group(_) | Grantee::External { .. } => {
-                seals_to(&need.to).ok_or(KeyRefused::NoPublicKey(need.to))?
-            }
-        };
-        match now.of(whom) {
-            NewestKey::Good { id } => {
+        match receivers.sealing(&need.to) {
+            Sealing::To(id) => {
                 let whose = wanted.entry(inside.place(id)).or_default();
                 whose.push((need.to, inside));
             }
-            NewestKey::Due | NewestKey::NoneYet | NewestKey::Nobody => {
-                left_out.extend(last_public_key(team, whom).map(|old| (old, need.to)));
+            Sealing::Due { last } | Sealing::Nobody { last } => {
+                left_out.extend(last.map(|old| (old, need.to)));
             }
+            // Whoever has a link has the key in the link. Example: a folder has a link that is open to everybody, and Bob is taken out. The new key has to
+            // come all the same, or Bob would keep the only one there is.
+            Sealing::InTheLink | Sealing::NotHere => {}
         }
     }
-    let made_now = list.epoch_record(newest).map(|record| record.seq);
-    if wanted.is_empty() && made_now == list.chain_head().map(|head| head.seq) {
+    let made_by = list.epoch_record(newest).map(|record| record.seq);
+    let is_new = made_by == list.chain_head().map(|head| head.seq);
+    if is_new && wanted.is_empty() {
         return Err(KeyRefused::NobodyOpens { epoch: newest });
     }
     let mut links: BTreeSet<Epoch> = effects.chain_wraps.iter().map(|link| link.of).collect();
@@ -144,9 +117,12 @@ pub(super) fn check(
         let whose: Vec<(KeyFor, Inside)> = match key.kind {
             WrapKind::SpaceKey => {
                 let whose = wanted.remove(&key.place());
-                let whose = whose.ok_or_else(|| match left_out.get(&key.recipient) {
-                    Some(to) => KeyRefused::NotAnyMore(*to),
-                    None => KeyRefused::NotNeeded { epoch },
+                let whose = whose.ok_or_else(|| {
+                    let left_out = left_out.get(&key.recipient).copied();
+                    match left_out.or_else(|| receivers.had(&key.recipient)) {
+                        Some(to) => KeyRefused::NotAnyMore(to),
+                        None => KeyRefused::NotNeeded { epoch },
+                    }
                 })?;
                 let whose = whose.into_iter();
                 whose
@@ -187,16 +163,37 @@ pub(super) fn check(
         });
     }
     let is_full = u32::try_from(keys.len()).is_ok_and(|came| came >= ENVELOPES_MOST);
-    let left = wanted
-        .into_iter()
-        .find_map(|(place, whose)| Some((place, whose.first()?.0)));
+    let left = wanted.into_iter().find_map(|(place, whose)| {
+        let has_to_come = whose.into_iter().find(|(to, _)| !may_come_later(to));
+        Some((place, has_to_come?.0))
+    });
     match left {
         Some((place, to)) if !is_full => Err(KeyRefused::NotThere {
             space,
             to: KeyFor::Somebody(to),
             place,
         }),
+        // Only guests should have had one, and the change brings none for them.
+        Some(_) | None if is_new && !rows.iter().any(|row| opens(row.to)) => {
+            Err(KeyRefused::NobodyOpens { epoch: newest })
+        }
         Some(_) | None => Ok(rows),
+    }
+}
+
+/// Whether the change is taken without a wrap for this one.
+const fn may_come_later(to: &Grantee) -> bool {
+    match to {
+        Grantee::External { .. } => true,
+        Grantee::Member(_) | Grantee::Group(_) | Grantee::Capability(_) => false,
+    }
+}
+
+/// Whether somebody opens the newest key with a wrap for this one.
+const fn opens(to: KeyFor) -> bool {
+    match to {
+        KeyFor::Somebody(_) => true,
+        KeyFor::LaterKey => false,
     }
 }
 

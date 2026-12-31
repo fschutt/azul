@@ -4,7 +4,7 @@
 diff --git a/iso/crates/azlin-registry/src/dispatch/mod.rs b/iso/crates/azlin-registry/src/dispatch/mod.rs
 --- a/iso/crates/azlin-registry/src/dispatch/mod.rs
 +++ b/iso/crates/azlin-registry/src/dispatch/mod.rs
-@@ -340,9 +340,6 @@
+@@ -344,9 +344,6 @@
      command: &Command,
  ) -> Result<Applied<Answer>, ApplyError> {
      let ctx = &entry.ctx;

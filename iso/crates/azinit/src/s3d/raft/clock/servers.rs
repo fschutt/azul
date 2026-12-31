@@ -122,9 +122,7 @@ pub fn by_the_map(held: &Held, kind: BuildKind) -> Listed {
     match held {
         Held::NoMap => listed(None, kind),
         Held::Map(current) => listed(Some(&current.map.time_servers), kind),
-        Held::OnlyMemory { why, .. } => Listed::Nobody(NoServers(format!(
-            "the copy of the map of the cluster does not count: {why}"
-        ))),
+        Held::OnlyMemory { why, .. } => Listed::Nobody(NoServers::MapLost(why.clone())),
     }
 }
 
@@ -142,7 +140,7 @@ pub fn listed(named: Option<&TimeServers>, kind: BuildKind) -> Listed {
     };
     match rows.and_then(checked) {
         Ok(servers) => Listed::Servers(servers),
-        Err(why) => Listed::Nobody(NoServers(why)),
+        Err(why) => Listed::Nobody(NoServers::List(why)),
     }
 }
 

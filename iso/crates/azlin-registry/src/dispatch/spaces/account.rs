@@ -1,7 +1,8 @@
 //! The team as the rules of a space ask about it, read from the log of the team.
 //!
 //! [`Account`] answers for one entry: the team at its newest place, the policy of whoever signed, and the time that the leader wrote. It
-//! keeps nothing for the next entry, because in between somebody may have left.
+//! keeps nothing for the next entry, because in between somebody may have left. What it is asked about a guest it reads in the log of his own company
+//! ([`OtherAccounts`]).
 //!
 //! The rules ask for the hash of an old entry of the team log, and for that the store has to be read in the middle of a rule. When the store
 //! does not answer, the rule gets "not known" and refuses, and the failure is kept beside it ([`Account::failure`]). Whoever called the rule
@@ -25,6 +26,8 @@ use azlin_spaces::{
 };
 use azlin_teamlog::{Device, DeviceState, PasskeyParty, TeamState, Then};
 
+use crate::dispatch::guests::OtherAccounts;
+use crate::dispatch::Checks;
 use crate::entries::{EntryKey, LogOf};
 use crate::error::StoreError;
 use crate::restore::history::kept_since;
@@ -58,6 +61,7 @@ pub struct Account<'a, R: ?Sized> {
     root: RootSpace,
     now: Stamp,
     rows: &'a R,
+    others: OtherAccounts<'a, R>,
     failed: Cell<Option<StoreError>>,
 }
 
@@ -69,8 +73,8 @@ impl<'a, R: RegistryRead + ?Sized> Account<'a, R> {
     /// The log is empty.
     pub fn new(
         rows: &'a R,
+        checks: &Checks<'a>,
         team: &'a TeamState,
-        passkeys: &'a PasskeyParty,
         policy: Policy,
         root: RootSpace,
         now: Stamp,
@@ -78,7 +82,8 @@ impl<'a, R: RegistryRead + ?Sized> Account<'a, R> {
         let newest = team.head().ok_or(NoTeam)?.seq;
         Ok(Account {
             team,
-            passkeys,
+            passkeys: checks.passkeys,
+            others: OtherAccounts::new(rows, checks.teams, team.account(), now),
             then: team.at_place(newest).map_err(|_| NoTeam)?,
             newest,
             policy,
@@ -91,7 +96,12 @@ impl<'a, R: RegistryRead + ?Sized> Account<'a, R> {
 
     /// The failure of the store behind an answer "not known", if there was one.
     pub fn failure(&self) -> Option<StoreError> {
-        self.failed.get()
+        self.failed.get().or_else(|| self.others.failure())
+    }
+
+    /// The accounts of the guests.
+    pub const fn others(&self) -> &OtherAccounts<'a, R> {
+        &self.others
     }
 
     fn is_long_ago(&self, then: Stamp) -> bool {
@@ -241,14 +251,20 @@ impl<R: RegistryRead + ?Sized> AccountView for Account<'_, R> {
         if self.same_account(of) {
             place.fits(self)
         } else {
-            // The log of another account is not at hand here.
-            Fits::NotReadYet
+            self.others.fits(of, place)
         }
     }
 
-    /// The rows do not say how much of the log a restore kept.
-    fn last_common(&self, _: AccountId, _: &Place) -> Read<ChainSeq> {
-        Read::NotKnown(Why::NoAnswer)
+    /// The signed records of the restores say how much of the log was kept. The log of another account is not at hand here.
+    fn last_common(&self, of: AccountId, place: &Place) -> Read<ChainSeq> {
+        if !self.same_account(of) {
+            return Read::NotKnown(Why::NoAnswer);
+        }
+        match self.kept_since(place.restores) {
+            Kept::UpTo(last) => Read::Known(last.min(place.seq)),
+            Kept::Nothing => Read::NotThere,
+            Kept::NotKnown => Read::NotKnown(Why::NoAnswer),
+        }
     }
 
     fn taken_out_until(&self, place: ChainSeq, time: Stamp) -> Read<Vec<TakenOut>> {
@@ -289,7 +305,7 @@ impl<R: RegistryRead + ?Sized> AccountView for Account<'_, R> {
 
     fn taken_out_after(&self, of: AccountId, place: ChainSeq) -> Read<Vec<TakenOut>> {
         if !self.same_account(of) {
-            return Read::NotKnown(Why::NoAnswer);
+            return self.others.taken_out_after(of, place);
         }
         let losses = self.then.taken_out_after(place);
         Read::Known(losses.map(|loss| TakenOut::new(loss, of, of)).collect())
@@ -350,9 +366,8 @@ impl<R: RegistryRead + ?Sized> AccountView for Account<'_, R> {
         Read::NotThere
     }
 
-    /// The log of another account is not at hand here.
-    fn guest(&self, _: AccountId, _: MemberId) -> Read<GuestSays> {
-        Read::NotKnown(Why::NoAnswer)
+    fn guest(&self, account: AccountId, member: MemberId) -> Read<GuestSays> {
+        self.others.guest(account, member)
     }
 
     fn person_says(&self, who: &Actor, entry: &Hash48, passkeys: &[PasskeyProof]) -> PersonSays {

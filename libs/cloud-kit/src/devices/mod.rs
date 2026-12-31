@@ -39,9 +39,11 @@
 //! | `incoming.rs` | what came in there: keep it or delete it |
 //! | `send_back.rs` | sending a file to whoever made a link |
 //! | `space_change.rs` | another entry in the list of a space |
+//! | `account_order.rs` | an order that can need a passkey or a second person, and what a signed order says |
 //! | `with_passkey.rs` | an order that the person confirms with a passkey |
 //! | `mail_server.rs` | a mail server that stores a copy of each mail |
-//! | `mail_address.rs` | where the mail server of a team is, for the mail programs of everybody |
+//! | `mail_address.rs` | where the mail servers of a team are, for the mail programs of everybody |
+//! | `team_note.rs` | what a program leaves for the same program of everybody in the team |
 //! | `words.rs` | the six words that both screens show |
 //!
 //! Every function here waits for the network or the disk, so none is called from the thread of a window.
@@ -51,6 +53,7 @@
 //! Without a server a drive does not open, for the lists and the keys of its space are read anew at each start. A space of another account
 //! that somebody shares with this person has no drive here. The records of a restored storage are not read here.
 
+mod account_order;
 mod after_restore;
 mod anew;
 mod ask_files;
@@ -84,27 +87,32 @@ mod send_back;
 mod sign_out;
 mod sign_up;
 mod space_change;
+mod team_note;
 mod this_device;
 mod voice;
 mod way_back;
 mod with_passkey;
 mod words;
 
+pub use account_order::{About, AccountOrder, CompanyOpens, ProgramMay};
 pub use anew::{FoundKey, HerPaper, MadeKey, StillComes, WhoHasHerKey};
 pub use azlin_client::enroll::{
     AskAgain, Cards, Compared, GivenRole, Invitation, InvitationStands, InvitedAs, Needs,
-    NewPasskey, NewPasskeyAnswer, NewPasskeyQuestion, NoCards, NoPaper, NoPasskey, NotConfirmed,
-    OldDevices, Paper, Passkey, PasskeyAnswer, PasskeyQuestion, Passkeys, PasskeysWait,
-    PersonStands, SeenAnswer, SeenCode, Sooner, Vouched, Whom,
+    NewPasskey, NewPasskeyAnswer, NewPasskeyQuestion, NoCards, NoGroupOrder, NoHelp, NoPaper,
+    NoPasskey, NotConfirmed, NotOrdered, OldDevices, Paper, Passkey, PasskeyAnswer,
+    PasskeyQuestion, Passkeys, PasskeysWait, PersonStands, SeenAnswer, SeenCode, Sooner, Theirs,
+    Until, Vouched, Whom,
 };
 pub use azlin_client::first::{AccountAddress, AzlinText, PersonAddress, StorageAddress, Way};
 pub use azlin_client::new_keys::names::{BadName, EntryNames, Name, Names};
 pub use azlin_client::proof::{OrderedBy, Out};
 pub use azlin_client::signed_in::{RightStands, SharedAs, SharedWith};
+pub use azlin_policy::{AdminQuorum, PolicyPatch};
 pub use azlin_regbase::PasskeyId;
+pub use azlin_requests::{Full, WhyByHand};
 pub use azlin_seams::AccountKind;
 pub use azlin_session::{AccountNotice, Closed, Ended, Refused, Said};
-pub use azlin_teamlog::{Role, Wipe};
+pub use azlin_teamlog::{EscrowReason, OpName, PolicyScope, Role, Which, Wipe};
 pub use azlin_wire::ids::Voucher;
 pub use ask_files::{Asked, AskedFor, ItsLink, Most, NotAsked};
 pub use change::{FilesThere, Listed, NewKey, TakenOut};
@@ -119,13 +127,13 @@ pub use key_round::{KeyClock, KeyRound, KeysLeft, WhyNow};
 pub use link_drive::LinkDrive;
 pub use link_visit::{Does, LinkVisit, NoFile};
 pub use links::{LinkFault, MadeLink, MyLinks, Renewed, Share, SpaceLinks};
-pub use mail_address::{AddressIs, BadAddress, MailAddress, MailDoor, MailSecurity};
+pub use mail_address::{AddressIs, BadAddress, MailAddress, MailChange, MailDoor, MailSecurity};
 pub use mail_server::{MailServer, MailServerStands, RequestIs};
 pub use names::Called;
 pub use new_ways::{Counts, MadeWays, NewWay, OthersThatWait, WayTexts};
 pub use paying::{
-    kind_of, GivenUp, MonthsFor, NeverCounts, NotPaid, OnSale, OrderIs, OrderStands, PaidUntil,
-    Paying, PayingParts, SoldBy, Stand, StorageHas, TakesPaper, ToPay, With,
+    kind_of, EndedOrder, GivenUp, MonthsFor, NeverCounts, NotPaid, OnSale, OrderIs, OrderStands,
+    PaidUntil, Paying, PayingParts, SoldBy, Stand, StorageHas, TakesPaper, ToPay, WhyEnded, With,
 };
 pub use people::{
     AnswerSeen, Colleague, ColleagueStands, Decided, Invited, Invitee, Later, LaterIs, NameIs,
@@ -137,5 +145,5 @@ pub use sign_up::SignUp;
 pub use space_change::NotChanged;
 pub use this_device::{HowNew, SpaceSeen, ThisDevice};
 pub use way_back::{CameBack, ComingBack, PaperNow, Returned, StillHas};
-pub use with_passkey::{About, AccountOrder, Answered, Confirming, Step};
+pub use with_passkey::{Answered, Confirming, Step};
 pub use words::words;

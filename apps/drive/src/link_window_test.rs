@@ -25,13 +25,17 @@ fn row(name: &str, size: u64) -> Row {
 
 /// A window that shows these files.
 fn with_files(rights: Rights, rows: Vec<Row>) -> Dialog {
+    with(rights, Sends::No, rows)
+}
+
+fn with(rights: Rights, sends: Sends, rows: Vec<Row>) -> Dialog {
     let mut d = window();
     d.done(LinkDone::Shows(Shows::Files(Box::new(Opened {
         front: Front::default(),
         link: String::from("7QJ2"),
         rights,
         watermark: Switch::Off,
-        sends: Sends::No,
+        sends,
         rows,
         drive: Arc::new(azul_storage::LocalDrive::without_manifest("unused")),
         seen: None,
@@ -135,6 +139,20 @@ fn a_link_that_only_shows_its_files_saves_none() {
     let stop = Arc::clone(&d.stop);
     drop(d);
     assert!(stop.load(Ordering::SeqCst), "nobody waits for the answer any more");
+}
+
+/// Somebody asks for files, so there is none to save. RED when the window offers to save something, or shows an empty list without a word.
+#[test]
+fn a_link_without_files_says_so_and_takes_files() {
+    let mut d = with(Rights::Download, Sends::Files, Vec::new());
+    assert_eq!(d.files().and_then(Opened::has_none), Some("azdrive-openlink-wants-files"));
+    assert!(d.on(LinkEvent::SaveAll).is_none());
+    assert!(matches!(d.on(LinkEvent::Pick), Some(Starts::Pick)));
+
+    let empty = with(Rights::Download, Sends::No, Vec::new());
+    assert_eq!(empty.files().and_then(Opened::has_none), Some("azdrive-openlink-empty"));
+    let full = with(Rights::Download, Sends::Files, vec![row("plan.txt", 1)]);
+    assert_eq!(full.files().and_then(Opened::has_none), None);
 }
 
 /// The storage counts the devices that have opened a link. The second visit of this computer is the same device.

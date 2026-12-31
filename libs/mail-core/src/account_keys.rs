@@ -31,8 +31,10 @@ impl fmt::Display for KeysSay {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             KeysSay::Alarm(why) => write!(f, "ALARM: the storage showed something that cannot be right: {why}"),
+            // `azdrive cloud` is a device of its own, so its command finds the key only where it is in the account too.
             KeysSay::HerKey => f.write_str(
-                "no device of yours has the key of your account; on a computer that is in the account, azdrive cloud new-key --paper FILE --yes finds it",
+                "no device of yours has the key of your account; it is on your paper. Where azdrive cloud is in the account, azdrive cloud new-key \
+                 --paper FILE --yes brings it back",
             ),
             KeysSay::Failed(why) => write!(f, "the keys of the account could not be brought up to date, and it is tried again: {why}"),
             KeysSay::NoSignedTime => f.write_str("the storage does not say what time it is, so nobody can make a new key now; it is tried again"),

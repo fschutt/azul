@@ -35,6 +35,7 @@ use super::answer::Ended;
 use super::limits::{Fair, Share};
 use super::listed::{self, Row};
 use super::names::{Bucket, Place, Shelf};
+use super::on_disks::OnDisks;
 use super::operator::Desks;
 use super::pay::Prices;
 use super::proofs::Proofs;
@@ -52,7 +53,7 @@ use crate::s3d::meta::registry::right;
 use crate::s3d::meta::registry::row::{AskedRow, RowSays};
 use crate::s3d::meta::registry::visitors::{AskedVisit, Visited};
 use crate::s3d::offsite::journal;
-use crate::s3d::placed::{self, BodyWritten};
+use crate::s3d::placed;
 use crate::s3d::s3::limits::{
     mono_now, BucketRates, KeyLimits, KeySlot, Rates, WriteSlot, WriteSlots,
 };
@@ -278,15 +279,17 @@ pub trait Store: Send + Sync + 'static {
         after: Option<String>,
     ) -> impl Future<Output = Result<Vec<Row>, NodeError>> + Send;
 
-    /// Writes `length` bytes to the disks. Nobody sees them before the entry of [`BodyWritten::put_request`]
+    /// Writes `length` bytes to the disks. Nobody sees them before the entry of [`BodyWritten::put_request`][put]
     /// counts.
+    ///
+    /// [put]: crate::s3d::placed::BodyWritten::put_request
     fn write<B>(
         &self,
         bucket: &Bucket,
         quota: QuotaCheck,
         length: u64,
         body: B,
-    ) -> impl Future<Output = Result<BodyWritten, NodeError>> + Send
+    ) -> impl Future<Output = Result<OnDisks, NodeError>> + Send
     where
         B: Stream<Item = Result<Bytes, NodeError>> + Unpin + Send;
 
@@ -307,7 +310,7 @@ pub trait Store: Send + Sync + 'static {
     ) -> impl Future<Output = Result<ObjectHealth, NodeError>> + Send;
 
     /// Gives up what was written and not committed.
-    fn forget(&self, written: &BodyWritten) -> impl Future<Output = ()> + Send;
+    fn forget(&self, written: &OnDisks) -> impl Future<Output = ()> + Send;
 
     /// The bytes of an object from `from` up to and without `to`. Each piece was checked against its shards.
     /// When it ends before all of them came, the rest could not be read.
@@ -627,9 +630,11 @@ impl Store for NodeStore {
     }
 
     async fn turn(&self, who: &Share, way: Way, size: ByteSize) -> Option<WriteSlot> {
-        let places = match way {
-            Way::In => self.shares.writes,
-            Way::Out => self.shares.reads,
+        let places = match (way, self.node.placed.get()) {
+            (Way::In, Some(_)) => self.shares.writes,
+            // This server has no shard disks, or they are not open yet. The client hears it before it sends its file, and goes to another one.
+            (Way::In, None) => return None,
+            (Way::Out, _) => self.shares.reads,
         };
         let name = counted_as(who);
         let place = tokio::time::timeout(TURN, places.acquire(&name));
@@ -671,12 +676,12 @@ impl Store for NodeStore {
         quota: QuotaCheck,
         length: u64,
         body: B,
-    ) -> Result<BodyWritten, NodeError>
+    ) -> Result<OnDisks, NodeError>
     where
         B: Stream<Item = Result<Bytes, NodeError>> + Unpin + Send,
     {
         let (name, most) = (bucket.as_str(), ByteSize::new(length));
-        placed::write_body(
+        let written = placed::write_body(
             &self.node,
             name,
             None,
@@ -685,8 +690,16 @@ impl Store for NodeStore {
             body,
             most,
             None,
-        )
-        .await
+        );
+        match OnDisks::of(written.await?) {
+            Ok(written) => Ok(written),
+            Err(without_a_session) => {
+                without_a_session.abort(&self.node).await;
+                Err(NodeError::Unavailable(
+                    "this server has no shard disks".to_string(),
+                ))
+            }
+        }
     }
 
     async fn propose(&self, by: By, request: RaftRequest) -> Result<Said, NodeError> {
@@ -708,8 +721,8 @@ impl Store for NodeStore {
         stored::health(&self.node, object).await
     }
 
-    async fn forget(&self, written: &BodyWritten) {
-        written.abort(&self.node).await;
+    async fn forget(&self, written: &OnDisks) {
+        written.body().abort(&self.node).await;
     }
 
     fn bytes(

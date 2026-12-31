@@ -7,15 +7,19 @@
 //! which names entry 100 as the newest one. With that key every device would refuse entry 101 and everything that was built on it. So the group
 //! answers "name entry 101 or a later one", and the laptop makes its key once more.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
 use azlin_known::Read;
 use azlin_regbase::{AccountId, LeaderTime, SpaceId};
 use azlin_seams::Epoch;
-use azlin_space_log::{may_name, EntryNumber, HeadMove, Moves, UpTo, WithTheKey};
+use azlin_space_log::{may_name, EntryNumber, HeadMove, Home, Moves, UpTo, WithTheKey};
 use azlin_spaces::{EntryText, SpaceOp, SpaceState, Writers};
 use azlin_teamlog::TeamState;
 use azlin_wire::verbs::HeadNow;
 
 use super::Refused;
+use crate::dispatch::guests::OtherAccounts;
 use crate::dispatch::sync::read::head_now;
 use crate::dispatch::sync::refused::HeadIs;
 use crate::dispatch::sync::restore::restores;
@@ -51,6 +55,7 @@ pub(super) fn names_enough(
     rows: &(impl RegistryRead + ?Sized),
     list: &SpaceState,
     team: &TeamState,
+    others: &OtherAccounts<'_, impl RegistryRead + ?Sized>,
     entry: &EntryText,
     now: LeaderTime,
 ) -> Result<(), NotEnough> {
@@ -67,19 +72,31 @@ pub(super) fn names_enough(
         | SpaceOp::Stop { .. } => return Ok(()),
     };
     let (account, space) = (list.account(), list.id());
-    let teams = [team];
+    let remembered = remembered(rows, &account, &space).map_err(NotEnough::Failed)?;
+    let theirs = of_the_guests(&remembered.list, others).map_err(NotEnough::Failed)?;
+    let teams: Vec<&TeamState> = std::iter::once(team)
+        .chain(theirs.values().map(Arc::as_ref))
+        .collect();
+    let accounts: Vec<AccountId> = teams.iter().map(|team| team.account()).collect();
     // Example: Carol wrote before the servers were set back to a copy. Without the record of that restore nobody can say how much of the lists of that
     // time still counts, and the key would never be taken.
-    let set_back =
-        restores(rows, &account, &space, &[team.account()]).map_err(NotEnough::Failed)?;
+    let set_back = restores(rows, &account, &space, &accounts).map_err(NotEnough::Failed)?;
     let writers = Writers::new(list, &teams, &set_back, now);
-    let remembered = remembered(rows, &account, &space).map_err(NotEnough::Failed)?;
     let moves = remembered.list.iter().map(|moved| {
-        let with_the_key = match writers.with_a_new_key(&moved.author, &entry.team) {
-            Read::Known(with) => with,
-            // Every device looks for him in the same lists and refuses his entry.
-            Read::NotThere => WithTheKey::Falls,
-            Read::NotKnown(_) => return Err(NotEnough::Refused(Refused::WriterNotKnown)),
+        let with_the_key = match moved.author.home {
+            // This account was erased, or another metadata group keeps it by now. Nobody here can say whether he may still write, and that will not
+            // change. So the key names his entry or a later one, which every device can do.
+            Home::Elsewhere { account, .. } if !theirs.contains_key(&account) => WithTheKey::Falls,
+            Home::Here | Home::Elsewhere { .. } => {
+                match writers.with_a_new_key(&moved.author, &entry.team) {
+                    Read::Known(with) => with,
+                    // Every device looks for him in the same lists and refuses his entry.
+                    Read::NotThere => WithTheKey::Falls,
+                    Read::NotKnown(_) => {
+                        return Err(NotEnough::Refused(Refused::WriterNotKnown));
+                    }
+                }
+            }
         };
         Ok(HeadMove {
             entry: moved.entry,
@@ -96,6 +113,36 @@ pub(super) fn names_enough(
     }
     let head = head_is(rows, &account, &space).map_err(NotEnough::Failed)?;
     Err(NotEnough::Refused(Refused::NamesOldFiles(head)))
+}
+
+/// The teams of the guests who made one of these moves. An account whose log is not here is not among them.
+///
+/// The list of the space alone does not say which of them may still write: a guest who has left his company has his grant for a while longer.
+fn of_the_guests(
+    moves: &[Moved],
+    others: &OtherAccounts<'_, impl RegistryRead + ?Sized>,
+) -> Result<BTreeMap<AccountId, Arc<TeamState>>, StoreError> {
+    let accounts: BTreeSet<AccountId> = moves
+        .iter()
+        .filter_map(|moved| match moved.author.home {
+            Home::Here => None,
+            Home::Elsewhere { account, .. } => Some(account),
+        })
+        .collect();
+    let mut teams = BTreeMap::new();
+    for account in accounts {
+        match others.team(account) {
+            Read::Known(team) => {
+                teams.insert(account, team);
+            }
+            Read::NotThere | Read::NotKnown(_) => {
+                if let Some(why) = others.failure() {
+                    return Err(why);
+                }
+            }
+        }
+    }
+    Ok(teams)
 }
 
 /// The head as it is now. The device reads the files up to there and makes its key once more.

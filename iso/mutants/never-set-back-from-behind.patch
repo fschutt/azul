@@ -4,11 +4,11 @@
 # replay: iso/scripts/mutants.sh --patch iso/mutants/never-set-back-from-behind.patch   (apply: git apply from the repository root; undo: git apply -R)
 --- a/iso/crates/azinit/src/s3d/native/restores.rs
 +++ b/iso/crates/azinit/src/s3d/native/restores.rs
-@@ -37,7 +37,6 @@
-     allowed: Allowed<S, super::allowed::may::Anybody>,
+@@ -45,7 +45,6 @@
+     allowed: Allowed<S, rights::Anybody>,
      ask: RestoreGet,
  ) -> Result<Reply<S>, Refused> {
 -    allowed.catch_up().await?;
      match allowed.restore(ask.number).await? {
-         Some(record) => {
-             let found = RestoreFound::Here;
+         Some(record) => here(&record),
+         None => not_there(),

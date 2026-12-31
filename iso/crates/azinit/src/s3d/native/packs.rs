@@ -34,12 +34,12 @@ use super::commit::{Fate, Verdict};
 use super::counts::Counted;
 use super::limit::{answer_of, BehindTheLine, Closing, Crossing, Line};
 use super::mark::{Holds, Mark};
+use super::on_disks::OnDisks;
 use super::reply::{receipts, Reply, PIECE};
 use super::room::Room;
 use super::session::mark;
 use super::store::{Moves, Store, Way};
 use super::uploads::{Done, Open, State, Upload};
-use crate::s3d::placed::BodyWritten;
 use crate::s3d::NodeError;
 
 /// How many bytes the check of a pack needs: its header, and enough behind it to tell random bytes from others.
@@ -214,7 +214,7 @@ pub(super) async fn write<S: Store, R: WritesObjects>(
     length: u64,
     hash: &PackName,
     mut coming: Coming<'_, S, R>,
-) -> Result<BodyWritten, Refused> {
+) -> Result<OnDisks, Refused> {
     let allowed = coming.allowed;
     let stream = futures::stream::unfold(&mut coming, |coming| async move {
         let piece = coming.next().await?;
@@ -235,7 +235,7 @@ pub(super) async fn write<S: Store, R: WritesObjects>(
         }
         (Ok(written), Ends::Whole) => written,
     };
-    if hasher.finalize().as_bytes() == hash.as_bytes() && written.size.get() == length {
+    if hasher.finalize().as_bytes() == hash.as_bytes() && written.body().size.get() == length {
         Ok(written)
     } else {
         allowed.forget(&written).await;
@@ -527,9 +527,10 @@ fn sealed(class: ObjectClass, first: &[u8], length: u64) -> Result<(), Refused> 
 }
 
 /// Whether all shards of a pack are on the disks, or only as many as it needs.
-fn kept(written: &BodyWritten) -> Kept {
-    let all = written.chunks.len().saturating_mul(SHARDS);
-    if written.session.is_some() && written.receipts.len() >= all {
+fn kept(written: &OnDisks) -> Kept {
+    let body = written.body();
+    let all = body.chunks.len().saturating_mul(SHARDS);
+    if body.receipts.len() >= all {
         Kept::All
     } else {
         Kept::Enough

@@ -1,29 +1,29 @@
-//! Where the mail server of a team is, so that nobody has to type it.
+//! Where the mail servers of a team are, so that nobody has to type them.
 //!
 //! Example: Anna's laptop writes "the mail server of example.org is mail.example.org" ([`ThisDevice::tells_mail_address`]). Bob opens AzMail and
 //! types his address and his password, and nothing else ([`ThisDevice::mail_address`]).
 //!
 //! It stands in the team log. A file in a space would not do: each person has a first space of his own, so Bob would not see Anna's. Every member
 //! may write such an entry, and AzMail sends a password to the server that it names. So only what an owner or an admin has written counts
-//! ([`TeamLog::told_by_an_admin`]), and a program shows a new server to the person before a password goes there. What came from a device that
+//! (`team_note.rs`), and a program shows a new server to the person before a password goes there. What came from a device that
 //! was taken out as lost does not count any more.
 //!
 //! The servers of the storage read the log. So the entry has the domain and the server, and no mailbox.
 //!
 //! ```text
-//! {"format":1,"domain":"example.org",
-//!  "send":{"host":"mail.example.org","port":465,"security":"tls"},
-//!  "read":{"host":"mail.example.org","port":993,"security":"tls"}}
+//! {"format":1,"servers":[
+//!  {"domain":"example.org",
+//!   "send":{"host":"mail.example.org","port":465,"security":"tls"},
+//!   "read":{"host":"mail.example.org","port":993,"security":"tls"}}]}
 //! ```
+//!
+//! A new entry takes the place of the one before, so it has the servers of all domains of the team ([`MailChange`]).
 
 use std::fmt;
 
-use azlin_client::{enroll::tell_the_team, signed_in::TeamLog};
-use azlin_seams::OsEntropy;
-use azlin_teamlog::AppName;
 use serde::{Deserialize, Serialize};
 
-use super::{change::Sends, fault::Fault, this_device::ThisDevice};
+use super::{fault::Fault, this_device::ThisDevice};
 
 /// Under this name the log has it.
 const NAME: &str = "mail";
@@ -64,14 +64,26 @@ pub enum MailSecurity {
     Starttls,
 }
 
-/// What the log says about the mail server.
+/// What the log says about the mail servers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AddressIs {
     /// The team has none, or has none any more.
     Nowhere,
-    At(MailAddress),
+    /// One for each domain, in the order of the domains. There is at least one.
+    At(Vec<MailAddress>),
     /// There is one, and this program cannot use it.
     NotReadable(BadAddress),
+}
+
+/// What an owner or an admin changes about the mail servers of the team.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MailChange {
+    /// This server has the addresses of its domain. The one that stood there for them goes.
+    At(MailAddress),
+    /// There is no server for the addresses of this domain any more.
+    Not(String),
+    /// There is no server any more.
+    None,
 }
 
 /// Why an address cannot be used.
@@ -83,6 +95,8 @@ pub enum BadAddress {
     NoAddress,
     /// This is no name of a computer in the DNS.
     NoHost(String),
+    /// The server is not at the domain of the addresses. No program sends a password there because of an entry.
+    Elsewhere { host: String, domain: String },
     NoPort,
 }
 
@@ -92,6 +106,10 @@ impl fmt::Display for BadAddress {
             BadAddress::Newer { .. } => f.write_str("a newer version of the program has written it; update this one"),
             BadAddress::NoAddress => f.write_str("it is no address of a mail server"),
             BadAddress::NoHost(name) => write!(f, "{name:?} is no name of a computer (a name like mail.example.org, in letters a to z)"),
+            BadAddress::Elsewhere { host, domain } => write!(
+                f,
+                "{host} is not at {domain}, so AzMail would give no password to it. Give the server a name like mail.{domain} in the DNS"
+            ),
             BadAddress::NoPort => f.write_str("the port is 0"),
         }
     }
@@ -103,8 +121,7 @@ impl std::error::Error for BadAddress {}
 #[derive(Serialize, Deserialize)]
 struct Written {
     format: u32,
-    #[serde(flatten)]
-    address: MailAddress,
+    servers: Vec<MailAddress>,
 }
 
 #[derive(Deserialize)]
@@ -117,7 +134,7 @@ impl MailAddress {
     ///
     /// # Errors
     ///
-    /// One of the two is no name in the DNS.
+    /// One of the two is no name in the DNS, or the server is not at the domain.
     pub fn of(domain: &str, host: Option<&str>) -> Result<MailAddress, BadAddress> {
         let domain = lower(domain);
         let host = host.map_or_else(|| format!("mail.{domain}"), lower);
@@ -131,7 +148,13 @@ impl MailAddress {
             read: door(READ),
             domain,
         };
-        address.checked()
+        let address = address.checked()?;
+        let (host, domain) = (&address.send.host, &address.domain);
+        let is_there = host == domain || host.strip_suffix(domain.as_str()).is_some_and(|below| below.ends_with('.'));
+        if !is_there {
+            return Err(BadAddress::Elsewhere { host: host.clone(), domain: domain.clone() });
+        }
+        Ok(address)
     }
 
     /// Whether this server has the mailbox `address`. The case of the letters does not count.
@@ -154,23 +177,79 @@ impl MailAddress {
         }
         Ok(self)
     }
+}
 
+impl AddressIs {
+    fn of(servers: Vec<MailAddress>) -> AddressIs {
+        if servers.is_empty() {
+            AddressIs::Nowhere
+        } else {
+            AddressIs::At(servers)
+        }
+    }
+
+    /// `None`: nobody has written an address.
+    fn read(note: Option<&[u8]>) -> AddressIs {
+        match note.map_or(Ok(Vec::new()), servers_in) {
+            Ok(servers) => AddressIs::of(servers),
+            Err(why) => AddressIs::NotReadable(why),
+        }
+    }
+
+    /// The body of the entry. An empty one says that there is no server.
+    ///
+    /// # Errors
+    ///
+    /// What stands there now cannot be used, so this program does not write it either.
     fn written(&self) -> Result<Vec<u8>, BadAddress> {
+        let servers = match self {
+            AddressIs::Nowhere => return Ok(Vec::new()),
+            AddressIs::At(servers) => servers.clone(),
+            AddressIs::NotReadable(why) => return Err(why.clone()),
+        };
         let written = Written {
             format: FORMAT,
-            address: self.clone(),
+            servers,
         };
         serde_json::to_vec(&written).map_err(|_| BadAddress::NoAddress)
     }
 
-    fn read(body: &[u8]) -> Result<MailAddress, BadAddress> {
-        let Form { format } = serde_json::from_slice(body).map_err(|_| BadAddress::NoAddress)?;
-        if format != FORMAT {
-            return Err(BadAddress::Newer { format });
+    /// What stands there after the change.
+    ///
+    /// # Errors
+    ///
+    /// A later version of our programs has written the servers. This one would lose those of the other domains.
+    fn with(self, change: &MailChange) -> Result<AddressIs, BadAddress> {
+        let domain = match change {
+            MailChange::None => return Ok(AddressIs::Nowhere),
+            MailChange::At(server) => server.domain.clone(),
+            MailChange::Not(domain) => lower(domain),
+        };
+        let mut servers = match self {
+            AddressIs::Nowhere => Vec::new(),
+            AddressIs::At(servers) => servers,
+            AddressIs::NotReadable(why @ BadAddress::Newer { .. }) => return Err(why),
+            // Nobody can use it, so nothing is lost with it.
+            AddressIs::NotReadable(
+                BadAddress::NoAddress | BadAddress::NoHost(_) | BadAddress::Elsewhere { .. } | BadAddress::NoPort,
+            ) => Vec::new(),
+        };
+        servers.retain(|server| server.domain != domain);
+        if let MailChange::At(server) = change {
+            servers.push(server.clone());
         }
-        let written: Written = serde_json::from_slice(body).map_err(|_| BadAddress::NoAddress)?;
-        written.address.checked()
+        servers.sort_by(|one, other| one.domain.cmp(&other.domain));
+        Ok(AddressIs::of(servers))
     }
+}
+
+fn servers_in(body: &[u8]) -> Result<Vec<MailAddress>, BadAddress> {
+    let Form { format } = serde_json::from_slice(body).map_err(|_| BadAddress::NoAddress)?;
+    if format != FORMAT {
+        return Err(BadAddress::Newer { format });
+    }
+    let written: Written = serde_json::from_slice(body).map_err(|_| BadAddress::NoAddress)?;
+    written.servers.into_iter().map(MailAddress::checked).collect()
 }
 
 fn lower(name: &str) -> String {
@@ -192,54 +271,41 @@ fn is_host(name: &str) -> bool {
         && last.bytes().any(|b| b.is_ascii_lowercase())
 }
 
-/// What the log says, as far as it was read.
-fn address_in(team: &TeamLog) -> AddressIs {
-    let told = name().and_then(|name| team.told_by_an_admin(&name));
-    match told.map(|body| (body.is_empty(), MailAddress::read(body))) {
-        None | Some((true, _)) => AddressIs::Nowhere,
-        Some((false, Ok(address))) => AddressIs::At(address),
-        Some((false, Err(why))) => AddressIs::NotReadable(why),
-    }
-}
-
-/// `None` does not happen: the word is fixed, and the tests read it.
-fn name() -> Option<AppName> {
-    AppName::new(NAME).ok()
-}
-
 impl ThisDevice {
-    /// Where the mail server of the team is.
+    /// Where the mail servers of the team are.
     ///
     /// # Errors
     ///
     /// The log could not be read.
     pub fn mail_address(&self) -> Result<AddressIs, Fault> {
-        Ok(address_in(&self.team()?))
+        self.team()?;
+        Ok(self.mail_address_as_read())
     }
 
     /// The same as far as this computer has read the log. It asks nobody, so it is for a program that has read the lists a moment ago.
     #[must_use]
     pub fn mail_address_as_read(&self) -> AddressIs {
-        address_in(&self.team_as_read())
+        AddressIs::read(self.team_note(NAME).as_deref())
     }
 
-    /// Writes where the mail server is, for the programs of everybody in the team. `None`: there is none any more. An address that stands there
-    /// already is not written again, for an entry stays in the log for good.
+    /// Writes where the mail servers are, for the programs of everybody in the team. What stands there already is not written again, for an entry
+    /// stays in the log for good. The answer says what stands there now.
     ///
     /// # Errors
     ///
     /// The person of this computer is neither an owner nor an admin, or the change was not made.
-    pub fn tells_mail_address(&self, address: Option<&MailAddress>) -> Result<(), Fault> {
-        let is = address.map_or(AddressIs::Nowhere, |address| AddressIs::At(address.clone()));
-        if self.mail_address()? == is {
-            return Ok(());
-        }
-        let body = address.map_or(Ok(Vec::new()), MailAddress::written);
-        let body = body.map_err(|why| Fault::Computer(why.to_string()))?;
-        let name = AppName::new(NAME).map_err(|why| Fault::Computer(why.to_string()))?;
-        self.changes(Sends::New, |inside, _team| {
-            Ok(tell_the_team(inside, &name, body.clone(), &mut OsEntropy)?)
-        })
+    pub fn tells_mail_address(&self, change: &MailChange) -> Result<AddressIs, Fault> {
+        let not_so = |why: BadAddress| Fault::Computer(why.to_string());
+        // Another admin can have written the server of another domain a moment ago, so the change begins with what stands there now.
+        self.leaves_team_note(NAME, |note| {
+            let is = AddressIs::read(note);
+            let then = is.clone().with(change).map_err(not_so)?;
+            if then == is {
+                return Ok(None);
+            }
+            then.written().map(Some).map_err(not_so)
+        })?;
+        Ok(self.mail_address_as_read())
     }
 }
 

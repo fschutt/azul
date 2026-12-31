@@ -90,7 +90,7 @@ pub use entry::{
     require_signed, Alarm, ChainEntry, ChainId, ChainKind, Head, HeadVerifier, SignedHead,
 };
 pub use fresh::{Fresh, NotFresh, Proven, HEAD_AGE_MOST};
-pub use heads::{list_times, LastEntry, SpaceHead, SpaceLog, TeamHead};
+pub use heads::{head_value_hash, list_times, LastEntry, SpaceHead, SpaceLog, TeamHead};
 pub use link::{verify_from_genesis, Admitted, Chain, ChainRefusal, Placement, RefusalClass, Tip};
 pub use peers::{compare_peer, compare_peer_space, compare_peer_team, PeerVerdict};
 pub use pin::{HeadPin, HeadRefusal, PinVerdict, MAX_PINNED_CHAINS};

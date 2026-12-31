@@ -716,6 +716,10 @@ const MUTANTS: &[(&str, &str)] = &[
         "a_new_manager_takes_the_role_from_nobody_before_him",
     ),
     (
+        "spaces_one_passkey_for_two_people",
+        "an_order_of_two_administrators_needs_the_passkeys_of_both",
+    ),
+    (
         "spaces_override_any_role",
         "admin_override_adds_managers_only_and_only_to_an_orphaned_space",
     ),

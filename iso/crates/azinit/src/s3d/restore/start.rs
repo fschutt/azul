@@ -4,6 +4,7 @@
 //!  the snapshot                         the prepared database
 //!    accounts, people, spaces, logs       the same, and the record of the restore with a row for each list
 //!                                         without those who were erased or thrown out since: the list beside the copies names them
+//!    the signed map, ended keys, locks    the newest ones: super::first_look
 //!    files and what lies on which disk    empty: the disks are gone, and the files come back one by one
 //!    its place in the log of the group    far above every place that the lost servers can have reached
 //!    the servers that voted               this one. The next signed map brings the others in
@@ -31,6 +32,7 @@ use openraft::{BasicNode, CommittedLeaderId, LogId, Membership, StoredMembership
 use serde::{Deserialize, Serialize};
 
 use super::alone::Place;
+use super::first_look::{first_look, NotBrought, Says};
 use crate::s3d::meta::db::{MetaDb, MetaError};
 use crate::s3d::meta::registry::SqlRegistry;
 use crate::s3d::meta::sm::{file_blake3, quick_check_file};
@@ -146,6 +148,8 @@ pub enum NotPrepared {
     OtherTable,
     #[error("{0}")]
     Write(#[from] NotWritten),
+    #[error("{0}")]
+    NotBrought(#[from] NotBrought),
     #[error("the database: {0}")]
     Database(#[from] MetaError),
     #[error("the registry: {0}")]
@@ -163,7 +167,8 @@ impl From<rusqlite::Error> for NotPrepared {
 }
 
 /// Makes the database in `folder` out of `snapshot`, which it changes and takes away. `beside` is the list beside the copies: whoever is in it stays
-/// out. The note that comes back is not written yet, so the store does not begin with the database before the caller says so.
+/// out. `says` is what the operator has said since the copy was made. The note that comes back is not written yet, so the store does not begin
+/// with the database before the caller says so.
 ///
 /// # Errors
 /// See [`NotPrepared`].
@@ -172,6 +177,7 @@ pub fn prepare(
     snapshot: &Path,
     beside: &Journal,
     order: &Order,
+    says: &Says,
     here: &Here,
     keys: &MapKeys,
 ) -> Result<(Made, Ready), NotPrepared> {
@@ -212,6 +218,8 @@ pub fn prepare(
     }
     plan.write(&mut rows, record.signatures.clone())?;
     out::keep_out(&mut rows, beside)?;
+    let last = highest(&db, &here.place)?;
+    let db = first_look(db, says, here.me, here.now, last)?;
     let term = begins_alone(&db, here, record.epoch)?;
 
     let prepared = folder.join(PREPARED);
@@ -244,19 +252,23 @@ fn count(many: usize) -> u64 {
     u64::try_from(many).unwrap_or(u64::MAX)
 }
 
+/// The highest place in a log that is known: that of the copy, or that of the empty group.
+fn highest(db: &MetaDb, place: &Place) -> Result<u64, NotPrepared> {
+    let last: Option<LogId<u64>> = match db.meta_get("last_applied")? {
+        Some(bytes) => postcard::from_bytes(&bytes).map_err(encoding)?,
+        None => None,
+    };
+    Ok(last.map_or(0, |last| last.index).max(place.index))
+}
+
 /// Turns the database of a lost group into the one of a group in which this server is alone. The answer is the term of its first election.
 ///
 /// The number of the restore is that term. It is a time in seconds, so it is higher than every term of the lost group and of the empty group in
 /// which the new servers are now. That alone does not make them follow: two servers that vote could choose one of themselves with a term that is
 /// higher still. They follow because nobody but this server votes ([`super::alone`]).
 fn begins_alone(db: &MetaDb, here: &Here, number: RestoreEpoch) -> Result<u64, NotPrepared> {
-    let last: Option<LogId<u64>> = match db.meta_get("last_applied")? {
-        Some(bytes) => postcard::from_bytes(&bytes).map_err(encoding)?,
-        None => None,
-    };
     let time = db.leader_time()?;
-    let highest = last.map_or(0, |last| last.index).max(here.place.index);
-    let index = highest
+    let index = highest(db, &here.place)?
         .checked_add(INDEX_STEP)
         .ok_or(NotPrepared::NoPlace)?;
     let after_ours = here.place.term.checked_add(1).ok_or(NotPrepared::NoPlace)?;

@@ -945,7 +945,7 @@ impl Rig {
                     report.model_classes.contains(&p)
                 }
             }
-            _ => false,
+            (Verdict::Admit, Verdict::Refuse(_)) | (Verdict::Refuse(_), Verdict::Admit) => false,
         };
         if !agree {
             let text = match &report.prod_refusal {

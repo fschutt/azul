@@ -266,6 +266,23 @@ async fn a_cancel_without_an_answer_is_asked_again() {
     assert_eq!(cancelled(&bed, &alice, upload).await, Cancelled::Committed);
 }
 
+/// Nobody has heard whether a commit counted, and the group cannot end the upload now. RED when the client hears "it is cancelled": the commit can
+/// still come through, and then the file is there that he has cancelled.
+#[tokio::test]
+async fn an_upload_that_nobody_could_end_is_not_cancelled() {
+    let bed = Bed::new();
+    let alice = bed.alice().await;
+    let bytes = pack(1_000);
+    let upload = bed.upload(&alice, HERS, &bytes).await;
+    let ask = commit(HERS, upload, name_of(&bytes));
+    bed.desk.around().fault = Some(Fault::LostBefore("Commit"));
+    bed.ask(&alice, ask, b"").await;
+    bed.desk.around().fault = Some(Fault::NotDone("SessionAbort"));
+    let got = bed.ask(&alice, PackCancel { upload }, b"").await;
+    assert_eq!(got.status(), Status::RetryAfter);
+    assert_eq!(cancelled(&bed, &alice, upload).await, Cancelled::Now);
+}
+
 /// An object never changes: whoever has read it once has read it for good. RED when a second upload puts other bytes under a
 /// name, and when the same bytes count as a mistake: a device that lost its answer sends them once more.
 #[tokio::test]

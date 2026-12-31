@@ -4,12 +4,12 @@
 # replay: iso/scripts/mutants.sh --patch iso/mutants/link-opens-every-object.patch   (apply: git apply from the repository root; undo: git apply -R)
 --- a/iso/crates/azinit/src/s3d/native/allowed/objects.rs
 +++ b/iso/crates/azinit/src/s3d/native/allowed/objects.rs
-@@ -107,7 +107,7 @@
-     /// Only the object in the header: a link opens that one, and whoever has the link must not get to the others.
+@@ -135,7 +135,7 @@
+     /// Only the object in the header: a link opens that one, and nothing else of the space.
      fn reaches(about: &About, what: &ObjectName) -> bool {
          match about {
--            About::Object(_, named) | About::Part(_, named, _) => named == what,
-+            About::Object(_, named) | About::Part(_, named, _) => named == what || named != what,
+-            About::Object(_, _) | About::Part(_, _, _) => gives(about, what),
++            About::Object(_, _) | About::Part(_, _, _) => gives(about, what) || !gives(about, what),
              About::Account
              | About::Space(_)
              | About::Log(_, _)

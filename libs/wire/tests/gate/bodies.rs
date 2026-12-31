@@ -409,7 +409,10 @@ fn the_record_that_somebody_without_a_space_gets_is_the_one_he_asked_for() {
         shown: List::new(shown.into_iter().map(row).collect()).unwrap(),
         ..set_back()
     };
-    let asked = |number| RestoreGet { number };
+    let asked = |number| RestoreGet {
+        number,
+        of: WhoseRow::Own,
+    };
     let (newest, second) = (
         asked(Setting::Unset),
         asked(Setting::Is(RestoreEpoch::new(2))),
@@ -431,6 +434,25 @@ fn the_record_that_somebody_without_a_space_gets_is_the_one_he_asked_for() {
             assert_eq!(said, of, "the one of a space");
         }
     }
+    // Anna asks for the account of her guest, and her own row is no answer to that.
+    let of_carol = RestoreGet {
+        of: WhoseRow::InSpace {
+            space: space(),
+            account: carol,
+        },
+        ..asked(Setting::Unset)
+    };
+    let hers = Survived::TeamLog {
+        account: carol,
+        seq: ChainSeq::new(9),
+        hash,
+    };
+    let said = |shown| of_carol.check_record(&with(2, shown), Some(anna));
+    assert_eq!(said(vec![hers]), Ok(()));
+    assert_eq!(said(vec![]), Ok(()));
+    let shown = Err(Bad::NotAllowed { field: "shown" });
+    assert_eq!(said(vec![team]), shown);
+    assert_eq!(said(vec![hers, team]), shown);
     assert_eq!(newest.check_record(&with(3, vec![]), None), Ok(()));
     let number = Err(Bad::NotAllowed { field: "number" });
     assert_eq!(second.check_record(&with(3, vec![]), None), number);

@@ -213,8 +213,21 @@ pub(super) async fn log_get<S: Store>(
                 }
             }
         }
-        // The registry takes no key with a list of guests yet, so there is none to show.
-        LogWanted::GuestsOfKey { .. } => Err(Refused::NotBuilt),
+        LogWanted::GuestsOfKey { key_epoch } => {
+            allowed.lets_read()?;
+            let kept =
+                allowed.look(move |rows| read::kept_guests(rows, &account, &space, key_epoch));
+            match kept.await? {
+                Some(table) => {
+                    let page = LogPage::Guests;
+                    Reply::bytes(LogGetAnswer { page }, Bytes::from(table))
+                }
+                None => {
+                    let page = LogPage::NoGuests;
+                    Reply::header(LogGetAnswer { page })
+                }
+            }
+        }
     }
 }
 

@@ -22,8 +22,8 @@
 //!
 //! - The rules of the company: whether it lets guests in, how many administrators an order needs and how many there are,
 //!   which kind of space somebody makes.
-//! - A passkey that lies beside an order is one of the person's list. So an order counts at once when there is one, and
-//!   after its wait when there is none.
+//! - A passkey that lies beside an order is one of the person's list, and when two people had to sign, both have used
+//!   theirs. So an order counts at once when there is one, and after its wait when there is none.
 //! - Since when somebody is in a group, and that nobody left it while an order waited that gives the group a right.
 //!   Rows have no time for it.
 //! - That a group exists that gets a right. When an order of an administrator would not count only because a group

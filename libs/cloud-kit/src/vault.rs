@@ -24,7 +24,7 @@ use std::{
     time::Duration,
 };
 
-use azlin_contract::Cents;
+use azlin_contract::{Cents, IssueRefusal};
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "encryption")]
@@ -33,7 +33,7 @@ use crate::{
     error::{CloudError, CloudResult, Context},
     lock::LockDir,
     pending::count_step,
-    period::{IssueRequest, PeriodToken},
+    period::{ended_words, IssueRequest, PeriodToken},
     state::{create_private_dir, write_json},
 };
 
@@ -117,6 +117,9 @@ pub struct VaultGrant {
     /// found the checkout paid again since ([`VaultGrant::revive`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<String>,
+    /// The refusal that ended it, so that an app can say it in its own words. `None`: it has not ended, or an older build wrote the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_by: Option<IssueRefusal>,
     /// Which end this is, as a count: an odd one is an end, an even one a grant that lives (a
     /// revival made it so). An end and a revival each add one, and a join keeps the larger count
     /// with the end it names - or none: a revival, which wins against an older end held by another
@@ -173,6 +176,7 @@ impl fmt::Debug for VaultGrant {
             .field("issued", &self.issued)
             .field("next_issue_at", &self.next_issue_at)
             .field("ended", &self.ended)
+            .field("ended_by", &self.ended_by)
             .field("end_epoch", &self.end_epoch)
             .field("window", &self.window)
             .field("revivable", &self.revivable)
@@ -195,6 +199,7 @@ impl VaultGrant {
             issued: 0,
             next_issue_at: None,
             ended: None,
+            ended_by: None,
             end_epoch: 0,
             ended_at: None,
             window: None,
@@ -205,20 +210,21 @@ impl VaultGrant {
         }
     }
 
-    /// Records the end `why` at `at` (seconds since 1970, this computer's clock): `revivable` for
-    /// a payment taken back or a stopped mandate, which is asked again from a week on
+    /// Records that the final refusal `why` ended it at `at` (seconds since 1970, this computer's clock).
+    /// A payment taken back or a stopped mandate is asked again from a week on
     /// ([`VaultGrant::revive_due`]). A grant that is ended already keeps its first end.
-    pub(crate) fn end(&mut self, why: String, revivable: bool, at: u64) {
+    pub(crate) fn end(&mut self, why: &IssueRefusal, at: u64) {
         if self.ended.is_some() {
             return;
         }
         // an even count is a grant that lives: the end makes it odd
         self.end_epoch = self.end_epoch.saturating_add(1 - self.end_epoch % 2);
-        self.ended = Some(why);
+        self.ended = Some(ended_words(why));
+        self.ended_by = Some(why.clone());
         self.ended_at = Some(at);
         self.window = Some(EndWindow::opened(at));
-        self.revivable = revivable;
-        if revivable {
+        self.revivable = why.is_revivable();
+        if self.revivable {
             self.next_issue_at = Some(at.saturating_add(REVIVE_EVERY_SECS));
         }
     }
@@ -235,6 +241,7 @@ impl VaultGrant {
         // the revival's count is larger than the end's, whatever count that end has
         self.end_epoch = (self.end_epoch | 1).saturating_add(1);
         self.ended = None;
+        self.ended_by = None;
         self.ended_at = None;
         self.window = None;
         self.revivable = false;
@@ -347,11 +354,13 @@ impl VaultGrant {
         if other.end_epoch > self.end_epoch {
             self.end_epoch = other.end_epoch;
             self.ended.clone_from(&other.ended);
+            self.ended_by.clone_from(&other.ended_by);
             self.ended_at = other.ended_at;
             self.window = other.window;
             self.revivable = other.revivable;
         } else if other.end_epoch == self.end_epoch && self.ended.is_none() {
             self.ended.clone_from(&other.ended);
+            self.ended_by.clone_from(&other.ended_by);
             self.ended_at = other.ended_at;
             self.window = other.window;
             self.revivable = other.revivable;

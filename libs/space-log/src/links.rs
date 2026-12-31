@@ -19,13 +19,20 @@
 //!
 //! As the numbers fall on the way back, whatever names an entry was read before it. So it is known by then whether something names it that
 //! is not aside itself.
+//!
+//! # Two ways to name an entry
+//!
+//! The one that an entry has **before** it is the one that the head pointed to: the storage has compared the two when it took the entry, and
+//! each reader compares them again ([`crate::Replaced`]). An entry to which the files are set back, and the one at which the list of a
+//! checkpoint begins, are only the word of the author. So when both name the same entry, its place in the storage comes from the first
+//! ([`one_more`]). When the word of an author does not fit the entry, his own entry is the false one, and not the one that he names.
 
 use azlin_known::Read;
 use azlin_regbase::LeaderTime;
 use azlin_seams::RestoreEpoch;
 
 use crate::body::{Author, Body, FilesRoot, Kind, Position};
-use crate::check::{check_named, Ahead, Checked, NotTaken, Refusal};
+use crate::check::{check_named, Ahead, Checked, Contradiction, NotTaken, Refusal};
 use crate::names::{EntryNumber, EntryRef, UpTo};
 use crate::places;
 use crate::space::Space;
@@ -43,7 +50,7 @@ pub struct LeftOut {
 /// What an entry says about itself, as far as it counts for the ones around it.
 #[derive(Clone, Copy)]
 pub(crate) struct Facts {
-    pub(crate) number: EntryNumber,
+    entry: EntryRef,
     position: Position,
     restore_epoch: RestoreEpoch,
     /// The files; `None` for the last entry of a device, whose note does not have them.
@@ -54,11 +61,12 @@ pub(crate) struct Facts {
 }
 
 impl Facts {
-    pub(crate) fn of(body: &Body, space: &Space<'_>) -> Facts {
+    pub(crate) fn of(entry: &Checked, space: &Space<'_>) -> Facts {
+        let body = entry.body();
         Facts {
             root: Some(body.root),
             ..Facts::noted(
-                body.number,
+                entry.entry(),
                 &body.author,
                 body.position,
                 body.restore_epoch,
@@ -69,19 +77,23 @@ impl Facts {
 
     /// The same from the note of a device.
     pub(crate) fn noted(
-        number: EntryNumber,
+        entry: &EntryRef,
         author: &Author,
         position: Position,
         restore_epoch: RestoreEpoch,
         space: &Space<'_>,
     ) -> Facts {
         Facts {
-            number,
+            entry: *entry,
             position,
             restore_epoch,
             root: None,
             is_there: places::all_there(space, author, &position),
         }
+    }
+
+    const fn number(&self) -> EntryNumber {
+        self.entry.number()
     }
 }
 
@@ -105,6 +117,8 @@ enum Named {
 #[derive(Clone, Copy)]
 pub(crate) struct Link {
     later: Facts,
+    /// The entry that it names.
+    names: EntryRef,
     named: Named,
     /// The later entry is aside itself.
     from_aside: bool,
@@ -127,17 +141,36 @@ impl Link {
 
     /// The later entry, and the files that it has.
     pub(crate) const fn later(&self) -> (EntryNumber, Option<FilesRoot>) {
-        (self.later.number, self.later.root)
+        (self.later.number(), self.later.root)
+    }
+
+    /// Whether the later entry stands directly on this one.
+    const fn stands_on_it(&self) -> bool {
+        match self.named {
+            Named::Before { .. } | Named::BeforeWithItsFiles { .. } => true,
+            Named::InAList { .. } | Named::SetBackTo => false,
+        }
+    }
+
+    /// The later entry names one that is not in the log.
+    const fn names_a_stranger(&self) -> Refusal {
+        Refusal::NotInItsHistory {
+            number: self.later.number(),
+            to: self.names.number(),
+        }
     }
 
     /// What may never go down along a log has not gone down, the numbers leave a gap exactly where the storage was restored, and the files
     /// are the same where the later entry says so.
     pub(crate) fn fits(&self, earlier: &Facts) -> Result<(), Refusal> {
         let later = &self.later;
+        if self.names != earlier.entry {
+            return Err(self.names_a_stranger());
+        }
         self.reaches(earlier)?;
         if later.restore_epoch < earlier.restore_epoch {
             return Err(Refusal::RestoreEpochFell {
-                number: later.number,
+                number: later.number(),
                 before: earlier.restore_epoch,
             });
         }
@@ -147,8 +180,8 @@ impl Link {
                 if with_a_gap != restored =>
             {
                 Err(Refusal::Numbers {
-                    before: earlier.number.get(),
-                    number: later.number,
+                    before: earlier.number().get(),
+                    number: later.number(),
                 })
             }
             // Between the two the storage was set back. The entries after that go on from the one that the restore names, so an honest list
@@ -156,7 +189,7 @@ impl Link {
             Named::InAList {
                 misses: Some(set_back_to),
             } if restored => Err(Refusal::NotOnTheRestored {
-                number: later.number,
+                number: later.number(),
                 epoch: later.restore_epoch,
                 set_back_to,
             }),
@@ -173,7 +206,7 @@ impl Link {
         let later = &self.later;
         if later.is_there && earlier.is_there && !later.position.reaches(&earlier.position) {
             return Err(Refusal::PositionFell {
-                number: later.number,
+                number: later.number(),
                 named: later.position,
                 before: earlier.position,
             });
@@ -184,12 +217,20 @@ impl Link {
     fn has_its_files(&self, earlier: &Facts) -> Result<(), Refusal> {
         match (self.later.root, earlier.root) {
             (Some(files), Some(like)) if files != like => Err(Refusal::OtherFiles {
-                number: self.later.number,
-                like: earlier.number,
+                number: self.later.number(),
+                like: earlier.number(),
             }),
             (Some(_), Some(_)) | (None, _) | (_, None) => Ok(()),
         }
     }
+}
+
+/// Notes one more that names an entry. Where it lies comes from the first that stands on it.
+pub(crate) fn one_more(entry: &mut EntryRef, links: &mut Vec<Link>, link: Link) {
+    if link.stands_on_it() && !links.iter().any(Link::stands_on_it) {
+        *entry = link.names;
+    }
+    links.push(link);
 }
 
 /// Whether an entry is aside, by what the later ones say about it. The entry from which a way begins has nothing after it.
@@ -254,12 +295,13 @@ pub(crate) fn read_named_as(
     ahead: Ahead,
 ) -> Result<OnTheWay, NotTaken> {
     let aside = all_aside(links);
-    let checked = match check_named(opened, space, entry, ahead) {
+    let judged = check_named(opened, space, entry, ahead);
+    let checked = match judged.map_err(|why| who_is_wrong(why, links)) {
         Ok(checked) => checked,
         Err(why) if aside && why.leaves_it_out() => return Ok(OnTheWay::LeftOut(why)),
         Err(why) => return Err(why),
     };
-    let facts = Facts::of(checked.body(), space);
+    let facts = Facts::of(&checked, space);
     match all_fit(links, &facts) {
         Ok(()) => Ok(OnTheWay::Taken(checked)),
         // It is good by itself and does not fit the one that names it. That one was good too, and has set the files back over it.
@@ -268,23 +310,51 @@ pub(crate) fn read_named_as(
     }
 }
 
+/// The bytes are an entry, and another one than the later ones say. When none of these stands on it, the first of them has named an entry
+/// that there is not.
+fn who_is_wrong(why: NotTaken, links: &[Link]) -> NotTaken {
+    match links.first() {
+        Some(link) if is_another(&why) && !links.iter().any(Link::stands_on_it) => {
+            link.names_a_stranger().into()
+        }
+        Some(_) | None => why,
+    }
+}
+
+/// Whether an entry was read that is not the one that somebody has named: its hash is right, and the rest of the name is not.
+pub(crate) const fn is_another(why: &NotTaken) -> bool {
+    matches!(
+        why,
+        NotTaken::Refused(
+            Refusal::Contradiction(Contradiction::Number { .. } | Contradiction::Replaced { .. })
+                | Refusal::OtherSpace { .. }
+        )
+    )
+}
+
 /// Whether a good entry sets the files back over this one and names an earlier place in the lists.
 fn is_stepped_over(links: &[Link], entry: &Facts) -> bool {
     let mut direct = links.iter().filter(|link| !link.from_aside);
     direct.any(|link| link.reaches(entry).is_err())
 }
 
-/// What an entry says about the ones directly before it, when it does not set the files back over them. A checkpoint says it too, although
-/// the way back goes on at the start of its list.
+/// What an entry says about one directly before it (`names`), when it does not set the files back over that one. A checkpoint says it too,
+/// although the way back goes on at the start of its list.
 ///
 /// `links` is what the later ones say about this one.
-pub(crate) fn as_before(entry: &Checked, space: &Space<'_>, links: &[Link]) -> Link {
+pub(crate) fn as_before(
+    entry: &Checked,
+    names: &EntryRef,
+    space: &Space<'_>,
+    links: &[Link],
+) -> Link {
     let (point, body) = (entry.entry().point, entry.body());
     let from_aside = all_aside(links);
     let known = ahead(links);
     let noted: Option<LeaderTime> = space.waits.since(&point);
     Link {
-        later: Facts::of(body, space),
+        later: Facts::of(entry, space),
+        names: *names,
         named: Named::Before {
             with_a_gap: body.leaves_a_gap(),
         },
@@ -307,12 +377,17 @@ pub(crate) fn named_by(
     links: &[Link],
 ) -> Vec<(EntryRef, Link)> {
     let body = entry.body();
-    let from = as_before(entry, space, links);
-    let link = |named, aside, ahead| Link {
-        named,
-        aside: from.from_aside || aside,
-        ahead,
-        ..from
+    // Everything besides the entry that it names is the same for all of them.
+    let from = as_before(entry, entry.entry(), space, links);
+    let link = |names: &EntryRef, named, aside, ahead| {
+        let link = Link {
+            names: *names,
+            named,
+            aside: from.from_aside || aside,
+            ahead,
+            ..from
+        };
+        (*names, link)
     };
     let ahead = from.ahead;
     let with_a_gap = body.leaves_a_gap();
@@ -327,29 +402,29 @@ pub(crate) fn named_by(
                 vouched: ahead.vouched || space.names_one_of(listed),
                 ..ahead
             };
-            vec![(*start, link(Named::InAList { misses }, false, ahead))]
+            vec![link(start, Named::InAList { misses }, false, ahead)]
         }
         Kind::SetBack { to, .. } => {
             let named = Named::Before { with_a_gap };
             let before = body.before.entries();
             let mut all: Vec<_> = before
-                .map(|entry| (*entry, link(named, entry.point != to.point, ahead)))
+                .map(|entry| link(entry, named, entry.point != to.point, ahead))
                 .collect();
-            all.push((*to, link(Named::SetBackTo, false, ahead)));
+            all.push(link(to, Named::SetBackTo, false, ahead));
             all
         }
         Kind::Yes { .. } => {
             let named = Named::BeforeWithItsFiles { with_a_gap };
             let before = body.before.entries();
             before
-                .map(|entry| (*entry, link(named, false, ahead)))
+                .map(|entry| link(entry, named, false, ahead))
                 .collect()
         }
         Kind::Change { .. } | Kind::Compaction { .. } => {
             let named = Named::Before { with_a_gap };
             let before = body.before.entries();
             before
-                .map(|entry| (*entry, link(named, false, ahead)))
+                .map(|entry| link(entry, named, false, ahead))
                 .collect()
         }
     }
@@ -365,9 +440,10 @@ pub(crate) fn each_before(
     let body = entry.body();
     match &body.kind {
         Kind::Checkpoint { .. } => {
-            let link = as_before(entry, space, links);
             let before = body.before.entries();
-            before.map(|entry| (*entry, link)).collect()
+            before
+                .map(|earlier| (*earlier, as_before(entry, earlier, space, links)))
+                .collect()
         }
         Kind::Change { .. } | Kind::Compaction { .. } | Kind::SetBack { .. } | Kind::Yes { .. } => {
             named_by(entry, space, links)

@@ -5,15 +5,18 @@ use azlin_spaces::Grantee;
 use azlin_teamlog::{Op, Which, Wipe};
 
 use super::super::bed::{account as bed_account, *};
+use super::super::lists::NoMemory;
 use super::*;
+use crate::dispatch::team_log::RecentTeams;
+use crate::restore::bed::after_a_restore;
 use crate::testkit::FaultyRead;
 
 /// Asks one thing of the account of Alice, as it is at this time.
 fn asks<T>(bed: &Bed, now: u64, ask: impl Fn(&Account<'_, crate::store::MemRegistry>) -> T) -> T {
     let team = bed.team();
-    let party = crate::dispatch::tests::support::CHECKS.passkeys;
+    let checks = checks(bed.teams, &NoMemory);
     let policy = Policy::defaults(AccountKind::Team);
-    let account = Account::new(&bed.reg, &team, party, policy, RootSpace::NotYet, at(now));
+    let account = Account::new(&bed.reg, &checks, &team, policy, RootSpace::NotYet, at(now));
     ask(&account.expect("the log has entries"))
 }
 
@@ -158,15 +161,51 @@ fn whoever_signed_is_looked_up_at_the_time_that_counts() {
     assert_eq!(then(0), Read::NotThere, "before the first entry");
 }
 
+/// Anna's order waits, and it names entry 75 of the team log. The storage burns down and comes back from a copy that ends with entry 45. RED when
+/// nobody can say how far she had read: then the wait never ends, and no further entry of this list is taken.
+#[test]
+fn a_place_that_a_restore_took_away_says_how_far_its_author_had_read() {
+    static TEAMS: RecentTeams = RecentTeams::new(100);
+    let copy = Bed::before();
+    let newest = copy.team_place();
+    let (bed, _) = after_a_restore(&copy, 1_900_000_000, &TEAMS);
+    let common = |of, place| asks(&bed, bed.now, |account| account.last_common(of, &place));
+    let lost = Place {
+        seq: ChainSeq::new(newest.seq.get() + 30),
+        hash: Hash48::from_bytes([1; 48]),
+        ..newest
+    };
+    assert_eq!(common(bed_account(), lost), Read::Known(newest.seq));
+    let earlier = Place {
+        seq: ChainSeq::new(newest.seq.get() - 1),
+        ..lost
+    };
+    assert_eq!(common(bed_account(), earlier), Read::Known(earlier.seq));
+    let invented = Place {
+        restores: RestoreEpoch::new(5),
+        ..lost
+    };
+    assert!(matches!(common(bed_account(), invented), Read::NotKnown(_)));
+    let another = AccountId::from_bytes([0xbb; 16]);
+    assert!(matches!(common(another, lost), Read::NotKnown(_)));
+}
+
 /// The disk fails while a rule looks for an old entry. The rule hears "not known", and whoever called it sees that it was the disk.
 #[test]
 fn a_failed_read_is_kept_beside_the_answer() {
     let bed = Bed::before();
     let team = bed.team();
-    let party = crate::dispatch::tests::support::CHECKS.passkeys;
+    let checks = checks(bed.teams, &NoMemory);
     let rows = FaultyRead::new(&bed.reg, 1);
     let policy = Policy::defaults(AccountKind::Team);
-    let account = Account::new(&rows, &team, party, policy, RootSpace::NotYet, at(bed.now));
+    let account = Account::new(
+        &rows,
+        &checks,
+        &team,
+        policy,
+        RootSpace::NotYet,
+        at(bed.now),
+    );
     let account = account.expect("the log has entries");
     let newest = bed.team_place();
     assert_eq!(account.fits(bed_account(), &newest), Fits::NotKnown);

@@ -30,6 +30,7 @@ use azinit::s3d::native::credential::Judge;
 use azinit::s3d::native::limits::{Fair, Seat as Seated, Share, Turn};
 use azinit::s3d::native::listed::{page, Row as ListedRow};
 use azinit::s3d::native::names::{where_lies, Bucket, Place, Shelf};
+use azinit::s3d::native::on_disks::OnDisks;
 use azinit::s3d::native::operator::Desks;
 use azinit::s3d::native::pay::Prices;
 use azinit::s3d::native::session::Guest;
@@ -495,7 +496,7 @@ impl Store for Front {
         quota: QuotaCheck,
         length: u64,
         body: B,
-    ) -> Result<BodyWritten, NodeError>
+    ) -> Result<OnDisks, NodeError>
     where
         B: Stream<Item = Result<Bytes, NodeError>> + Unpin + Send,
     {
@@ -538,7 +539,7 @@ impl Store for Front {
             .lock()
             .expect("the disks")
             .insert(chunk.id, Bytes::from(bytes));
-        Ok(BodyWritten {
+        let written = BodyWritten {
             chunks: vec![chunk],
             md5: String::new(),
             sha256: String::new(),
@@ -546,7 +547,8 @@ impl Store for Front {
             session: Some(session),
             receipts: Vec::new(),
             quota,
-        })
+        };
+        Ok(OnDisks::of(written).expect("it has a session"))
     }
 
     async fn propose(&self, _by: By, request: RaftRequest) -> Result<Said, NodeError> {
@@ -591,14 +593,13 @@ impl Store for Front {
         })
     }
 
-    async fn forget(&self, written: &BodyWritten) {
-        if let Some(session) = written.session {
-            // what cannot be ended now ends by itself after some days, as in the node
-            let _ = self
-                .seat
-                .propose(RaftRequest::SessionAbort { session, at: 0 })
-                .await;
-        }
+    async fn forget(&self, written: &OnDisks) {
+        let session = written.session();
+        // what cannot be ended now ends by itself after some days, as in the node
+        let _ = self
+            .seat
+            .propose(RaftRequest::SessionAbort { session, at: 0 })
+            .await;
     }
 
     fn bytes(

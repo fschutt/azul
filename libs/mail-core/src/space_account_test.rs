@@ -153,7 +153,7 @@ fn the_mailbox_of_a_colleague_sends_through_the_server_of_the_team() {
         folder: None,
         azlin: Some(AzlinLink { at: DriveAt::Servers, token_url: String::new(), drive_id: String::new() }),
     };
-    let of = |server: MailAddress| settings_from(AddressIs::At(server), &bob.email).unwrap();
+    let of = |server: MailAddress| settings_from(AddressIs::At(vec![server]), &bob.email).unwrap();
     let ours = of(MailAddress::of("example.org", None).unwrap()).unwrap();
     let Adopted::Changed(changed) = adopt(&bob, &SendSettings::default(), &ours) else {
         panic!("he still sends from his computer");
@@ -163,10 +163,26 @@ fn the_mailbox_of_a_colleague_sends_through_the_server_of_the_team() {
     assert!(send.route == SendRoute::Submission && send.azlin_submission && send.tls == TlsPolicy::Implicit);
 
     // His password goes to no server that is not at his domain, also when an admin has written it.
-    let elsewhere = of(MailAddress::of("example.org", Some("mail.example.net")).unwrap()).unwrap();
+    let mut elsewhere = MailAddress::of("example.org", None).unwrap();
+    elsewhere.send.host = String::from("mail.example.net");
+    let elsewhere = of(elsewhere).unwrap();
     assert!(matches!(adopt(&bob, &SendSettings::default(), &elsewhere), Adopted::ServerElsewhere(_)));
-    assert_eq!(of(MailAddress::of("example.com", None).unwrap()), None, "the server of other addresses");
+    let another = MailAddress::of("example.com", None).unwrap();
+    assert_eq!(of(another.clone()), None, "the server of other addresses");
+    let both = AddressIs::At(vec![another, MailAddress::of("example.org", None).unwrap()]);
+    assert_eq!(settings_from(both, &bob.email), Ok(Some(ours)));
     assert_eq!(settings_from(AddressIs::Nowhere, &bob.email), Ok(None));
     let newer = AddressIs::NotReadable(azcloud_kit::devices::BadAddress::Newer { format: 2 });
     assert!(settings_from(newer, &bob.email).is_err());
+}
+
+/// "Use for the whole team": the ID of a colleague stays until the person says "Replace".
+#[test]
+fn what_a_colleague_has_left_for_the_team_stays_unless_the_person_replaces_it() {
+    let (stays, goes) = (|_: &[u8]| true, |_: &[u8]| false);
+    assert_eq!(becomes(None, b"mine", &stays), SettingsPut::Written);
+    assert_eq!(becomes(Some(b"theirs"), b"mine", &stays), SettingsPut::Kept);
+    assert_eq!(becomes(Some(b"theirs"), b"mine", &goes), SettingsPut::Written);
+    // An entry stays in the log for good, so the same one is not written twice.
+    assert_eq!(becomes(Some(b"mine"), b"mine", &goes), SettingsPut::Same);
 }

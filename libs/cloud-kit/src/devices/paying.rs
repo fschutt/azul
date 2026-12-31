@@ -23,8 +23,8 @@ use std::{fmt, sync::Arc, time::Duration};
 use azlin_client::{first::AccountAddress, Client};
 use azlin_cluster_map::{keys::Issuer, names::HostName, pay_at::PayAt};
 use azlin_contract::{
-    AbandonAnswer, ActionAnswer, Cents, Currency, LadderTier, Months, PriceLadder, RedeemRefusal,
-    RenewalSignup, VatId,
+    AbandonAnswer, ActionAnswer, Cents, Currency, IssueRefusal, LadderTier, Months, PriceLadder,
+    RedeemRefusal, RenewalSignup, VatId,
 };
 use azlin_seams::AccountKind;
 use azlin_wire::verbs::{EntitlementTaken, WhyNever};
@@ -309,6 +309,69 @@ pub enum NeverCounts {
     AnotherWithThisNumber,
 }
 
+/// A paid order that brings no more months, and nobody has paid for the account since then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndedOrder {
+    pub order: String,
+    /// Its plan, for example `1TB`.
+    pub plan: String,
+    pub why: WhyEnded,
+}
+
+/// Why a paid order brings no more months.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhyEnded {
+    /// No computer of the person has fetched a month for 25 days, so the site has ended the monthly payment. It gives the money for that month
+    /// back. The payments themselves were in order, so no app may say that the bank refused one.
+    NobodyFetched,
+    /// The money went back, for example because the bank has reversed the payment. When that was a mistake, the months come again.
+    TakenBack,
+    /// The money went back more than once, so the site does not take the monthly payment any more.
+    PaymentsStopped,
+    /// Only the operator can help, with the number of the order.
+    NeedsHelp,
+}
+
+impl WhyEnded {
+    /// `None`: this end is no loss, or none at all.
+    fn of(refusal: &IssueRefusal) -> Option<WhyEnded> {
+        match refusal {
+            IssueRefusal::NobodyFetched => Some(WhyEnded::NobodyFetched),
+            IssueRefusal::NotPaid => Some(WhyEnded::TakenBack),
+            IssueRefusal::MandateStopped => Some(WhyEnded::PaymentsStopped),
+            IssueRefusal::IssueKeyWrong | IssueRefusal::NoSuchCheckout => Some(WhyEnded::NeedsHelp),
+            // Another computer of the person has fetched the months, and the account has them.
+            IssueRefusal::AlreadyIssued => None,
+            // These end no order.
+            IssueRefusal::BadRequest
+            | IssueRefusal::IssueKeyRequired
+            | IssueRefusal::KeyIdRequired
+            | IssueRefusal::NotDue { .. }
+            | IssueRefusal::KeyChanged { .. }
+            | IssueRefusal::IssuerKeyMissing
+            | IssueRefusal::TryAgain
+            | IssueRefusal::Unavailable
+            | IssueRefusal::Unknown => None,
+        }
+    }
+}
+
+/// The order that ended last, as long as nobody has paid for the account since then.
+fn last_end(state: &VaultState) -> Option<EndedOrder> {
+    let ends = state.grants.iter().filter_map(|grant| {
+        let why = WhyEnded::of(grant.ended_by.as_ref()?)?;
+        Some((grant.ended_at?, grant, why))
+    });
+    let (at, grant, why) = ends.max_by_key(|(at, ..)| *at)?;
+    let paid_since = state.locks.iter().any(|lock| lock.kept_at > at)
+        || state.given.iter().any(|month| month.at > at);
+    (!paid_since).then(|| EndedOrder {
+        order: grant.checkout_id.clone(),
+        plan: grant.tier.clone(),
+        why,
+    })
+}
+
 /// What one [`Paying::go_on`] has found and done.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stand {
@@ -323,6 +386,8 @@ pub struct Stand {
     /// Somebody has paid for months that the account has not got yet. As long as a new account is not paid and this is set, nobody orders again: its
     /// first month is on the way.
     pub months_to_come: bool,
+    /// A paid order brings no more months, and nobody has paid since then. The app says why and offers to pay again.
+    pub ended: Option<EndedOrder>,
     /// When the next month is to be fetched, in seconds since 1970. An app that shows an unpaid order asks every few seconds anyway.
     pub look_again: Option<u64>,
     /// What did not work. The next call tries it again.
@@ -811,7 +876,9 @@ impl Paying {
             if let Some(paper) = self.gives_months(server, now, &mut stand)? {
                 stand.storage = Some(brings(server, storage, &paper));
             }
-            stand.months_to_come = holds_months(&self.state()?);
+            let state = self.state()?;
+            stand.months_to_come = holds_months(&state);
+            stand.ended = last_end(&state);
             Ok(())
         })?;
         Ok(stand)

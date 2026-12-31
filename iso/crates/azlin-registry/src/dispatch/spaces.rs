@@ -27,9 +27,11 @@
 //! | [`lists`] | the state of a member list, from its entries or from the memory of this server |
 //! | [`account`] | the team, as the rules ask about it |
 //! | [`keys`] | the keys that come with a change |
+//! | `receivers` | to which public key a key is sealed, for a colleague, a group or a guest |
 //! | [`sealed`] | what a sealed key says on its outside, and who signed it |
 //! | [`adds`] | keys that come later and without an entry |
 //! | `ends` | how far the logs of the space had come when a new key was made |
+//! | `guest_places` | how far whoever made a new key had read the logs of the guests' accounts |
 //! | [`fetch`] | the keys and the entries of a space that somebody gets when he asks, and the head that the group signs |
 //! | [`give`] | every kind of sealed key that somebody can ask for |
 //! | [`heads`] | who moved the head of a space, and which key counts for the next move |
@@ -41,9 +43,11 @@ mod bytes;
 mod ends;
 pub mod fetch;
 pub mod give;
+mod guest_places;
 pub mod heads;
 pub mod keys;
 pub mod lists;
+mod receivers;
 pub mod refused;
 pub mod sealed;
 pub mod sent;

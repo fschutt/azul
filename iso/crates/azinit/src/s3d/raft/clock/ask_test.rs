@@ -255,13 +255,16 @@ async fn a_server_without_an_answer_is_asked_once_and_named() {
 /// A new map names other time servers while the server runs: the next round goes by the new list. RED when the list of the start is kept.
 #[tokio::test]
 async fn the_list_is_looked_up_for_every_round() {
-    let now = Arc::new(Mutex::new(Listed::Nobody(NoServers(
+    let now = Arc::new(Mutex::new(Listed::Nobody(NoServers::List(
         "a key is none".into(),
     ))));
     let listed = now.clone();
     let servers = SignedServers::new(move || listed.lock().unwrap().clone(), no_names());
     let none = servers.round(&ServerClocks).await;
-    assert!(matches!(none, Round::Nobody(NoServers(_))), "{none:?}");
+    assert!(
+        matches!(none, Round::Nobody(NoServers::List(_))),
+        "{none:?}"
+    );
     *now.lock().unwrap() = Listed::OwnMachine;
     let own = servers.round(&ServerClocks).await;
     assert!(

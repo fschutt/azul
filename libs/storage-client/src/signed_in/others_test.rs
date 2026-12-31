@@ -3,7 +3,7 @@
 //! rest with real proofs.
 
 use azlin_chain::{ChainId, RestoreRow};
-use azlin_guest_proof::testkit::{device, member, Company, Servers};
+use azlin_guest_proof::testkit::{device, invitation, member, Company, Servers};
 use azlin_guest_proof::KeyNow;
 use azlin_known::Read;
 use azlin_regbase::Place;
@@ -13,7 +13,7 @@ use azlin_spaces::{
     write_entry, EntryText, GrantRole, GrantTo, HistoryMode, Payer, SpaceKind, SpaceOp,
     SPACE_CHAIN_DOMAIN,
 };
-use azlin_teamlog::{Role, TrustedKeys};
+use azlin_teamlog::{AppName, AppSpec, MemberKind, Op, Role, TrustedKeys};
 use azlin_wire::{
     claimed::Claimed,
     refuse::{Missing, NotFound, ProofSent, Refusal, Revoked, WhatRevoked},
@@ -34,6 +34,8 @@ const PLANS: SpaceId = SpaceId::from_bytes([0x51; 16]);
 const ANNA: u8 = 1;
 const BOB: u8 = 5;
 const MALLORY: u8 = 6;
+/// It sorts the files of the folder and is no person.
+const PROGRAM: u8 = 7;
 const SECOND_LAPTOP: u8 = 11;
 /// She is in the other company.
 const CAROL: u8 = 3;
@@ -154,8 +156,8 @@ impl World {
             let place = company.place();
             (ChainId::team_log(company.account()), place.seq, place.hash)
         });
-        let hash = self.last.expect("a first entry");
-        let list = (ChainId::space(PLANS), self.place().space_chain, hash);
+        let last = self.place().space_chain;
+        let list = (ChainId::space(PLANS), last.seq, last.hash);
         let ends = logs.into_iter().chain([list]);
         let rows = ends.map(|(chain, seq, hash)| RestoreRow::Chain {
             head: azlin_chain::Head { chain, seq, hash },
@@ -189,7 +191,7 @@ impl World {
         Author {
             home: Home::Elsewhere {
                 account: self.theirs.account(),
-                log: self.theirs.place().seq,
+                log: self.theirs.place(),
             },
             member: member(CAROL),
             device: device(CAROL),
@@ -200,8 +202,12 @@ impl World {
     /// The newest places of the member list and of the log of Anna's company.
     fn place(&self) -> Position {
         Position {
-            space_chain: self.rows.last().expect("a first entry").seq,
-            team_log: self.ours.place().seq,
+            space_chain: Place {
+                seq: self.rows.last().expect("a first entry").seq,
+                hash: self.last.expect("a first entry"),
+                restores: self.restore,
+            },
+            team_log: self.ours.place(),
         }
     }
 }
@@ -446,6 +452,57 @@ fn an_own_device_that_was_taken_out_is_no_guest() {
     assert_eq!(anna.asked, []);
 }
 
+/// A program manages the folder beside Anna, and somebody has broken into the computer on which it runs. It signs that Mallory may write.
+/// Nobody can ask a program whether it means that, so it lets in nobody. Both Anna's laptop and Carol's phone, which has only proofs about
+/// the program, say that something is wrong.
+#[test]
+fn a_program_lets_in_nobody() {
+    let mut world = World::new();
+    let Op::MemberInvite {
+        member: number,
+        role,
+        invite_hash,
+        groups,
+        ..
+    } = invitation(PROGRAM, Role::Member, BTreeSet::new())
+    else {
+        panic!("an invitation");
+    };
+    let invited = Op::MemberInvite {
+        member: number,
+        kind: MemberKind::App,
+        role,
+        invite_hash,
+        groups,
+        app: Some(AppSpec {
+            scopes: BTreeSet::from([AppName::new("drive").expect("a short name")]),
+            expires_at: None,
+        }),
+    };
+    world.ours.adds(ANNA, &[], invited);
+    let joins = world.ours.join(PROGRAM, PROGRAM);
+    world.ours.adds(PROGRAM, &[ANNA], joins);
+    world.waits(HOUR);
+    let program = GrantTo::Member(member(PROGRAM));
+    world.anna_orders(gives(program, GrantRole::Manager));
+    world.waits(25 * HOUR);
+    let (mut anna, mut carol) = (Reader::anna(&world), Reader::carol(&world));
+    for reader in [&mut anna, &mut carol] {
+        reader.reads(&world).expect("a right list");
+        reader.ends_waits(&world);
+        let role = reader.role(&world, Grantee::Member(member(PROGRAM)));
+        assert_eq!(role, Some(GrantRole::Manager));
+    }
+
+    let mallory = gives(GrantTo::Member(member(MALLORY)), GrantRole::Editor);
+    let row = world.row(&world.ours, PROGRAM, world.ours.place(), mallory);
+    world.takes(row);
+    for mut reader in [anna, carol] {
+        let why = reader.reads(&world).expect_err("an order of a program");
+        assert!(why.is_alarm(), "{why:?}");
+    }
+}
+
 /// Carol changes files in the folder until her company lets her go. Anna's laptop may not read the log of that company, and
 /// finds it out all the same.
 #[test]
@@ -472,6 +529,32 @@ fn a_guest_writes_until_his_company_lets_him_go() {
     anna.asks_about(&world, &mut who, &phone, &at);
     let writer = who.writer(&phone, &at);
     assert!(matches!(writer, Read::Known(Writer::MayNot)), "{writer:?}");
+}
+
+/// Carol has changed a file. Then Anna takes her out of the folder, and later Carol leaves her company too. Anna buys a new laptop, which reads
+/// everything from the beginning. The file from the time when Carol was in the folder is there, and what her phone signs now is not taken.
+#[test]
+fn an_entry_of_a_former_guest_still_counts_on_a_new_device() {
+    let mut world = World::new();
+    let (phone, then) = (world.carols_phone(), world.place());
+    world.anna_orders(SpaceOp::Revoke {
+        grantee: world.carol(),
+    });
+    world.waits(HOUR);
+    world.theirs.takes_out(CAROL);
+    world.waits(0);
+
+    let mut anna = Reader::anna(&world);
+    anna.reads(&world).expect("a right list");
+    let mut who = anna.who(&world);
+    for (at, may) in [(then, true), (world.place(), false)] {
+        anna.asks_about(&world, &mut who, &phone, &at);
+        let writer = who.writer(&phone, &at);
+        let Read::Known(writer) = writer else {
+            panic!("the servers have shown her: {writer:?}");
+        };
+        assert_eq!(matches!(writer, Writer::May(_)), may, "{at:?}: {writer:?}");
+    }
 }
 
 /// Anna's laptop makes the next key of the folder. It seals that to the key which a device of Carol's has signed, and to none

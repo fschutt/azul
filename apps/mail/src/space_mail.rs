@@ -25,6 +25,7 @@ use azul_storage::{keyring::KeyringStore, restore::RestoreNotice, Drive, DriveEr
 use crate::{
     account,
     azlin_sync::{self, drive_error, AzlinOptions},
+    migrate::{self, ForTeam},
     store::{DriveFolder, MailStore},
     sync::{Progress, SyncError, SyncReport, Waits},
     ui_space::{Counts, IfClosed, NotBegun, NotConnected},
@@ -123,6 +124,24 @@ pub(crate) fn sync(
     azlin_sync::note_server_file(&mut report, mailbox.server_of(address));
     report.keys = mailbox.keys_say();
     Ok(report)
+}
+
+/// The app IDs of the team, after a [`sync`]: those that the person gives to everybody go into the signed log of the team, and `folder`, the one of
+/// the account here, gets a copy of what stands there.
+pub(crate) fn apps_of_the_team(mailboxes: &Mailboxes, place: &Place, folder: &std::path::Path, given: &[ForTeam], report: &mut SyncReport) {
+    let mailbox = mailboxes.of(place).map_err(|why| why.to_string());
+    for app in given {
+        let shared = migrate::share(app, |bytes, keep| {
+            let mailbox = mailbox.as_ref().map_err(String::clone)?;
+            let put = mailbox.leaves_team_note(&app.provider.note(), bytes, keep);
+            put.map_err(|why| why.to_string())
+        });
+        report.apps_shared.push((app.clone(), shared));
+    }
+    report.apps_read = migrate::mirror_apps(folder, |provider| {
+        let mailbox = mailbox.as_ref().map_err(String::clone)?;
+        Ok(mailbox.team_note(&provider.note()))
+    });
 }
 
 /// The part of [`sync`] that decides, over any drive. `restored` says whether the storage was set back to an older state.

@@ -3,7 +3,7 @@
 use core::fmt;
 use core::num::NonZeroU64;
 
-use azlin_chain::LogEnd;
+use azlin_chain::{head_value_hash, LogEnd};
 use azlin_seams::{Entropy, EntropyError, Hash48, RestoreEpoch};
 
 use crate::check::Unknown;
@@ -140,6 +140,29 @@ impl fmt::Display for UpTo {
     }
 }
 
+/// Which head an entry has replaced.
+///
+/// Example: the space is at entry 100, and Anna's laptop makes entry 101. It gives the storage the hash of the head on which it has built.
+/// The storage compares that with the head that it has. The new head names the same hash, and the storage compares this one too. So the
+/// heads of a space are a chain by themselves, and each device can see from the entry of a head whether both speak of the same one before
+/// it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Replaced {
+    /// None: the space had no entry yet.
+    Nothing,
+    /// The one whose value has this hash ([`EntryRef::value_hash`]).
+    Head(Hash48),
+}
+
+impl fmt::Display for Replaced {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Replaced::Nothing => write!(f, "nothing"),
+            Replaced::Head(hash) => write!(f, "the head {hash}"),
+        }
+    }
+}
+
 /// An entry and where it lies. The value of a head is exactly this, and an entry names the one before it in the same way, so whoever has
 /// one entry can fetch the one before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -148,6 +171,8 @@ pub struct EntryRef {
     pub point: LogPoint,
     /// The name of its object in the storage.
     pub name: EntryName,
+    /// The head that was there before.
+    pub replaced: Replaced,
 }
 
 impl EntryRef {
@@ -181,6 +206,23 @@ impl EntryRef {
     #[must_use]
     pub fn origins_object(&self) -> String {
         format!("{}.origins", self.object())
+    }
+
+    /// Whether the entry was made for the place behind this head; `None` when the space has no head. The storage asks this before it takes a
+    /// new head, with the hash of the one that it has.
+    #[must_use]
+    pub fn replaces(&self, head: Option<&Hash48>) -> bool {
+        match (self.replaced, head) {
+            (Replaced::Nothing, None) => true,
+            (Replaced::Head(named), Some(head)) => named == *head,
+            (Replaced::Nothing, Some(_)) | (Replaced::Head(_), None) => false,
+        }
+    }
+
+    /// The hash of the value of a head that points to this entry. The next entry names it.
+    #[must_use]
+    pub fn value_hash(&self) -> Hash48 {
+        head_value_hash(&self.to_head_value())
     }
 
     /// The value of a head that points to this entry.

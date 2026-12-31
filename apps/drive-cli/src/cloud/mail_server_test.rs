@@ -77,17 +77,27 @@ fn a_mail_server_is_named_by_the_first_digits_of_its_request() {
 
 #[test]
 fn the_list_says_what_is_left_of_a_server() {
-    let address = MailAddress::of("example.org", None).unwrap();
+    let addresses = ["example.de", "example.org"].map(|domain| MailAddress::of(domain, None).unwrap());
     let servers = [stands(0x4a, 1, &[1]), stands(0x5b, 1, &[]), stands(0x6c, 1, &[2, 3])];
-    let (value, text) = list(&servers, &AddressIs::At(address));
+    let (value, text) = list(&servers, &AddressIs::At(addresses.into()));
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines[0], "mail server 4a4a4a4a");
     assert!(lines[1].starts_with("mail server 5b5b5b5b, without a key") && lines[2].contains("older key"), "{text}");
     assert_eq!(value["mail_servers"][2]["servers"].as_array().map(Vec::len), Some(2));
-    assert!(lines[3].contains("example.org at mail.example.org"), "{text}");
-    assert_eq!(value["address"]["send"]["port"], 465);
+    assert!(lines[3].contains("example.de at mail.example.de") && lines[4].contains("example.org at mail.example.org"), "{text}");
+    assert_eq!(value["addresses"][1]["send"]["port"], 465);
     let (value, text) = list(&[], &AddressIs::Nowhere);
-    assert!(text.starts_with("no mail server") && value["address"].is_null());
+    assert!(text.starts_with("no mail server") && value["addresses"] == json!([]));
+}
+
+/// "No mail server any more" would be wrong while another domain still has one.
+#[test]
+fn the_server_of_one_domain_goes_and_the_answer_names_it() {
+    assert!(not_found(Some("example.org")).contains("a mail server of example.org any more"));
+    assert!(not_found(None).contains("a mail server any more"));
+    let left = AddressIs::At(vec![MailAddress::of("example.de", None).unwrap()]);
+    assert_eq!(found(&left), "AzMail finds the server of example.de at mail.example.de\n");
+    assert_eq!(found(&AddressIs::Nowhere), "");
 }
 
 /// A host alone would be written for no domain, and AzMail would not know whose it is.
@@ -98,9 +108,10 @@ fn the_address_is_read_before_anything_is_done() {
         address_in(&Args::parse(&words).unwrap())
     };
     assert_eq!(read(&["mail-server"]).unwrap(), None);
-    let found = read(&["mail-server", "--domain", "example.org", "--host", "mx.example.net"]).unwrap().unwrap();
-    assert_eq!((found.domain.as_str(), found.read.host.as_str(), found.read.port), ("example.org", "mx.example.net", 993));
-    for wrong in [&["mail-server", "--host", "mx.example.net"][..], &["mail-server", "--domain", "203.0.113.7"][..]] {
+    let found = read(&["mail-server", "--domain", "example.org", "--host", "mx.example.org"]).unwrap().unwrap();
+    assert_eq!((found.domain.as_str(), found.read.host.as_str(), found.read.port), ("example.org", "mx.example.org", 993));
+    let elsewhere = &["mail-server", "--domain", "example.org", "--host", "mx.example.net"][..];
+    for wrong in [&["mail-server", "--host", "mx.example.org"][..], &["mail-server", "--domain", "203.0.113.7"][..], elsewhere] {
         assert!(read(wrong).is_err(), "{wrong:?}");
     }
 }

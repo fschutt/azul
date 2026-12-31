@@ -6,12 +6,12 @@ use azlin_chain::{ChainId, ChainRefusal, Restores, SeenHead};
 use azlin_guest_proof::KeyNow;
 use azlin_known::{Read, Why};
 use azlin_regbase::{
-    document_verifier, CosignedBy, EntryRead, Kept, PasskeyProof, Place, ReadList,
+    document_verifier, CosignedBy, EndOfList, EntryRead, Fits, Kept, PasskeyProof, Place, ReadList,
 };
 use azlin_seams::{
     signing_input, AccountId, ChainSeq, Hash48, MemberId, RestoreEpoch, SpaceId, Stamp,
 };
-use azlin_space_log::{Author, KeyChange, Members, Position, Writer};
+use azlin_space_log::{Author, KeyChange, Members, Position, ReadSoFar, WhichList, Writer};
 use azlin_spaces::{
     admit, apply, fits_the_heads, guest_let_in, settle, settle_by_proofs, signed_by_a_guest,
     take_by_proofs, verify_entry, AccountView, ByProofs, Cosig, HeadsOf, NotTaken, SignerFacts,
@@ -24,7 +24,7 @@ use super::{
     after_restore::History,
     bad::{BadList, WhyNot},
     others::Others,
-    team::{check_end, check_times, TeamLog, Walk},
+    team::{check_end, check_times, end_by, TeamEntries, TeamLog, Walk},
     view::View,
 };
 
@@ -555,14 +555,17 @@ pub(super) fn read(sent: &SentEntry) -> Option<SpaceEntry> {
     .ok()
 }
 
-/// Who may write in one space, for the check of its files ([`Members`]). It holds both lists as they were when this
-/// device has read them, so an entry that names a later place is "not known", and whoever asks reads the lists again.
+/// Who may write in one space, for the check of its files ([`Members`]), and how far this device has read the lists that say it
+/// ([`ReadSoFar`]). It holds both lists as they were when this device has read them, so an entry that names a later place is "not read yet",
+/// and whoever asks reads the lists again.
 ///
 /// Somebody of another account is "not known" until the servers have shown him: see
 /// [`read_guests`](super::read_guests).
 #[derive(Clone, Debug)]
 pub struct Who {
     team: TeamState,
+    /// The entries of which `team` was made.
+    team_entries: TeamEntries,
     list: MemberList,
     restores: Arc<Restores>,
     now: Stamp,
@@ -586,10 +589,12 @@ impl Who {
         restores: Arc<Restores>,
         now: Stamp,
     ) -> Result<Who, BadList> {
+        let team_entries = team.read_so_far();
         let (team, list, now) = list.both_at(team, now)?;
         Ok(Who {
             list,
             team,
+            team_entries,
             restores,
             now,
         })
@@ -659,6 +664,43 @@ impl Members for Who {
             Read::Known(self.list.state.key_changes())
         } else {
             Read::NotKnown(Why::NoAnswer)
+        }
+    }
+}
+
+impl ReadSoFar for Who {
+    fn fits(&self, list: WhichList, place: &Place) -> Fits {
+        match self.log_of(list) {
+            None => place.fits(&self.list),
+            Some(account) if account == self.team.account() => place.fits(&self.team_entries),
+            // When nobody of an account was ever let in, its log says nothing about this space, and nobody has to read it. The question
+            // who may write has its answer without it: nobody from there.
+            Some(account) => {
+                let fits = self.list.others.fits(&account, place);
+                fits.unwrap_or(Fits::Same)
+            }
+        }
+    }
+
+    fn end(&self, list: WhichList) -> Option<EndOfList> {
+        match self.log_of(list) {
+            None => self.list.seen.map(end_by),
+            Some(account) if account == self.team.account() => self.team_entries.end(),
+            Some(account) => self.list.others.end(&account),
+        }
+    }
+}
+
+impl Who {
+    /// The account whose team log is meant. `None`: the member list of the space is.
+    ///
+    /// For a guest the log of his own account is the one that this device has read, and of the account of the space he knows what the servers
+    /// have shown.
+    fn log_of(&self, list: WhichList) -> Option<AccountId> {
+        match list {
+            WhichList::Members => None,
+            WhichList::Team => Some(self.list.account()),
+            WhichList::Guest(account) => Some(account),
         }
     }
 }

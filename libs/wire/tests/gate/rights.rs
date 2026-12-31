@@ -172,6 +172,7 @@ fn every_message_has_the_right_of_the_table() {
     assert_eq!(
         depends,
         [
+            Verb::RestoreGet,
             Verb::ObjectGet,
             Verb::ObjectLocate,
             Verb::ObjectList,

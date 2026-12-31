@@ -116,6 +116,8 @@ enum Bank {
     Waits,
     Paid { at: u64 },
     Over,
+    /// It was paid, and the site has given the money back, because no computer has fetched the month for 25 days.
+    GivenBack,
 }
 
 struct Order {
@@ -207,6 +209,11 @@ impl World {
         let order = books.order(id).unwrap();
         assert!(order.bank == Bank::Waits, "{id} is paid twice");
         order.bank = Bank::Paid { at };
+    }
+
+    /// No computer has fetched the month of an order for 25 days.
+    fn gives_back(&self, id: &str) {
+        self.books.lock().unwrap().order(id).unwrap().bank = Bank::GivenBack;
     }
 
     /// The orders that were paid.
@@ -356,6 +363,7 @@ impl Books {
         match order.bank {
             Bank::Waits => stands["status"] = json!("pending"),
             Bank::Over => stands["status"] = json!("expired"),
+            Bank::GivenBack => stands["status"] = json!("reversed"),
             Bank::Paid { at } => {
                 stands["status"] = json!("approved");
                 // The site keeps what a payment brings for thirty days.
@@ -393,8 +401,10 @@ impl Books {
     fn signs(&mut self, say: &Value) -> HttpReply {
         let now = i64::try_from(self.now).unwrap();
         let order = self.order(&text(&say["checkout_id"])).unwrap();
-        let Bank::Paid { at } = order.bank else {
-            return refused(409, "not_paid");
+        let at = match order.bank {
+            Bank::Paid { at } => at,
+            Bank::Waits | Bank::Over => return refused(409, "not_paid"),
+            Bank::GivenBack => return refused(409, "nobody_fetched"),
         };
         assert_eq!(say["issue_key"], ISSUE_KEY);
         if let Some(answer) = order.signed.get(&say.to_string()) {
@@ -843,6 +853,45 @@ fn the_next_month_keeps_the_price_and_waits_some_hours() {
     let stand = paying.go_on(world.as_ref(), later).unwrap();
     assert_eq!(stand.paid.unwrap().until, FIRST_END + MONTH);
     assert_eq!(paying.months().unwrap().len(), 2);
+}
+
+/// Anna's laptop lies in a drawer, and the site ends her payments. RED when the app does not know why, when it says so again after she has paid
+/// again, and when an order stays that keeps her from paying.
+#[test]
+fn an_order_whose_month_nobody_fetched_says_so_until_somebody_pays_again() {
+    let (world, computer) = (World::new(), Computer::new());
+    let paying = computer.paying(&world, None);
+    let to_pay = paying.order(&price(PLAN, 12), MonthsFor::NewAccount, ONLINE, NOW);
+    let order = to_pay.unwrap().order;
+    world.pays(&order);
+    let stand = paying.go_on(world.as_ref(), NOW).unwrap();
+    assert_eq!(stand.ended, None);
+    computer.comes_in(paying.address);
+
+    world.gives_back(&order);
+    let now = FIRST_END + 26 * DAY;
+    world.is(now);
+    let ended = EndedOrder {
+        order,
+        plan: PLAN.to_string(),
+        why: WhyEnded::NobodyFetched,
+    };
+    // The second time the program has just started, and it asks nobody about this order.
+    for _ in 0..2 {
+        let paying = computer.paying(&world, None);
+        let stand = paying.go_on(world.as_ref(), now).unwrap();
+        assert_eq!(stand.ended.as_ref(), Some(&ended));
+        assert_eq!((stand.months_to_come, stand.orders.len()), (false, 0));
+    }
+
+    let later = now + 60;
+    world.is(later);
+    let paying = computer.paying(&world, None);
+    let to_pay = paying.order(&price(PLAN, 1), MonthsFor::SamePlan, ONLINE, later);
+    world.pays(&to_pay.unwrap().order);
+    let stand = paying.go_on(world.as_ref(), later).unwrap();
+    assert_eq!(stand.ended, None);
+    assert!(stand.paid.unwrap().until > later);
 }
 
 /// Anna pays for a year on her laptop and does not open it for a month. RED when her phone does not fetch the second month, when both fetch it, or

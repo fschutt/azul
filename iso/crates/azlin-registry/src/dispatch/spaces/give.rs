@@ -2,7 +2,7 @@
 //!
 //! | he asks for | he gets |
 //! |---|---|
-//! | the keys of a space | those that are sealed to him, to a group in which he is, and the older ones that his rights reach back to ([`fetch`]) |
+//! | the keys of a space | those that are sealed to him, to a group in which he is, and the older ones that his rights reach back to ([`fetch`]). A guest gets his own there too |
 //! | his own keys | his key for the device that asks and for his ways back, his older keys, and the key of the names in the team log |
 //! | the keys of a group | those that are sealed to him, or to a group below it in which he is |
 //! | the note | what the device that let this one in has left for it |
@@ -15,6 +15,7 @@
 //! [`fetch`]: super::fetch
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use azlin_regbase::{AccountId, DeviceId, LeaderTime, RequestId, SpaceId, UserGroupId};
 use azlin_seams::{ChainSeq, Epoch, KeyId, MemberId};
@@ -25,11 +26,15 @@ use azlin_wire::verbs::{
     KeyOf, KeysOf, MissingWrap, Rest, SpaceKeyGet, WrapKind, WrapPlace, WrappedKey,
 };
 
-use super::fetch::{self, may_fetch, Begin, Bringer, MayFetch, Part, Reader, KEYS_PART};
+use super::fetch::{
+    self, may_fetch, who_should_have, Begin, Bringer, MayFetch, NoRight, Part, Reader, KEYS_PART,
+};
 use super::keys::id_of;
 use super::list_now;
+use super::receivers::Receivers;
 use crate::check::Who;
 use crate::damaged::Room;
+use crate::dispatch::guests::OtherAccounts;
 use crate::dispatch::team_log::{later, team_now, NoTeam};
 use crate::dispatch::Checks;
 use crate::entries::EntriesLimit;
@@ -100,12 +105,23 @@ pub fn given(
         Err(NoTeam::NotBegun) => return Ok(Given::Not(NotGiven::NoRight)),
         Err(NoTeam::Unreadable(why)) => return Err(why),
     };
+    // A guest is asked for in the log of his own company.
+    let own = if by.account == *account {
+        Arc::clone(&team)
+    } else {
+        match team_now(rows, checks.teams, &by.account, now) {
+            Ok(own) => own,
+            Err(NoTeam::NotBegun) => return Ok(Given::Not(NotGiven::NoRight)),
+            Err(NoTeam::Unreadable(why)) => return Err(why),
+        }
+    };
     let asked = Asked {
         rows,
         checks,
         by,
         account: *account,
         team: &team,
+        own: &own,
         now,
     };
     if !asked.is_in_by_his_row()? {
@@ -152,6 +168,8 @@ struct Asked<'a, R: ?Sized> {
     /// The account that has the keys.
     account: AccountId,
     team: &'a TeamState,
+    /// The team of whoever asks. For everybody but a guest it is the same one.
+    own: &'a TeamState,
     now: LeaderTime,
 }
 
@@ -171,16 +189,12 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
         }
     }
 
-    /// Whether the row of somebody of this account says that he is in it. The log is asked for each kind of key.
+    /// Whether the row of whoever asks says that he is in his account. The log is asked for each kind of key.
     ///
     /// Example: Bob was taken out on Friday, and on Saturday an older copy came back. The log in it still has Bob, and only his row says that he
     /// is out. The key of "Sales" is sealed to his own key, and his laptop still has that one.
     fn is_in_by_his_row(&self) -> Result<bool, StoreError> {
-        if self.by.account != self.account {
-            // His row lies with his own account. Here the member list of the space says what he may do.
-            return Ok(true);
-        }
-        let row = self.rows.member(&self.account, &self.by.member)?;
+        let row = self.rows.member(&self.by.account, &self.by.member)?;
         Ok(row.is_some_and(|row| match row.state {
             MemberState::Active => true,
             MemberState::Pending
@@ -208,14 +222,19 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
 
     // ---- a space ----
 
-    fn keys_of_the_space(&self, space: &SpaceId, from: Begin) -> Result<Given, No> {
-        let list = list_now(self.rows, self.checks.spaces, &self.account, space)?;
-        let list = list.ok_or(NotGiven::NoSuch(Missing::Space))?;
+    /// What whoever asks may have of the keys of this space.
+    fn may_fetch(&self, list: &SpaceState) -> Result<MayFetch, NoRight> {
         let by = Reader {
             account: self.by.account,
             member: self.by.member,
         };
-        let may = may_fetch(&by, &list, self.team, self.now).map_err(|_| NotGiven::NoRight)?;
+        may_fetch(&by, list, self.own, self.now)
+    }
+
+    fn keys_of_the_space(&self, space: &SpaceId, from: Begin) -> Result<Given, No> {
+        let list = list_now(self.rows, self.checks.spaces, &self.account, space)?;
+        let list = list.ok_or(NotGiven::NoSuch(Missing::Space))?;
+        let may = self.may_fetch(&list).map_err(|_| NotGiven::NoRight)?;
         // Whoever only sends files hears that no key is for them. An empty list would say that one is still to come.
         if !may.has_the_key() {
             return Err(NotGiven::NoRight.into());
@@ -230,11 +249,7 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
         const NONE: NotGiven = NotGiven::NoSuch(Missing::Request);
         let list = list_now(self.rows, self.checks.spaces, &self.account, &space)?;
         let list = list.ok_or(NONE)?;
-        let by = Reader {
-            account: self.by.account,
-            member: self.by.member,
-        };
-        let may = may_fetch(&by, &list, self.team, self.now).map_err(|_| NONE)?;
+        let may = self.may_fetch(&list).map_err(|_| NONE)?;
         let row = list.request(&request);
         let is_open = row.is_some_and(|row| row.ended_at.is_none());
         if is_open && (may.has_the_key() || may.sends_to(&list, &request)) {
@@ -427,15 +442,18 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
             KeyOf::Space { space } => {
                 let list = list_now(self.rows, self.checks.spaces, &self.account, &space)?;
                 let list = list.ok_or(NotGiven::NoSuch(Missing::Space))?;
-                let by = Reader {
-                    account: self.by.account,
-                    member: self.by.member,
-                };
-                let may = may_fetch(&by, &list, self.team, self.now).ok();
+                // A guest brings no keys for others (`adds`), so he hears of nobody who has none.
+                self.own_member()?;
+                let may = self.may_fetch(&list).ok();
                 let may = may.filter(MayFetch::has_the_key);
                 let may = may.ok_or(NotGiven::NoRight)?;
-                is_newest(from.oldest, list.key_epoch())?;
-                let keys = self.keys_now()?;
+                let newest = list.key_epoch();
+                is_newest(from.oldest, newest)?;
+                let grants = newest.map(|newest| who_should_have(&list, newest));
+                let whom = grants.into_iter().flatten().map(|grant| grant.grantee);
+                let (rows, teams) = (self.rows, self.checks.teams);
+                let guests = OtherAccounts::new(rows, teams, self.account, self.now);
+                let receivers = Receivers::of(whom, self.team, &guests, self.now)?;
                 let asks = self.by.device.map(|device| Bringer {
                     team: self.team,
                     device,
@@ -443,7 +461,7 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
                     now: self.now,
                 });
                 let after = after.as_ref();
-                fetch::missing(self.rows, &list, &keys, asks.as_ref(), after, MISSING_PART)?
+                fetch::missing(rows, &list, &receivers, asks.as_ref(), after, MISSING_PART)?
             }
             KeyOf::Member { member } => {
                 let should = self.should_have_the_key_of(&member, from.oldest)?;

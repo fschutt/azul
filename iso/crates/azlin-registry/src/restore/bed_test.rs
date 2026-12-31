@@ -6,7 +6,7 @@ use azlin_chain::{
 };
 use azlin_regbase::{LeaderTime, SpaceId};
 use azlin_seams::{hash48, Epoch, Hash48, RestoreEpoch, VerifyError};
-use azlin_space_log::{EntryName, EntryNumber, EntryRef, LogPoint};
+use azlin_space_log::{EntryName, EntryNumber, EntryRef, LogPoint, Replaced};
 use azlin_spaces::HistoryMode;
 use azlin_wire::ids::HeadNumber;
 use azlin_wire::verbs::SignedRestore;
@@ -52,6 +52,7 @@ pub fn entry(number: u64, lost: u8) -> EntryRef {
             hash: Hash48::from_bytes(bytes),
         },
         name: EntryName::from_bytes([lost; 16]),
+        replaced: Replaced::Nothing,
     }
 }
 

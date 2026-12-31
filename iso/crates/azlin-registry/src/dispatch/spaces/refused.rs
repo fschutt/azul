@@ -43,7 +43,8 @@ pub enum Refused {
     /// The change does not fit to what the two lists say now, and it was made by older ones. The device reads both up to here and tries again.
     #[error("the change was made before the newest entries of the lists")]
     ReadOn(Places),
-    #[error("nobody of another account is let in yet")]
+    /// The account of the guest is not with the metadata group that has this space. Nobody here would see when he leaves it.
+    #[error("the servers of this space do not keep the account of the guest")]
     OtherAccount,
     /// Other accounts have nobody whose space the owner himself may not see.
     #[error("a private space needs a family account")]
@@ -53,9 +54,6 @@ pub enum Refused {
     SpacesFull(#[from] SpacesFull),
     #[error("the log of the team has no entry")]
     NoTeam,
-    /// The table with the places of the guests comes with the first guest, and there is none yet.
-    #[error("a table of guests is not stored yet")]
-    TablesNotTaken,
     /// These logs went on since somebody asked how far they go. The device asks for a new table and makes its entry once more.
     #[error("the new key does not name the ends of these logs")]
     Ends(LogNames),
@@ -124,7 +122,6 @@ impl Refusal for Refused {
             Refused::SpacesFull(SpacesFull::OfOne) => "all_spaces_of_this_person_made",
             Refused::SpacesFull(SpacesFull::OfAll) => "all_spaces_of_the_account_made",
             Refused::NoTeam => "no_team_log",
-            Refused::TablesNotTaken => "tables_not_taken",
             Refused::Ends(_) => "ends_of_logs",
             Refused::Account(says) => says.reason(),
             Refused::NamesOldFiles(_) => "names_old_files",
@@ -187,7 +184,6 @@ impl Refused {
             | Refused::Key(
                 KeyRefused::NotNeeded { .. }
                 | KeyRefused::OfSomethingElse { .. }
-                | KeyRefused::NoPublicKey(_)
                 | KeyRefused::NobodyOpens { .. }
                 | KeyRefused::NotAnyMore(_),
             )
@@ -245,13 +241,12 @@ impl Refused {
                     limit,
                 })
             }
-            Refused::TablesNotTaken => forbidden(WhyForbidden::NotYet),
+            Refused::OtherAccount => forbidden(WhyForbidden::NotYet),
             Refused::List(ListSays::Signature) => forbidden(WhyForbidden::EntrySignature),
             Refused::List(ListSays::Role) => forbidden(WhyForbidden::Role),
             Refused::List(ListSays::Quorum) => forbidden(WhyForbidden::Quorum),
             Refused::List(ListSays::NoPasskey) => forbidden(WhyForbidden::NoPerson),
-            Refused::OtherAccount
-            | Refused::List(ListSays::Policy | ListSays::LastManager | ListSays::Full) => {
+            Refused::List(ListSays::Policy | ListSays::LastManager | ListSays::Full) => {
                 forbidden(WhyForbidden::Policy)
             }
             Refused::List(ListSays::Archived) => forbidden(WhyForbidden::ReadOnly),
