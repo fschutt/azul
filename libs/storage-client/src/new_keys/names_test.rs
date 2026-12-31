@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use azlin_keys::strong::{names::NamesKey, recovery::WayForm, KeyBundle};
 use azlin_regbase::Written;
 use azlin_seams::{AccountKind, KeyId, MemberId, Secret, Stamp};
-use azlin_teamlog::About;
+use azlin_teamlog::{About, Signer};
 use azlin_wire::{
     values::Setting,
     verbs::{KeyOf, MissingWrap, TeamChange, WrapKind},
@@ -13,7 +13,7 @@ use azlin_wire::{
 
 use super::{
     names::{
-        names_key_for, BadName, EntryNames, Name, Names, NoNameNow, NoNames, Renamed, NAME_MOST,
+        names_key_for, BadName, EntryNames, Name, Names, Naming, NoNameNow, NoNames, NAME_MOST,
     },
     space_test::{at, drawn, key_of, name, Anna},
 };
@@ -106,10 +106,10 @@ fn renames_bob(
     Ok(order.for_another().unwrap())
 }
 
-/// The names from the newest entry of the log.
-fn newest_change(anna: &Anna, names: &Names, now: Stamp) -> Renamed {
-    let newest = anna.log(now).place().unwrap().seq;
-    names.renamed(newest).unwrap().clone()
+/// The names that the newest entry of the log gives.
+fn newest(anna: &Anna, names: &Names, now: Stamp) -> Naming {
+    let entry = anna.log(now).place().unwrap().seq;
+    names.named_in(entry).unwrap().clone()
 }
 
 /// Bob marries. Everybody sees his new name, and his address stays until Anna takes it out.
@@ -122,12 +122,12 @@ fn a_new_name_counts_and_the_list_says_what_was_there_before() {
     let names = bob_sees(&anna, &bob, at(131));
     assert_eq!(names.person(&member), Some(&name("Bob Lang")));
     assert_eq!(names.mail(&member), Some(&name("bob@example.org")));
-    let renamed = Renamed {
-        about: About::Member(member),
-        before: Some(name("Bob Kurz")),
-        now: Ok(name("Bob Lang")),
-    };
-    assert_eq!(newest_change(&anna, &names, at(131)), renamed);
+    let naming = names.naming(&About::Member(member)).unwrap();
+    assert_eq!(*naming, newest(&anna, &names, at(131)));
+    let by = Signer::Device(anna.phone().id());
+    assert_eq!((naming.since, naming.by), (at(130), by));
+    assert_eq!(naming.before, Some(name("Bob Kurz")));
+    assert_eq!(naming.now, Ok(name("Bob Lang")));
 
     let change = renames_bob(&anna, &bob, "Bob Lang", MailBeside::Goes, at(140)).unwrap();
     anna.team_takes(&change, at(140));
@@ -166,12 +166,10 @@ fn a_person_names_his_devices_and_not_himself() {
     anna.team_takes(&change, now);
     let names = bob_sees(&anna, &bob, at(131));
     assert_eq!(names.device(&laptop.id()), Some(&name("Bobs Laptop")));
-    let renamed = Renamed {
-        about: About::Device(laptop.id()),
-        before: None,
-        now: Ok(name("Bobs Laptop")),
-    };
-    assert_eq!(newest_change(&anna, &names, at(131)), renamed);
+    let naming = newest(&anna, &names, at(131));
+    assert_eq!(naming.about, About::Device(laptop.id()));
+    assert_eq!(naming.by, Signer::Device(laptop.id()));
+    assert_eq!((naming.before, naming.now), (None, Ok(name("Bobs Laptop"))));
 }
 
 /// Somebody has broken into a server and wants Bob to be shown as before. The entry is signed, so he can only leave out the sealed name beside
@@ -191,12 +189,9 @@ fn a_new_name_that_a_server_keeps_back_brings_the_old_one_not_back() {
     assert_eq!(names.mail(&member), None);
     let kept_back = NoNameNow::KeptBack;
     assert_eq!(names.not_shown(&About::Member(member)), Some(kept_back));
-    let renamed = Renamed {
-        about: About::Member(member),
-        before: Some(name("Bob Kurz")),
-        now: Err(kept_back),
-    };
-    assert_eq!(newest_change(&anna, &names, at(131)), renamed);
+    let naming = newest(&anna, &names, at(131));
+    assert_eq!(naming.before, Some(name("Bob Kurz")));
+    assert_eq!(naming.now, Err(kept_back));
 
     // His address would be gone with the next name, so nobody says that it stays.
     let stays = renames_bob(&anna, &bob, "Bob Lang", MailBeside::Stays, at(140));
