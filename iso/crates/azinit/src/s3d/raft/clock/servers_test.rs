@@ -37,7 +37,7 @@ fn three() -> Vec<TimeServer> {
 /// Why nobody of this list is asked.
 fn refused(servers: Vec<TimeServer>) -> String {
     match listed(Some(&TimeServers::These(servers)), BuildKind::Release) {
-        Listed::Nobody(NoServers(why)) => why,
+        Listed::Nobody(NoServers::List(why)) => why,
         other => panic!("{other:?}"),
     }
 }
@@ -123,6 +123,12 @@ fn a_list_that_a_map_may_have_is_good_for_the_program() {
         panic!("{:?}", listed(Some(&named), BuildKind::Release));
     };
     assert_eq!(servers.list().operators(), 3);
+    let mut longest = fixture::time_servers();
+    longest[0].host = format!("{}.example.com", "a".repeat(time_servers::HOST_MAX - 12));
+    let named = TimeServers::These(longest);
+    assert_eq!(named.check(), Ok(()));
+    let taken = listed(Some(&named), BuildKind::Release);
+    assert!(matches!(taken, Listed::Servers(_)), "{taken:?}");
 }
 
 /// A new cluster names no time servers of its own, and a server that has just been installed has no map yet. RED when a key in the list of
@@ -141,6 +147,7 @@ fn without_a_list_of_its_own_a_cluster_asks_three_operators() {
 
 /// The operator names time servers in map 1, and the disk of a server damages its copy. RED when that server then asks the list of the
 /// program, or its own clock in a build for developers: the operator may have taken a server out of that list because its key was stolen.
+/// RED also when the status sends the operator to the list, because another list does not bring the map back.
 #[test]
 fn a_server_that_lost_its_map_asks_nobody_until_it_has_it_again() {
     const T: i64 = 1_760_000_000;
@@ -185,7 +192,11 @@ fn a_server_that_lost_its_map_asks_nobody_until_it_has_it_again() {
     std::fs::write(&file, serde_json::to_vec(&kept).unwrap()).unwrap();
     let state = start();
     for kind in [BuildKind::Release, BuildKind::Dev] {
-        assert!(matches!(asks(&state, kind), Listed::Nobody(_)));
+        let Listed::Nobody(why) = asks(&state, kind) else {
+            panic!("{:?}", asks(&state, kind));
+        };
+        assert!(matches!(why, NoServers::MapLost(_)), "{why:?}");
+        assert!(!why.to_string().contains("azctl map"), "{why}");
     }
     assert_eq!(poll(&state), Some(1), "the same map again");
     assert_eq!(asks(&state, BuildKind::Release), named);

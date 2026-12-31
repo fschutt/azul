@@ -7,22 +7,16 @@
 //! stage allows) and is backed up. AzCtl's Disks / Locate page shows the same documents
 //! (`--json`). No data leaves the servers: the nodes are asked what they hold, not for bytes.
 
-use std::time::Duration;
-
-use azlin_proto::admin_doc::{OffsiteLocate, PgDiskList, PgDiskRequest, PgObjectDoc};
+use azlin_proto::admin_doc::{KeyRequest, PgDiskRequest, PgObjectDoc};
 use azlin_proto::control::Node;
 use azlin_proto::placement::locate::{locate as place_chunk, ChunkPlace, ChunkWhere, Spread};
 use azlin_proto::placement::{ClusterMap, Placer};
 use clap::Subcommand;
 use serde::Serialize;
-use serde_json::json;
 
 use super::ops::Ops;
 use super::signed::Signed;
-use super::{health, map, out, sites};
-
-/// How long a node may take to ask its peers' disks about one chunk.
-const LOCATE_TIMEOUT: Duration = Duration::from_secs(60);
+use super::{health, map, out};
 
 #[derive(Subcommand, Debug)]
 pub enum LocateCmd {
@@ -302,18 +296,10 @@ async fn where_chunk(
     let mut errors = Vec::new();
     let mut found = None;
     match node {
-        Some(n) => {
-            let body = json!({ "chunk": place.chunk });
-            match sites::admin_post_with(ops, n, "/admin/pg/locate", body, LOCATE_TIMEOUT).await {
-                Ok(text) => match serde_json::from_str::<ChunkWhere>(&text) {
-                    Ok(w) => found = Some(w),
-                    Err(e) => {
-                        errors.push(format!("{}: an answer that does not parse: {e}", n.name))
-                    }
-                },
-                Err(e) => errors.push(format!("{}: {e}", n.name)),
-            }
-        }
+        Some(n) => match ops.where_is(n, place.chunk.clone()).await {
+            Ok(places) => found = Some(places),
+            Err(e) => errors.push(format!("{e:#}")),
+        },
         None => errors.push(format!("group {}: no node acts for it", place.pg)),
     }
     Ok(merge(
@@ -370,20 +356,20 @@ pub async fn object(
     let (m, nodes) = fleet(ops, cluster).await?;
     let placer = Placer::new(&m);
     // any server of the block holds the metadata; the first that knows the object answers
+    let object = KeyRequest {
+        bucket: bucket.to_string(),
+        key: key.to_string(),
+    };
     let mut errors = Vec::new();
     let mut known: Option<(&Signed<Node>, PgObjectDoc)> = None;
     for n in &nodes {
-        let body = json!({ "bucket": bucket, "key": key });
-        // a node that does not know the object answers 404 with why: that comes back as Err
-        match sites::admin_post(ops, n, "/admin/pg/object", body).await {
-            Ok(text) => match serde_json::from_str::<PgObjectDoc>(&text) {
-                Ok(v) => {
-                    known = Some((n, v));
-                    break;
-                }
-                Err(e) => errors.push(format!("{}: an answer that does not parse: {e}", n.name)),
-            },
-            Err(e) => errors.push(format!("{}: {e}", n.name)),
+        // a node that does not know the object says no, with why
+        match ops.chunks_of(n, object.clone()).await {
+            Ok(v) => {
+                known = Some((n, v));
+                break;
+            }
+            Err(e) => errors.push(format!("{e:#}")),
         }
     }
     let Some((node, meta)) = known else {
@@ -407,35 +393,16 @@ pub async fn object(
             Err(e) => errors.push(e.to_string()),
         }
     }
-    let offsite = match sites::admin_post(
-        ops,
-        node,
-        "/admin/offsite/locate",
-        json!({ "bucket": bucket, "key": key }),
-    )
-    .await
-    {
-        Ok(text) => match serde_json::from_str::<OffsiteLocate>(&text) {
-            Ok(v) => Some(OffsiteDoc {
-                node: node.name.clone(),
-                target: v.target,
-                version: Some(v.version),
-                present: v.present,
-                detail: v.detail,
-            }),
-            Err(e) => {
-                errors.push(format!(
-                    "{}: the off-site copy's answer does not parse: {e}",
-                    node.name
-                ));
-                None
-            }
-        },
+    let offsite = match ops.offsite_has(node, object).await {
+        Ok(v) => Some(OffsiteDoc {
+            node: node.name.clone(),
+            target: v.target,
+            version: Some(v.version),
+            present: v.present,
+            detail: v.detail,
+        }),
         Err(e) => {
-            errors.push(format!(
-                "{}: the off-site copy was not asked: {e}",
-                node.name
-            ));
+            errors.push(format!("nobody knows about the off-site copy: {e:#}"));
             None
         }
     };
@@ -471,16 +438,15 @@ pub async fn chunk(ops: &Ops, cluster: &str, hex: &str) -> anyhow::Result<ChunkO
     })
 }
 
-/// The body of `POST /admin/pg/disk` for `disk`: the type the node reads, so a field the node
-/// does not know cannot be sent (REVIEW28 B6-9).
-pub fn disk_body(disk: u32, limit: u32, after: &DiskAfter) -> serde_json::Value {
-    json!(PgDiskRequest {
+/// Which page of the pieces on `disk` a node is asked for (REVIEW28 B6-9).
+fn page_of(disk: u32, limit: u32, after: DiskAfter) -> PgDiskRequest {
+    PgDiskRequest {
         disk,
         limit: Some(limit),
         after_pg: after.pg,
-        after_chunk: after.chunk.clone(),
+        after_chunk: after.chunk,
         after_pos: after.pos,
-    })
+    }
 }
 
 /// `azctl locate disk <node> <disk>`: `disk` is the map's tag or id.
@@ -507,13 +473,7 @@ pub async fn disk(
                 format!("{node} has no disk {disk} in the map"),
             )
         })?;
-    let body = disk_body(d.id, limit, &after);
-    // a refusal (no shard disks, no map) comes back as Err with the node's reason
-    let text = sites::admin_post_with(ops, n, "/admin/pg/disk", body, LOCATE_TIMEOUT)
-        .await
-        .map_err(|e| out::err(out::UNREACHABLE, format!("{node}: {e:#}")))?;
-    let v: PgDiskList = serde_json::from_str(&text)
-        .map_err(|e| out::err(out::UNREACHABLE, format!("{node}: /admin/pg/disk: {e}")))?;
+    let v = ops.pieces_on(n, page_of(d.id, limit, after)).await?;
     let entries = v
         .entries
         .iter()
@@ -799,11 +759,8 @@ mod tests {
             chunk: Some("ab".repeat(16)),
             pos: Some(3),
         };
-        let body = disk_body(5, 200, &after);
-        // the node reads it as the type it is
-        let read: PgDiskRequest = serde_json::from_value(body.clone()).unwrap();
         assert_eq!(
-            read,
+            page_of(5, 200, after),
             PgDiskRequest {
                 disk: 5,
                 limit: Some(200),
@@ -813,8 +770,11 @@ mod tests {
             }
         );
         // a first page names no place
-        let first = disk_body(5, 200, &DiskAfter::default());
-        assert_eq!(first, json!({"disk": 5, "limit": 200}));
+        let first = page_of(5, 200, DiskAfter::default());
+        assert_eq!(
+            (first.after_pg, first.after_chunk, first.after_pos),
+            (None, None, None)
+        );
 
         let mut doc = DiskDoc {
             cluster: "c".into(),

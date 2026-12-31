@@ -433,7 +433,7 @@ pub async fn status_doc(
                     // no init reports a firewall there (process mode)
                     None => (None, None),
                 },
-                Err(e) => (None, Some(format!("not reachable: {e}"))),
+                Err(e) => (None, Some(format!("not known: {e:#}"))),
             };
             let node_state = fw_state.map(|s| firewall_state_name(s).to_string());
             let node_on = match fw_state {

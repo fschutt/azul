@@ -125,7 +125,7 @@ pub use entry::{MakeError, Written, ENTRY_V2};
 pub use kind::{Kind, Losses, PathHash, Row};
 pub use links::LeftOut;
 pub use look_back::LookBack;
-pub use names::{EntryName, EntryNumber, EntryRef, LogPoint, ShownHead, UpTo};
+pub use names::{EntryName, EntryNumber, EntryRef, LogPoint, Replaced, ShownHead, UpTo};
 pub use new_key::{
     may_name, to_name, Dated, HeadMove, LookedBack, MayWrite, Moves, NameAnother, SeenLate, ToName,
     WithTheKey,

@@ -1925,7 +1925,7 @@ fn x_delta_money3_1_a_revivable_end_that_is_answered_with_another_final_word_bec
 fn x_delta_money3_1_a_revival_wins_the_vault_join_against_an_older_end() {
     let base = VaultGrant::new("ck_1", "100GB", 3, ISSUE_KEY);
     let mut ended = base.clone();
-    ended.end(String::from("its payment was taken back"), true, NOW);
+    ended.end(&IssueRefusal::NotPaid, NOW);
     let mut revived = ended.clone();
     assert!(revived.revive());
     let joined = |mut kept: VaultGrant, other: &VaultGrant| {
@@ -1944,15 +1944,14 @@ fn x_delta_money3_1_a_revival_wins_the_vault_join_against_an_older_end() {
     );
     // the checkout reversed again: that end wins against the older revival, in both orders
     let mut again = revived.clone();
-    again.end(String::from("taken back again"), true, NOW + DAY);
-    assert_eq!(
-        joined(revived.clone(), &again).ended.as_deref(),
-        Some("taken back again")
-    );
-    assert_eq!(
-        joined(again.clone(), &revived).ended.as_deref(),
-        Some("taken back again")
-    );
+    again.end(&IssueRefusal::MandateStopped, NOW + DAY);
+    for both in [
+        joined(revived.clone(), &again),
+        joined(again.clone(), &revived),
+    ] {
+        assert_eq!(both.ended, Some(ended_words(&IssueRefusal::MandateStopped)));
+        assert_eq!(both.ended_by, Some(IssueRefusal::MandateStopped));
+    }
     // an end an older build wrote has no count: it never beats a revival ...
     let mut old = base.clone();
     old.ended = Some(String::from("an older build's end"));
@@ -1977,7 +1976,7 @@ fn x_delta_money3_1_the_drives_vault_holding_the_older_end_is_healed_by_the_revi
     let store = store_in(&dir);
     let (tokens, in_drive) = super::tokens_in_drive(&store);
     let mut ended = VaultGrant::new("ck_1", "100GB", 3, ISSUE_KEY);
-    ended.end(String::from("its payment was taken back"), true, NOW);
+    ended.end(&IssueRefusal::NotPaid, NOW);
     // both vaults hold the end; then this computer's look revives it - only its own vault is
     // written while the drive's is not reachable (the other device's copy lags)
     tokens.keep_grant(ended.clone()).unwrap();
@@ -2020,7 +2019,7 @@ fn x_delta_money3_1_a_look_asks_a_revivable_end_again_when_a_month_is_due_and_bu
     let tokens = store.on_this_device("d_1").unwrap();
     let mut grant = VaultGrant::new("ck_1", "100GB", 3, ISSUE_KEY);
     grant.issued = 1;
-    grant.end(String::from("its payment was taken back"), true, NOW);
+    grant.end(&IssueRefusal::NotPaid, NOW);
     tokens.keep_grant(grant).unwrap();
     let keys = keys();
     let issued = AtomicU64::new(1);
@@ -3678,7 +3677,7 @@ fn x_delta_money7_8_the_window_is_additive_in_the_vault_and_two_counts_join_as_t
     let base = VaultGrant::new("ck_1", "100GB", 3, ISSUE_KEY);
     assert!(!serde_json::to_string(&base).unwrap().contains("window"));
     let mut ended = base.clone();
-    ended.end(String::from("its payment was taken back"), true, NOW);
+    ended.end(&IssueRefusal::NotPaid, NOW);
     let text = serde_json::to_string(&ended).unwrap();
     assert!(text.contains(r#""window":{"since":"#), "{text}");
     // an older READER - a build whose grant has no `window` - reads the new JSON and ignores the field
@@ -3752,7 +3751,7 @@ fn x_delta_money7_8_the_window_is_additive_in_the_vault_and_two_counts_join_as_t
 #[test]
 fn x_delta_money7_8_a_step_back_of_the_clock_counts_nothing_and_a_step_forward_a_week() {
     let mut grant = VaultGrant::new("ck_1", "100GB", 3, ISSUE_KEY);
-    grant.end(String::from("its payment was taken back"), true, NOW);
+    grant.end(&IssueRefusal::NotPaid, NOW);
     let seen = |grant: &VaultGrant| grant.window.map(|w| w.counted_at - w.since).unwrap();
     grant.asked_again(NOW + 7 * DAY);
     assert_eq!(seen(&grant), 7 * DAY);

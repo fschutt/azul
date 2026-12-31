@@ -189,7 +189,7 @@ async fn a_cluster_that_can_ask_no_time_server_deletes_nothing_and_says_why() {
     time.begin(world.clone());
     assert_eq!(
         purge(&time, &clock, &[&[1]]).await,
-        Err(Waits::NoServers(NoServers("a key is none".into())))
+        Err(Waits::NoServers(NoServers::List("a key is none".into())))
     );
     let status = time.status();
     let ClockState::NotCertain {

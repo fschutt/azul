@@ -17,7 +17,7 @@ use azlin_seams::Hash48;
 
 use crate::body::Kind;
 use crate::check::Checked;
-use crate::names::{EntryName, EntryNumber, EntryRef, LogPoint};
+use crate::names::{EntryName, EntryNumber, EntryRef, LogPoint, Replaced};
 
 /// So many of the last entries are kept without a gap.
 pub const KEPT_IN_A_ROW: u64 = 256;
@@ -43,6 +43,7 @@ pub(crate) struct Passed {
 pub(crate) struct Found {
     pub(crate) number: EntryNumber,
     pub(crate) name: EntryName,
+    pub(crate) replaced: Replaced,
     /// It is a checkpoint, or the first entry of a checkpoint's list. A prune keeps those ([`crate::Origins::in_use`]).
     pub(crate) stays: bool,
 }
@@ -61,7 +62,20 @@ impl Found {
         Found {
             number: entry.point.number,
             name: entry.name,
+            replaced: entry.replaced,
             stays,
+        }
+    }
+
+    /// The entry that has this hash and lies here.
+    const fn entry(&self, hash: Hash48) -> EntryRef {
+        EntryRef {
+            point: LogPoint {
+                number: self.number,
+                hash,
+            },
+            name: self.name,
+            replaced: self.replaced,
         }
     }
 }
@@ -117,16 +131,17 @@ impl History {
         self.passed.iter().any(|it| it.hash == *hash)
     }
 
+    /// Whether the device has come past just this entry. Of one that it only knows from the list of a checkpoint it has nothing but the hash.
+    pub(crate) fn has_come_past(&self, entry: &EntryRef) -> bool {
+        self.passed.iter().any(|it| {
+            it.hash == entry.hash() && it.read.is_none_or(|found| found.entry(it.hash) == *entry)
+        })
+    }
+
     /// The entries that can be fetched.
     pub(crate) fn read(&self) -> impl Iterator<Item = EntryRef> + '_ {
-        self.passed.iter().filter_map(|it| {
-            let Found { number, name, .. } = it.read?;
-            let point = LogPoint {
-                number,
-                hash: it.hash,
-            };
-            Some(EntryRef { point, name })
-        })
+        let read = |it: &Passed| it.read.map(|found| found.entry(it.hash));
+        self.passed.iter().filter_map(read)
     }
 
     /// Whether an entry with this number would be here if it was in the history of this device. Before the last [`KEPT_IN_A_ROW`] entries
