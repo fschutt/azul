@@ -183,6 +183,20 @@ const ALLOWED: &[Allow] = &[
          new (X-DELTA-AZDRIVE-FILES-28)",
     ),
     Allow::exactly(
+        "libs/cloud-kit/src/devices/folder.rs",
+        RAW,
+        1,
+        "a computer leaves an account: the whole state folder of the account is moved aside in one step, and then \
+         deleted, so that a power cut leaves no account without its keys",
+    ),
+    Allow::exactly(
+        "libs/cloud-kit/src/devices/closed_file.rs",
+        RAW,
+        1,
+        "the file into which a computer that was taken out seals what exists only there: it only grows, piece by \
+         piece, and after a power cut goes on behind the last whole piece",
+    ),
+    Allow::exactly(
         "libs/appkit/src/migrate.rs",
         RAW,
         1,

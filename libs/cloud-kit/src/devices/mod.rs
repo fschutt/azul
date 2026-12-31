@@ -30,6 +30,10 @@
 //! | `paying.rs` | paying for a new account, for the next months and for more storage |
 //! | `months.rs` | where the orders and the months of an account are kept |
 //! | `sign_out.rs` | this computer goes, and deletes its keys |
+//! | `taken_out.rs` | somebody else has taken this computer out: it closes, or it erases itself |
+//! | `sweep.rs` | going through a folder of a computer that erases itself |
+//! | `closed_file.rs` | what existed only on that computer, sealed to its person |
+//! | `closed_back.rs` | the person brings it back |
 //! | `reads.rs` | the signed lists and the keys of a space, for its drive |
 //! | `requests.rs` | what came into the file requests of a space |
 //! | `links.rs` | the links of a space, for whoever makes them |
@@ -58,6 +62,8 @@ mod after_restore;
 mod anew;
 mod ask_files;
 mod change;
+mod closed_back;
+mod closed_file;
 mod coming;
 mod fault;
 mod folder;
@@ -87,6 +93,8 @@ mod send_back;
 mod sign_out;
 mod sign_up;
 mod space_change;
+mod sweep;
+mod taken_out;
 mod team_note;
 mod this_device;
 mod voice;
@@ -105,7 +113,7 @@ pub use azlin_client::enroll::{
 };
 pub use azlin_client::first::{AccountAddress, AzlinText, PersonAddress, StorageAddress, Way};
 pub use azlin_client::new_keys::names::{BadName, EntryNames, Name, Names};
-pub use azlin_client::proof::{OrderedBy, Out};
+pub use azlin_client::proof::{Disk, OrderedBy, Out, What};
 pub use azlin_client::signed_in::{RightStands, SharedAs, SharedWith};
 pub use azlin_policy::{AdminQuorum, PolicyPatch};
 pub use azlin_regbase::PasskeyId;
@@ -116,6 +124,7 @@ pub use azlin_teamlog::{EscrowReason, OpName, PolicyScope, Role, Which, Wipe};
 pub use azlin_wire::ids::Voucher;
 pub use ask_files::{Asked, AskedFor, ItsLink, Most, NotAsked};
 pub use change::{FilesThere, Listed, NewKey, TakenOut};
+pub use closed_back::BroughtBack;
 pub use coming::{CameIn, PersonComing};
 pub use fault::{Fault, NotByInvitation, NotByPaper};
 pub use folder::{client_folder, connect, here, Account, AccountFolder, Here, Starts};
@@ -143,6 +152,7 @@ pub use send_back::NotSent;
 pub use sign_out::{sign_out, IfClosed, SignedOut, StillOnTheWay};
 pub use sign_up::SignUp;
 pub use space_change::NotChanged;
+pub use taken_out::{closed_files, erasing, taken_out, ClosedHere, Files, FolderHere, TakenOutNow};
 pub use this_device::{HowNew, SpaceSeen, ThisDevice};
 pub use way_back::{CameBack, ComingBack, PaperNow, Returned, StillHas};
 pub use with_passkey::{Answered, Confirming, Step};

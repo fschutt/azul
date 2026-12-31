@@ -3,7 +3,10 @@
 use azlin_client::{
     enroll::OwnDevice,
     first::{AccountAddress, AzlinText},
+    proof::OrderedBy,
 };
+use azlin_regbase::Place;
+use azlin_seams::{ChainSeq, Hash48, RestoreEpoch, Stamp};
 use azlin_session::{Closed, Said};
 use azul_storage::footprint::Allow;
 use azul_testroom::Room;
@@ -59,4 +62,37 @@ fn an_account_that_is_gone_can_be_removed_from_this_computer() {
     assert_eq!(came, Ok(SignedOut::LeftClosed));
     assert_eq!(here(&folder).unwrap(), Here::Nobody);
     assert!(folder.own_device(&address()).is_err());
+}
+
+/// An administrator wants a lost laptop erased, and whoever found it presses "Sign out". RED when the keys go with that: the files would stay, and
+/// the laptop could not follow the order any more.
+#[test]
+fn a_click_on_sign_out_does_not_get_around_an_order_to_erase() {
+    let room = Room::new("sign-out-erase");
+    let state = StateDir::open(&room).unwrap();
+    let state = state.allowing_plain_secrets(Allow::PlainSecrets);
+    let folder = AccountFolder::of(&state);
+    let own = OwnDevice::draw(&mut OsEntropy).unwrap();
+    folder.is_in(address(), (&own, ANNA), Vec::new()).unwrap();
+    let ordered = |disk| {
+        Ok(SignedOut::Done(Out {
+            entry: Place {
+                seq: ChainSeq::new(9),
+                hash: Hash48::ZERO,
+                restores: RestoreEpoch::ZERO,
+            },
+            by: OrderedBy::Member(MemberId::from_bytes([8; 16])),
+            at: Stamp::from_secs(1_800_000_000),
+            what: What::Device { disk },
+        }))
+    };
+
+    for disk in [Disk::Erase, Disk::EraseInADay] {
+        let came = ends(&folder, ordered(disk), IfClosed::RemoveAnyway);
+        assert_eq!(came, Err(Fault::SignedOut(Ended::TakenOut)));
+        assert!(folder.own_device(&address()).is_ok());
+    }
+    let came = ends(&folder, ordered(Disk::Keep), IfClosed::Ask);
+    assert_eq!(came, ordered(Disk::Keep));
+    assert_eq!(here(&folder).unwrap(), Here::Nobody);
 }
