@@ -1397,6 +1397,7 @@ dependencies = [
  "azlin-keys",
  "azlin-known",
  "azlin-linkkit",
+ "azlin-merkle",
  "azlin-mesh",
  "azlin-regbase",
  "azlin-requests",

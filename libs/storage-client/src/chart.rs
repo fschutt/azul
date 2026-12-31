@@ -7,12 +7,11 @@
 
 use std::sync::Mutex;
 
-use azlin_chain::{verify_record, RestoreNotice, RestoreRefusal, StrictTrust, VerifiedRestore};
 use azlin_cluster_map::{
     keys::{Issuer, KeyRow, MapTrust},
     map::SignUp,
     names::{ClusterName, RootId},
-    open::{open, open_seeds, Anchors, Opened, Refused, Seen},
+    open::{open, open_seeds, Anchors, Opened, Refused, Seen, SignedMap},
     pay_at::PayAt,
     seeds::SeedList,
 };
@@ -24,7 +23,6 @@ use crate::{
     disk::Trouble,
     group::GroupKeys,
     node::{id_of, NodeAt},
-    restored::ByMapKey,
     stored::Holders,
     turns::held,
 };
@@ -54,13 +52,20 @@ impl Seller {
     }
 }
 
+/// A list of the seeds that counts here, and the map key that has signed it.
+#[derive(Debug)]
+pub(crate) struct Listed {
+    pub(crate) list: SeedList,
+    key: KeyRow,
+}
+
 #[derive(Debug)]
 struct Known {
     anchors: Anchors,
     seen: Seen,
     /// The map that the accepted list of the seeds was made from. It counts until the first map is here.
     met: Seen,
-    /// The key that signed the newest map, with the word of the root for it.
+    /// The key that signed the newest map, or the list of the seeds before the first map is here, with the word of the root for it.
     key: Option<KeyRow>,
     /// What the newest map says about the keys of the metadata groups.
     groups: Option<GroupKeys>,
@@ -149,22 +154,35 @@ impl Chart {
     /// The same check for a list of the seeds, which a stranger gets in place of the map.
     pub(crate) fn seeds_opener(
         &self,
-    ) -> impl FnOnce(&[u8]) -> Result<SeedList, Refused> + Send + 'static {
+    ) -> impl FnOnce(&[u8]) -> Result<Listed, Refused> + Send + 'static {
         let (anchors, seen) = self.by_what();
-        move |bytes| open_seeds(bytes, &anchors, &seen)
+        move |bytes| {
+            let list = open_seeds(bytes, &anchors, &seen)?;
+            let signed = SignedMap::from_bytes(bytes);
+            let signed = signed.map_err(|why| Refused::Unreadable {
+                why: why.to_string(),
+            })?;
+            Ok(Listed {
+                list,
+                key: signed.key,
+            })
+        }
     }
 
     /// From now on this list counts. The first map is one of the same storage, and no older one.
-    pub(crate) fn meets(&self, list: &SeedList) {
+    ///
+    /// It is not by an older key either. Example: somebody stole map key 1, and the operator has replaced it. The list is by key 2. A map with a
+    /// higher number by key 1 is refused, also when it is the first one that this device sees.
+    pub(crate) fn meets(&self, Listed { list, key }: &Listed) {
         let mut known = held(&self.known);
         known.anchors.cluster = Some(list.cluster.clone());
         known.met = Seen::At {
             epoch: list.epoch,
             hash: list.map,
-            // The list does not say which map key signed it. The first map does.
-            key_gen: 0,
+            key_gen: key.gen,
         };
         if matches!(known.seen, Seen::Never) {
+            known.key = Some(key.clone());
             known.seller = Seller::of(list.root, &list.cluster, list.sign_up, &list.pay_at);
         }
     }
@@ -189,20 +207,21 @@ impl Chart {
             .filter(|named| is_news(named, known.mark.as_ref()));
     }
 
-    /// The check of the notice of a restore: that the key of our newest map has signed it, and that
-    /// each row stands in what was signed. For the same threads as [`Chart::opener`].
-    pub(crate) fn checker(
+    /// The key of our newest map, by which the notice of a restore is checked. Without a map and a list no signature counts.
+    pub(crate) fn trust(&self) -> MapTrust {
+        let known = held(&self.known);
+        match &known.key {
+            Some(key) => key.trust_alone(&known.anchors.root),
+            None => MapTrust::default(),
+        }
+    }
+
+    /// The same for a stranger, who has no map: the key under a list of the seeds, when the list counts here. For the same threads as [`Chart::opener`].
+    pub(crate) fn trust_of_list(
         &self,
-    ) -> impl FnOnce(&RestoreNotice) -> Result<VerifiedRestore, RestoreRefusal> + Send + 'static
-    {
-        let trust = {
-            let known = held(&self.known);
-            match &known.key {
-                Some(key) => key.trust_alone(&known.anchors.root),
-                None => MapTrust::default(),
-            }
-        };
-        move |notice| verify_record(notice, &StrictTrust::new(&ByMapKey(trust)))
+    ) -> impl FnOnce(&[u8]) -> Result<MapTrust, Refused> + Send + 'static {
+        let (open, (anchors, _)) = (self.seeds_opener(), self.by_what());
+        move |bytes| Ok(open(bytes)?.key.trust_alone(&anchors.root))
     }
 
     /// By what a signature of a metadata group is believed. None: there is no map yet.

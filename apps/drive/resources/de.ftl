@@ -1366,6 +1366,7 @@ azdrive-devices-ask-remove = „{ $name }“ entfernen? Er kann die Laufwerke di
 azdrive-devices-ask-others = Alle anderen Computer entfernen? Keiner von ihnen kann die Laufwerke dieses Kontos dann noch öffnen. Dateien, die schon auf ihnen sind, bleiben dort.
 azdrive-devices-code = Code des neuen Computers
 azdrive-devices-code-how = Öffnen Sie auf dem neuen Computer „Laufwerk hinzufügen“, dann „Anderer Speicher“, und wählen Sie „Ich habe ein Konto“. Kopieren Sie seinen Code in dieses Feld.
+azdrive-devices-needs-passkey = Dafür wird Ihr Passkey gebraucht, und er wurde nicht abgefragt.
 azdrive-devices-no-code = Das ist nicht der Code eines Computers. Kopieren Sie ihn noch einmal.
 azdrive-devices-compare = Weiter
 azdrive-devices-words-how = Zeigt der neue Computer dieselben sechs Wörter?

@@ -83,6 +83,11 @@ pub fn class_of(r: &Refusal) -> Class {
         Refusal::StampedAhead { .. } => Class::Chain,
         // the leader's stamp lies before a signed head that does not cover the entry
         Refusal::StampedBeforeHead(_) => Class::Chain,
+        // an order that several people signed for an older place of the log, and that does not count any more
+        Refusal::ChangedSince { .. }
+        | Refusal::OrderTooOld
+        | Refusal::CountedAlready { .. }
+        | Refusal::NotOfThisLog => Class::Chain,
         Refusal::BadSignature => Class::Signature,
         // the answer of a passkey that does not hold refuses the whole entry, as a signature does
         Refusal::Passkey(_) => Class::Signature,

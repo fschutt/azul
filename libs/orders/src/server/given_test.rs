@@ -106,3 +106,18 @@ fn an_admin_changes_neither_the_list_nor_the_program() {
     assert_eq!(crate::testing::read::<_, Ended<frame::Done, frame::No>>(&owned.take(&bytes)), not);
     assert_eq!(owned.bed.home.access().unwrap().keys, keys);
 }
+
+/// A machine that shows its name before the first order comes. What is there when it begins again stays.
+#[test]
+fn a_record_that_was_begun_goes_on() {
+    let bed = Bed::new("given-begin", "toy");
+    bed.home.make().unwrap();
+    assert_eq!(bed.home.record(), Err(Refusal::State(StatePart::LastOrder)));
+    let held = bed.home.lock().unwrap();
+    bed.home.begin(&held).unwrap();
+    assert_eq!(bed.home.record().unwrap().number, Number::NONE);
+    let (last, number) = (LastOrder::None, Number::new(7));
+    bed.home.set_record(&Record { number, last }).unwrap();
+    bed.home.begin(&held).unwrap();
+    assert_eq!(bed.home.record().unwrap().number, number);
+}

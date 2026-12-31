@@ -18,6 +18,7 @@ use azul_storage::runtime::block_on;
 use zeroize::Zeroizing;
 
 use super::{
+    after_restore,
     change::may_be_there,
     fault::{Fault, NotByInvitation},
     folder::{here, AccountFolder, Here},
@@ -151,7 +152,7 @@ impl PersonComing {
         let change = self.person.change(&welcome, WayForm::One, &mut OsEntropy);
         let change = change.map_err(NotByInvitation::NotComing)?;
         let sent = block_on(client.add_to_team(self.person.ask(), &change))?;
-        let device = self.as_itself(client, version)?;
+        let device = self.as_itself(Arc::clone(&client), version)?;
         let is_known = match &sent {
             // The server that is asked next can be a moment behind the one that took the entry.
             Ok(_) | Err(NotDone::Unknown(_)) => first_credential(&device),
@@ -161,7 +162,10 @@ impl PersonComing {
         match (is_known, sent) {
             (Ok(()), _) => {}
             // The servers do not know this computer, so the first answer says why.
-            (Err(Fault::SignedOut(Ended::NotKnown)), Err(why)) => return Err(not_taken(why)),
+            (Err(Fault::SignedOut(Ended::NotKnown)), Err(why)) => {
+                let too_old = || after_restore::too_old(&client, &welcome.behind);
+                return Err(not_taken(why, too_old));
+            }
             (Err(why), _) => return Err(why),
         }
 
@@ -209,13 +213,13 @@ impl PersonComing {
     }
 }
 
-/// Why the servers did not take the entry of somebody whom they do not know.
-fn not_taken(why: NotDone) -> Fault {
+/// Why the servers did not take the entry of somebody whom they do not know. `too_old` asks them why the place that her text names is taken.
+fn not_taken(why: NotDone, too_old: impl FnOnce() -> NotByInvitation) -> Fault {
     match why {
         // Whether they have it, nobody knows. The same text can be sent again.
         NotDone::Unknown(_) => why.into(),
         // Another entry stands at the place that the text names.
-        why if may_be_there(&why) => NotByInvitation::TooOld.into(),
+        why if may_be_there(&why) => too_old().into(),
         why => why.into(),
     }
 }

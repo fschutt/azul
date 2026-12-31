@@ -329,6 +329,7 @@ What the metadata group counts for each person of an account:
 |---|---|---|
 | bytes in the logs | no more than is free afterwards, so 1 GiB for a person who is alone | `quota_exceeded`, and the answer says that it is his share |
 | new heads | 10,000 at once, then one every 30 seconds | `retry_after` |
+| spaces that somebody makes, archived ones too | 10,000 for a person, 100,000 for all people of the account | `quota_exceeded`, and the answer says which of the two it is |
 
 ### 2.5 table: the fields of every header and body
 
